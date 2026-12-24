@@ -1,3 +1,4 @@
+pub mod extras;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
@@ -285,5 +286,24 @@ pub fn is_game_running() -> bool {
     #[cfg(not(target_os = "windows"))]
     {
         false
+    }
+}
+
+/// 使用系统默认浏览器打开 URL。
+pub fn open_url(url: &str) -> AppResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()
+            .map_err(|e| AppError::Io(format!("打开浏览器失败：{e}")))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = url;
+        Err(AppError::InvalidInput(
+            "当前平台不支持自动打开浏览器".into(),
+        ))
     }
 }

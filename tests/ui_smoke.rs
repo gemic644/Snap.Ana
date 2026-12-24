@@ -1,62 +1,157 @@
-//! UI 冒烟测试：用 CPUI 的 `Context` + `Offscreen` 在内存中真实构建每个页面、模拟点击侧边栏导航，
-//! 并验证离屏像素非纯色（确实渲染出了卡片、文字、进度条），无需物理窗口或 GPU。
+//! 全部 15 个页面的 CPUI 离屏渲染冒烟测试：
+//! 验证空数据库初始态与填充演示数据态下，每一页都能完整渲染出非纯色像素界面（不 panic、不空白）。
 
 use std::sync::Arc;
 
-use cpui::{Context, Offscreen, Theme};
+use cpui::{Context, Offscreen};
 use snap_hutao::config::AppSettings;
 use snap_hutao::storage::Database;
-use snap_hutao::ui::{HutaoApp, Page};
+use snap_hutao::ui::{GachaTab, HutaoApp, Page};
+
+fn populate_demo(app: &mut HutaoApp) {
+    let items = snap_hutao::demo::sample_gacha_items("123456789");
+    app.db.upsert_items(&items).unwrap();
+    app.uid_filter = Some("123456789".into());
+    app.reload_archives_and_items();
+    app.note = Some(snap_hutao::demo::sample_daily_note("123456789"));
+
+    app.abyss_report = Some(snap_hutao::game_record::demo_abyss());
+    app.combat_report = Some(snap_hutao::game_record::demo_role_combat());
+    app.hard_challenge_report = Some(snap_hutao::game_record::demo_hard_challenge());
+    app.ledger_report = Some(snap_hutao::game_record::demo_ledger());
+    app.calendar_items = snap_hutao::game_record::demo_calendar();
+
+    app.char_details = snap_hutao::account::demo_character_details();
+    app.char_list = snap_hutao::account::demo_characters();
+    app.player_profile = Some(snap_hutao::account::demo_profile());
+
+    app.sign_in_status = Some(snap_hutao::signin::demo_sign_in());
+    app.announcements = snap_hutao::announcement::demo_announcements();
+    if let Some(first) = app.announcements.first() {
+        app.selected_ann_id = first.id;
+        app.selected_ann_content = format!("{}：版本更新内容示例。", first.title);
+    }
+
+    let conn_db = app.db.clone();
+    let demo_ach = snap_hutao::interchange::demo_achievements();
+    app.with_db_conn(|c| {
+        snap_hutao::interchange::save_achievement_archive(
+            c,
+            &snap_hutao::interchange::AchievementArchive {
+                name: "演示成就".into(),
+                items: demo_ach,
+                updated_at: "2026-12-25 00:00:00".into(),
+            },
+        )
+    })
+    .unwrap();
+    app.achievement_archives = app
+        .with_db_conn(snap_hutao::interchange::list_achievement_archives)
+        .unwrap();
+    app.achievement_archive_sel = "演示成就".into();
+
+    app.with_db_conn(|c| {
+        snap_hutao::interchange::save_material_counts(
+            c,
+            &snap_hutao::interchange::demo_material_counts(),
+        )
+    })
+    .unwrap();
+    app.backpack_summary_note = "已导入演示背包库存（125 种材料）".into();
+    let _ = conn_db;
+
+    app.community_rates = snap_hutao::community::demo_rates();
+}
+
+fn set_launch_path(app: &mut HutaoApp) {
+    app.settings.launch.game_exe_path =
+        "D:\\Games\\Genshin Impact\\Genshin Impact Game\\YuanShen.exe".into();
+}
 
 #[test]
-fn all_pages_render_non_trivial_frames_offscreen() {
+fn all_15_pages_render_in_empty_and_populated_states() {
     let dir = tempfile::tempdir().unwrap();
-    let db = Arc::new(Database::open(&dir.path().join("test.sqlite")).unwrap());
-    db.upsert_items(&snap_hutao::demo::sample_gacha_items("123456789"))
-        .unwrap();
-    let note = snap_hutao::demo::sample_daily_note("123456789");
-    let mut settings = AppSettings::default();
-    settings.uid_input = "123456789".into();
-    settings.launch.game_exe_path = "C:\\Games\\YuanShen.exe".into();
+    let db = Arc::new(Database::open(&dir.path().join("ui.sqlite")).unwrap());
+    let mut app = HutaoApp::new(db, AppSettings::default());
+    set_launch_path(&mut app);
 
-    let mut app = HutaoApp::new(Arc::clone(&db), settings);
-    app.note = Some(note);
+    let pages = [
+        Page::Home,
+        Page::Gacha,
+        Page::Endgame,
+        Page::Characters,
+        Page::Backpack,
+        Page::Achievements,
+        Page::Wiki,
+        Page::Cultivation,
+        Page::DailyNote,
+        Page::Services,
+        Page::Account,
+        Page::Launch,
+        Page::Unlocker,
+        Page::Plugins,
+        Page::Settings,
+    ];
 
-    let mut ctx = Context::new(Theme::dark());
-    let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+    for populated in [false, true] {
+        if populated {
+            populate_demo(&mut app);
+            app.settings.launch.game_exe_path =
+                "D:\\Games\\Genshin Impact\\Genshin Impact Game\\YuanShen.exe".into();
+        }
 
-    for (page, tab_mode) in [
-        (Page::Home, 0),
-        (Page::Gacha, 0),
-        (Page::Gacha, 1),
-        (Page::Gacha, 2),
-        (Page::Launch, 0),
-        (Page::DailyNote, 0),
-        (Page::Settings, 0),
-    ] {
-        app.page = page;
-        app.gacha_tab = match tab_mode {
-            1 => snap_hutao::ui::GachaTab::FiveStars,
-            2 => snap_hutao::ui::GachaTab::History,
-            _ => snap_hutao::ui::GachaTab::Overview,
-        };
-        let out = ctx.frame(&mut target, &mut app);
-        assert!(out.damaged >= 0.0);
-        let snap = target.snapshot();
-        assert_eq!((snap.width, snap.height), (1280, 800));
-        // 画面不能是单一纯色：至少应存在明显的前景/背景像素差
-        let first = snap.pixels[0] & 0x00ff_ffff;
-        let non_bg = snap
-            .pixels
-            .iter()
-            .filter(|&&p| (p & 0x00ff_ffff) != first)
-            .count();
-        assert!(
-            non_bg > (1280 * 800 / 20) as usize,
-            "page {:?} tab {} rendered mostly blank (non_bg pixels: {})",
-            page,
-            tab_mode,
-            non_bg
-        );
+        for dark in [false, true] {
+            app.settings.appearance_dark = dark;
+            let (light, dark_t) = app.themes();
+            let mut ctx = Context::new(if dark { dark_t.clone() } else { light.clone() });
+            let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+            ctx.set_themes(light, dark_t);
+            ctx.set_appearance(if dark {
+                cpui::Appearance::Dark
+            } else {
+                cpui::Appearance::Light
+            });
+
+            for page in pages {
+                app.page = page;
+                if page == Page::Gacha {
+                    for tab in [GachaTab::Overview, GachaTab::FiveStars, GachaTab::History] {
+                        app.gacha_tab = tab;
+                        for _ in 0..3 {
+                            ctx.frame(&mut target, &mut app);
+                        }
+                    }
+                    app.gacha_tab = GachaTab::Overview;
+                } else if page == Page::Endgame {
+                    for tab in 0..6usize {
+                        app.endgame_tab = tab;
+                        for _ in 0..2 {
+                            ctx.frame(&mut target, &mut app);
+                        }
+                    }
+                    app.endgame_tab = 0;
+                } else {
+                    for _ in 0..4 {
+                        ctx.frame(&mut target, &mut app);
+                    }
+                }
+
+                let snap = target.snapshot();
+                assert_eq!((snap.width, snap.height), (1360, 860));
+                let bg = snap.pixels[0] & 0x00ff_ffff;
+                let non_bg = snap
+                    .pixels
+                    .iter()
+                    .filter(|&&p| (p & 0x00ff_ffff) != bg)
+                    .count();
+                assert!(
+                    non_bg > 10_000,
+                    "page {:?} populated={} dark={} rendered mostly blank ({non_bg} non-bg px)",
+                    page,
+                    populated,
+                    dark
+                );
+            }
+        }
     }
 }

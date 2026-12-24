@@ -1,0 +1,250 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>18.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{c99e2c8c-bf78-442f-a47b-0e177b51e3f8}</ProjectGuid>
+    <RootNamespace>SnapHutaoRemasteredUnlockIsland</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <VcpkgEnableManifest>true</VcpkgEnableManifest>
+    <VcpkgManifestRoot>$(MSBuildProjectDirectory)\..\..\</VcpkgManifestRoot>
+    <VcpkgApplocalDeps>true</VcpkgApplocalDeps>
+    <VcpkgXUseBuiltInApplocalDeps>true</VcpkgXUseBuiltInApplocalDeps>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="Shared">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>WIN32;_DEBUG;SNAPHUTAOREMASTEREDUNLOCKISLAND_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <EnableUAC>false</EnableUAC>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>WIN32;NDEBUG;SNAPHUTAOREMASTEREDUNLOCKISLAND_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <EnableUAC>false</EnableUAC>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>_DEBUG;SNAPHUTAOREMASTEREDUNLOCKISLAND_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      <CallingConvention>FastCall</CallingConvention>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <EnableUAC>false</EnableUAC>
+      <AdditionalDependencies>minhook.x64d.lib;comctl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>NDEBUG;SNAPHUTAOREMASTEREDUNLOCKISLAND_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      <CallingConvention>FastCall</CallingConvention>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <EnableUAC>false</EnableUAC>
+      <AdditionalDependencies>minhook.x64.lib;comctl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="BeyondResist.h" />
+    <ClInclude Include="Constants.h" />
+    <ClInclude Include="dllmain.h" />
+    <ClInclude Include="framework.h" />
+    <ClInclude Include="function\FunctionType.h" />
+    <ClInclude Include="function\IFunction.h" />
+    <ClInclude Include="function\HooksShared.h" />
+    <ClInclude Include="function\FovOverride.h" />
+    <ClInclude Include="function\DisablePlayerPerspective.h" />
+    <ClInclude Include="function\DisablePlayerDiveMosaic.h" />
+    <ClInclude Include="function\DisableFog.h" />
+    <ClInclude Include="function\EnableSetFps.h" />
+    <ClInclude Include="function\RemoveTeamProgress.h" />
+    <ClInclude Include="function\HideQuestBanner.h" />
+    <ClInclude Include="function\DisableCameraMove.h" />
+    <ClInclude Include="function\DisableDamageText.h" />
+    <ClInclude Include="function\TouchMode.h" />
+    <ClInclude Include="function\ResinItem.h" />
+    <ClInclude Include="function\DisplayPaimon.h" />
+    <ClInclude Include="function\HidePlayerInfo.h" />
+    <ClInclude Include="function\HideGrass.h" />
+    <ClInclude Include="function\GamepadHotSwitchFunc.h" />
+    <ClInclude Include="function\InLevelClockPageSpeedUp.h" />
+    <ClInclude Include="function\CombineHotkey.h" />
+    <ClInclude Include="function\WeakMapCheck.h" />
+    <ClInclude Include="function\FastSkipTalk.h" />
+    <ClInclude Include="function\CatherineRedirect.h" />
+    <ClInclude Include="function\LegacyPaimonMenu.h" />
+    <ClInclude Include="GamepadHotSwitch.h" />
+    <ClInclude Include="HookEnvironment.h" />
+    <ClInclude Include="HookFunctionOffsets.h" />
+    <ClInclude Include="hook\Hooks.h" />
+    <ClInclude Include="hook\HookWndProc.h" />
+    <ClInclude Include="IslandState.h" />
+    <ClInclude Include="Logger.h" />
+    <ClInclude Include="il2cpp\Il2CppObject.h" />
+    <ClInclude Include="il2cpp\Il2CppString.h" />
+    <ClInclude Include="il2cpp\Il2CppArray.h" />
+    <ClInclude Include="il2cpp\Il2CppList.h" />
+    <ClInclude Include="il2cpp\MoleMole\DeviceType.h" />
+    <ClInclude Include="il2cpp\MoleMole\PaimonBeyondListType.h" />
+    <ClInclude Include="il2cpp\MoleMole\PaimonEntryCategory.h" />
+    <ClInclude Include="il2cpp\MoleMole\PaimonEntryConfig.h" />
+    <ClInclude Include="il2cpp\MoleMole\PaimonEntryType.h" />
+    <ClInclude Include="il2cpp\MoleMole\PaimonTeyvatListType.h" />
+
+    <ClInclude Include="utils\Patch.h" />
+    <ClInclude Include="utils\Scanner.h" />
+    <ClInclude Include="utils\UnityUtils.h" />
+    <ClInclude Include="utils\MemoryUtils.h" />
+    <ClInclude Include="utils\Task.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BeyondResist.cpp" />
+    <ClCompile Include="Constants.cpp" />
+    <ClCompile Include="dllmain.cpp" />
+    <ClCompile Include="framework.cpp" />
+    <ClCompile Include="function\IFunction.cpp" />
+    <ClCompile Include="GamepadHotSwitch.cpp" />
+    <ClCompile Include="hook\Hooks.cpp" />
+    <ClCompile Include="hook\HookWndProc.cpp" />
+    <ClCompile Include="Logger.cpp" />
+
+    <ClCompile Include="utils\MemoryUtils.cpp" />
+    <ClCompile Include="utils\Patch.cpp" />
+    <ClCompile Include="utils\Scanner.cpp" />
+    <ClCompile Include="utils\Task.cpp" />
+    <ClCompile Include="utils\UnityUtils.cpp" />
+    <ClCompile Include="function\FovOverride.cpp" />
+    <ClCompile Include="function\DisablePlayerPerspective.cpp" />
+    <ClCompile Include="function\DisablePlayerDiveMosaic.cpp" />
+    <ClCompile Include="function\DisableFog.cpp" />
+    <ClCompile Include="function\EnableSetFps.cpp" />
+    <ClCompile Include="function\RemoveTeamProgress.cpp" />
+    <ClCompile Include="function\HideQuestBanner.cpp" />
+    <ClCompile Include="function\DisableCameraMove.cpp" />
+    <ClCompile Include="function\DisableDamageText.cpp" />
+    <ClCompile Include="function\TouchMode.cpp" />
+    <ClCompile Include="function\ResinItem.cpp" />
+    <ClCompile Include="function\DisplayPaimon.cpp" />
+    <ClCompile Include="function\HidePlayerInfo.cpp" />
+    <ClCompile Include="function\HideGrass.cpp" />
+    <ClCompile Include="function\GamepadHotSwitchFunc.cpp" />
+    <ClCompile Include="function\InLevelClockPageSpeedUp.cpp" />
+    <ClCompile Include="function\CombineHotkey.cpp" />
+    <ClCompile Include="function\WeakMapCheck.cpp" />
+    <ClCompile Include="function\FastSkipTalk.cpp" />
+    <ClCompile Include="function\CatherineRedirect.cpp" />
+    <ClCompile Include="function\LegacyPaimonMenu.cpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

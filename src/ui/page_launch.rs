@@ -7,7 +7,22 @@ use crate::launcher::{
 };
 
 impl HutaoApp {
+    fn refresh_presets_once(&mut self) {
+        if !self.presets_initialized {
+            self.presets_initialized = true;
+            self.refresh_presets_now();
+        }
+    }
+
+    fn refresh_presets_now(&mut self) {
+        self.launch_presets = self
+            .with_db_conn(crate::launcher::extras::list_presets)
+            .unwrap_or_default();
+    }
+
     pub fn render_launch(&mut self, ui: &mut Ui<'_>) {
+        self.refresh_presets_once();
+
         if self.settings.launch.game_exe_path.trim().is_empty() {
             let detected = detect_common_game_paths();
             if let Some(first) = detected.first() {
@@ -77,7 +92,9 @@ impl HutaoApp {
                                 open_official_launcher = true;
                             }
                         });
-                        if self.settings.launch.game_exe_path.trim().is_empty() {
+                        self.refresh_presets_once();
+
+        if self.settings.launch.game_exe_path.trim().is_empty() {
                             ui.text("未自动检测到游戏路径，请点击“浏览”手动选择游戏安装目录下的主程序。")
                                 .text_sm().text_color(Color::hex(0xd97706)).mt(4);
                         }
@@ -142,6 +159,76 @@ impl HutaoApp {
 
                 // 右列：参数预览与启动
                 ui.column().w(cpui::Sizing::Grow(0.62)).min_w(0).gap(14).children(|ui| {
+                    // 启动参数预设与时长统计
+                    ui.card().w_fill().children(|ui| {
+                        ui.heading("启动参数预设");
+                        let opts: Vec<(usize, String)> = std::iter::once((usize::MAX, "选择已保存的预设...".to_string()))
+                            .chain(self.launch_presets.iter().enumerate().map(|(i, p)| (i, p.name.clone())))
+                            .collect();
+                        let mut cur = self.selected_preset_index.unwrap_or(usize::MAX);
+                        ui.row().w_fill().gap(6).items_center().children(|ui| {
+                            ui.select(&mut cur, &opts).w_fill();
+                            if ui.button("应用").small().primary().clicked() {
+                                if cur != usize::MAX {
+                                    if let Some((cfg_clone, name_clone)) = self.launch_presets.get(cur).map(|p| (p.config.clone(), p.name.clone())) {
+                                        self.settings.launch = cfg_clone;
+                                        self.selected_preset_index = Some(cur);
+                                        self.save_settings();
+                                        ui.toast("已应用启动预设").description(name_clone).success();
+                                    }
+                                }
+                            }
+                        });
+                        self.selected_preset_index = if cur == usize::MAX { None } else { Some(cur) };
+                        ui.row().w_fill().gap(6).mt(6).items_center().children(|ui| {
+                            ui.text_input(&mut self.new_preset_name).placeholder("新预设名称，如：1080p 无边框").w_fill();
+                            if ui.button("保存预设").small().outline().clicked() {
+                                let name = self.new_preset_name.trim().to_string();
+                                if !name.is_empty() {
+                                    let cfg = self.settings.launch.clone();
+                                    let _ = self.with_db_conn(|c| crate::launcher::extras::save_preset(c, &name, &cfg));
+                                    self.refresh_presets_now();
+                                    self.new_preset_name.clear();
+                                    ui.toast("预设已保存").success();
+                                }
+                            }
+                            if ui.button("删除选中").small().danger().outline().clicked() {
+                                if let Some(i) = self.selected_preset_index {
+                                    let id_opt = self.launch_presets.get(i).map(|p| p.id);
+                                    if let Some(id) = id_opt {
+                                        let _ = self.with_db_conn(|c| crate::launcher::extras::delete_preset(c, id));
+                                        self.refresh_presets_now();
+                                        self.selected_preset_index = None;
+                                    }
+                                }
+                            }
+                        });
+
+                        ui.separator();
+                        let total_h = self.playtime_stats.0 / 3600;
+                        let total_m = (self.playtime_stats.0 % 3600) / 60;
+                        ui.text(format!("本地记录游戏时长：{total_h} 小时 {total_m} 分钟（共 {} 次会话）", self.playtime_stats.1))
+                            .text_sm().muted();
+                        if let Some(cur) = self.playtime_tracker.current_session_secs() {
+                            let ac = ui.theme().accent;
+                            ui.text(format!("当前游戏会话已运行：{}", crate::launcher::extras::PlaytimeTracker::format_hms(cur))).text_sm().text_color(ac);
+                        }
+                        ui.row().w_fill().gap(8).items_center().mt(6).children(|ui| {
+                            if ui.button("清除游戏目录只读属性").ghost().small().clicked() {
+                                if let Ok(exe) = crate::launcher::resolve_game_executable(&self.settings.launch.game_exe_path, self.settings.launch.scheme) {
+                                    if let Some(game_dir) = exe.parent() {
+                                        match crate::launcher::extras::clear_readonly_attributes(game_dir.to_path_buf()) {
+                                            Ok((d, f)) => { ui.toast("只读属性清理完成").description(format!("已处理 {d} 个目录、{f} 个文件")).success(); }
+                                            Err(e) => { ui.toast("清理失败").description(e).danger(); }
+                                        }
+                                    }
+                                } else {
+                                    ui.toast("请先设置正确的游戏路径").warning();
+                                }
+                            }
+                        });
+                    });
+
                     ui.card().w_fill().children(|ui| {
                         ui.heading("附加参数");
                         ui.text("按空格分隔，支持双引号包裹含空格的 token（不经 shell 解析）。").text_sm().muted();

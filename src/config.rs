@@ -15,6 +15,8 @@ pub struct AppSettings {
     pub remember_cookie: bool,
     pub auto_refresh_note: bool,
     pub auto_refresh_note_secs: u64,
+    #[serde(default)]
+    pub unlocker: crate::injector::UnlockerOptions,
 }
 
 impl Default for AppSettings {
@@ -28,6 +30,7 @@ impl Default for AppSettings {
             remember_cookie: false,
             auto_refresh_note: false,
             auto_refresh_note_secs: 180,
+            unlocker: crate::injector::UnlockerOptions::default(),
         }
     }
 }

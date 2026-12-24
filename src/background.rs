@@ -1,16 +1,21 @@
+//! 后台任务执行桥：把网络请求、游戏启动、DLL 注入、UIGF/UIIF 读写与 Yae 抓包放到后台线程执行，
+//! 通过 `mpsc` 投递结果并用 `cpui::Waker` 唤醒主线程重绘，确保界面永不卡死。
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 use cpui::Waker;
 
 use crate::dailynote::DailyNote;
 use crate::error::{AppError, AppResult};
 use crate::gacha::{extract_url_from_webcache, FetchProgress, GachaLogClient, GachaQuery};
-use crate::models::{GachaArchive, GachaItem};
+use crate::injector::{InjectionSession, InjectionStatus, UnlockerOptions};
+use crate::launcher::LaunchConfig;
+use crate::models::GachaItem;
 use crate::storage::Database;
 
-/// 后台任务完成后的消息（投递给 UI 主线程，在 `ui()` 中消费，保证线程安全且 toast 正确触发）。
 #[derive(Debug)]
 pub enum TaskEvent {
     FetchProgress(FetchProgress),
@@ -20,10 +25,44 @@ pub enum TaskEvent {
     GameLaunched(AppResult<u32>),
     UigfImported(AppResult<(usize, String, usize)>),
     UigfExported(AppResult<usize>),
-    ItemsRefreshed(Vec<GachaArchive>),
+
+    AbyssLoaded(AppResult<crate::game_record::SpiralAbyssReport>),
+    RoleCombatLoaded(AppResult<crate::game_record::RoleCombatReport>),
+    HardChallengeLoaded(AppResult<crate::game_record::HardChallengeReport>),
+    LedgerLoaded(AppResult<crate::game_record::LedgerReport>),
+    CalendarLoaded(AppResult<Vec<crate::game_record::CalendarActivity>>),
+    DemoEndgameLoaded {
+        abyss: crate::game_record::SpiralAbyssReport,
+        combat: crate::game_record::RoleCombatReport,
+        hard: crate::game_record::HardChallengeReport,
+        ledger: crate::game_record::LedgerReport,
+        calendar: Vec<crate::game_record::CalendarActivity>,
+    },
+
+    CharactersLoaded(
+        AppResult<(
+            Vec<crate::account::CharacterSummary>,
+            Vec<crate::account::CharacterDetail>,
+        )>,
+    ),
+    PlayerProfileLoaded(AppResult<crate::account::PlayerProfile>),
+
+    QrCreated(AppResult<crate::qrcode_login::QrSession>),
+    QrPolled(AppResult<crate::qrcode_login::QrPollResult>),
+
+    SignInQueried(AppResult<crate::signin::SignInStatus>),
+    SignInPerformed(AppResult<(crate::signin::SignInStatus, String)>),
+    AnnouncementsLoaded(AppResult<Vec<crate::announcement::AnnouncementItem>>),
+    AnnContentLoaded(AppResult<(i64, String)>),
+    LivestreamCodesLoaded(AppResult<Vec<String>>),
+
+    RatesLoaded(AppResult<Vec<crate::community::AvatarRateItem>>),
+    OverviewLoaded(AppResult<crate::community::AbyssOverview>),
+
+    InjectionStarted(AppResult<String>),
+    YaeCaptureDone(AppResult<String>),
 }
 
-/// 跨线程共享的取消标志。
 #[derive(Clone, Default)]
 pub struct CancelFlag(Arc<AtomicBool>);
 
@@ -44,6 +83,7 @@ impl CancelFlag {
 pub struct TaskBridge {
     tx: mpsc::Sender<TaskEvent>,
     rx: mpsc::Receiver<TaskEvent>,
+    injection_session: Arc<Mutex<Option<Arc<InjectionSession>>>>,
 }
 
 impl Default for TaskBridge {
@@ -55,7 +95,11 @@ impl Default for TaskBridge {
 impl TaskBridge {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { tx, rx }
+        Self {
+            tx,
+            rx,
+            injection_session: Arc::new(Mutex::new(None)),
+        }
     }
 
     pub fn drain(&self) -> Vec<TaskEvent> {
@@ -94,25 +138,17 @@ impl TaskBridge {
                 )?;
                 Ok(items)
             })();
-
             let final_res = match result {
                 Ok(items) => {
                     let n = items.len();
-                    // 用后台新开的 DB 连接做写入，避免与 UI 读操作抢同一把互斥锁时长时间阻塞
-                    let save = db.upsert_items(&items);
-                    match save {
-                        Ok(saved) => {
-                            let _ = saved;
+                    match db.upsert_items(&items) {
+                        Ok(_) => {
                             let uid_filter = items.first().map(|i| i.uid.clone());
                             let loaded = db.load_items(uid_filter.as_deref()).unwrap_or(items);
                             Ok((n, loaded))
                         }
                         Err(e) => Err(e),
                     }
-                }
-                Err(AppError::Cancelled) => {
-                    // 取消时也把已抓到的部分保存（此处 items 已丢失，直接提示取消）
-                    Err(AppError::Cancelled)
                 }
                 Err(e) => Err(e),
             };
@@ -143,7 +179,7 @@ impl TaskBridge {
         });
     }
 
-    pub fn start_launch(&self, waker: Waker, cfg: crate::launcher::LaunchConfig) {
+    pub fn start_launch(&self, waker: Waker, cfg: LaunchConfig) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = crate::launcher::launch_game(&cfg);
@@ -175,6 +211,366 @@ impl TaskBridge {
                 crate::uigf::export_uigf_json(&items, &path)
             };
             let _ = tx.send(TaskEvent::UigfExported(res));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_abyss(
+        &self,
+        waker: Waker,
+        acc: crate::hoyolab::HoyolabAccount,
+        schedule_type: u32,
+    ) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::AbyssLoaded(
+                crate::game_record::fetch_spiral_abyss(&acc, schedule_type),
+            ));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_role_combat(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::RoleCombatLoaded(
+                crate::game_record::fetch_role_combat(&acc),
+            ));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_hard_challenge(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::HardChallengeLoaded(
+                crate::game_record::fetch_hard_challenge(&acc),
+            ));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_ledger(
+        &self,
+        waker: Waker,
+        acc: crate::hoyolab::HoyolabAccount,
+        month: u32,
+    ) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::LedgerLoaded(
+                crate::game_record::fetch_ledger_month(&acc, month),
+            ));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_calendar(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::CalendarLoaded(
+                crate::game_record::fetch_act_calendar(&acc),
+            ));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_demo_endgame(&self, waker: Waker) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::DemoEndgameLoaded {
+                abyss: crate::game_record::demo_abyss(),
+                combat: crate::game_record::demo_role_combat(),
+                hard: crate::game_record::demo_hard_challenge(),
+                ledger: crate::game_record::demo_ledger(),
+                calendar: crate::game_record::demo_calendar(),
+            });
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_characters(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = (|| -> AppResult<(Vec<crate::account::CharacterSummary>, Vec<crate::account::CharacterDetail>)> {
+                let list = crate::account::fetch_character_list(&acc)?;
+                let ids: Vec<u32> = list.iter().map(|c| c.id).filter(|&id| id > 0).collect();
+                let mut details = Vec::new();
+                for chunk in ids.chunks(8) {
+                    match crate::account::fetch_character_details(&acc, chunk) {
+                        Ok(mut part) => details.append(&mut part),
+                        Err(e) if details.is_empty() => return Err(e),
+                        Err(_) => break,
+                    }
+                    std::thread::sleep(Duration::from_millis(350));
+                }
+                if details.is_empty() {
+                    return Err(AppError::Parse("角色详情返回为空（请确认米游社角色展柜已设为公开）".into()));
+                }
+                Ok((list, details))
+            })();
+            let _ = tx.send(TaskEvent::CharactersLoaded(res));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_demo_characters(&self, waker: Waker) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::CharactersLoaded(Ok((
+                crate::account::demo_characters(),
+                crate::account::demo_character_details(),
+            ))));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_player_index(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::PlayerProfileLoaded(
+                crate::account::fetch_player_index(&acc),
+            ));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_demo_player_index(&self, waker: Waker) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::PlayerProfileLoaded(Ok(
+                crate::account::demo_profile(),
+            )));
+            waker.wake();
+        });
+    }
+
+    pub fn start_create_qr(&self, waker: Waker, is_oversea: bool) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = crate::qrcode_login::create_qr_session(is_oversea);
+            let _ = tx.send(TaskEvent::QrCreated(res));
+            waker.wake();
+        });
+    }
+
+    pub fn start_poll_qr(&self, waker: Waker, session: crate::qrcode_login::QrSession) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = crate::qrcode_login::poll_qr_session(&session);
+            let _ = tx.send(TaskEvent::QrPolled(res));
+            waker.wake();
+        });
+    }
+
+    pub fn start_query_sign_in(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::SignInQueried(crate::signin::query_sign_in(&acc)));
+            waker.wake();
+        });
+    }
+
+    pub fn start_perform_sign_in(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::SignInPerformed(crate::signin::perform_sign_in(
+                &acc,
+            )));
+            waker.wake();
+        });
+    }
+
+    pub fn start_load_demo_sign_in(&self, waker: Waker) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::SignInQueried(Ok(crate::signin::demo_sign_in())));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_announcements(&self, waker: Waker, region: String, is_oversea: bool) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::AnnouncementsLoaded(
+                crate::announcement::fetch_announcements(&region, is_oversea),
+            ));
+            waker.wake();
+        });
+    }
+
+    pub fn start_load_demo_announcements(&self, waker: Waker) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let items = crate::announcement::demo_announcements();
+            if let Some(first) = items.first() {
+                let text = format!("{}\n\n{}", first.title, first.subtitle);
+                let _ = tx.send(TaskEvent::AnnContentLoaded(Ok((first.id, text))));
+            }
+            let _ = tx.send(TaskEvent::AnnouncementsLoaded(Ok(items)));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_ann_content(
+        &self,
+        waker: Waker,
+        ann_id: i64,
+        region: String,
+        is_oversea: bool,
+    ) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = crate::announcement::fetch_announcement_html(ann_id, &region, is_oversea)
+                .map(|html| (ann_id, crate::announcement::html_to_text(&html)));
+            let _ = tx.send(TaskEvent::AnnContentLoaded(res));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_livestream_codes(&self, waker: Waker) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::LivestreamCodesLoaded(
+                crate::announcement::fetch_livestream_codes(),
+            ));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_rates(&self, waker: Waker, mode: crate::community::RateKind, last: bool) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::RatesLoaded(
+                crate::community::fetch_avatar_rates(mode, last),
+            ));
+            waker.wake();
+        });
+    }
+
+    pub fn start_fetch_overview(&self, waker: Waker, last: bool) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::OverviewLoaded(
+                crate::community::fetch_abyss_overview(last),
+            ));
+            waker.wake();
+        });
+    }
+
+    pub fn start_inject_game(
+        &self,
+        waker: Waker,
+        launch_cfg: LaunchConfig,
+        unlocker_cfg: UnlockerOptions,
+    ) {
+        self.launch_and_inject(waker, launch_cfg, unlocker_cfg, false);
+    }
+
+    pub fn start_attach_inject(
+        &self,
+        waker: Waker,
+        launch_cfg: LaunchConfig,
+        unlocker_cfg: UnlockerOptions,
+    ) {
+        self.launch_and_inject(waker, launch_cfg, unlocker_cfg, true);
+    }
+
+    fn launch_and_inject(
+        &self,
+        waker: Waker,
+        launch_cfg: LaunchConfig,
+        unlocker_cfg: UnlockerOptions,
+        attach_running: bool,
+    ) {
+        let tx = self.tx.clone();
+        let holder = Arc::clone(&self.injection_session);
+        std::thread::spawn(move || {
+            if let Ok(mut guard) = holder.lock() {
+                if let Some(old) = guard.take() {
+                    old.stop();
+                }
+            }
+            match InjectionSession::start(launch_cfg, unlocker_cfg, attach_running) {
+                Ok(session) => {
+                    let msg = format!(
+                        "已注入游戏进程 PID {}，共享内存配置下发已启动",
+                        session.process_id()
+                    );
+                    if let Ok(mut guard) = holder.lock() {
+                        *guard = Some(session);
+                    }
+                    let _ = tx.send(TaskEvent::InjectionStarted(Ok(msg)));
+                }
+                Err(e) => {
+                    let _ = tx.send(TaskEvent::InjectionStarted(Err(e)));
+                }
+            }
+            waker.wake();
+        });
+    }
+
+    pub fn stop_injection(&self) {
+        if let Ok(mut guard) = self.injection_session.lock() {
+            if let Some(session) = guard.take() {
+                session.stop();
+            }
+        }
+    }
+
+    pub fn current_injection_status(&self) -> Option<InjectionStatus> {
+        self.injection_session
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.snapshot()))
+    }
+
+    pub fn sync_unlocker_options(&self, f: impl FnOnce(&mut UnlockerOptions)) {
+        if let Ok(guard) = self.injection_session.lock() {
+            if let Some(s) = guard.as_ref() {
+                s.update_config(f);
+            }
+        }
+    }
+
+    pub fn start_yae_achievement_capture(&self, waker: Waker) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = (|| -> AppResult<String> {
+                let handle =
+                    crate::yae::start_yae_session(crate::yae::YaeSessionConfig::default())?;
+                let deadline = std::time::Instant::now() + Duration::from_secs(90);
+                while std::time::Instant::now() < deadline {
+                    if let Some(r) = handle.try_result() {
+                        let out = r?;
+                        if out.achievements.is_empty() {
+                            return Err(AppError::Parse(
+                                "已收到 Yae 会话结束，但未解析到有效成就包".into(),
+                            ));
+                        }
+                        let uiaf = crate::yae::parser::build_uiaf_json(&out.achievements);
+                        let out_path =
+                            crate::storage::default_data_dir().join("yae_achievement_export.json");
+                        if let Some(parent) = out_path.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        std::fs::write(&out_path, &uiaf)?;
+                        return Ok(format!(
+                            "捕获 {} 条成就、{} 个背包物品，已导出至 {}",
+                            out.achievements.len(),
+                            out.inventory.len(),
+                            out_path.display()
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                handle.cancel();
+                Err(AppError::InvalidInput(
+                    "90 秒内未收到 Yae 客户端连接（需管理员权限，并配合游戏端 Yae 注入模块）"
+                        .into(),
+                ))
+            })();
+            let _ = tx.send(TaskEvent::YaeCaptureDone(res));
             waker.wake();
         });
     }

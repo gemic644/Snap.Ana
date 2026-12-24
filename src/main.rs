@@ -22,6 +22,12 @@ fn main() {
             settings.uid_input = "123456789".to_string();
             settings.launch.game_exe_path =
                 "C:\\Games\\Genshin Impact\\Genshin Impact Game\\YuanShen.exe".to_string();
+            // 使用 HutaoApp::load_all_demo_data 预置全模块演示数据（直接在临时数据库中写入）
+            {
+                let tmp_settings = settings.clone();
+                let mut app = HutaoApp::new(Arc::clone(&db), tmp_settings);
+                app.load_all_demo_data();
+            }
             let app_page = ui::run_desktop(db, settings);
             if let Err(e) = app_page {
                 eprintln!("启动界面失败: {e}");
@@ -54,7 +60,9 @@ fn main() {
                 "D:\\Games\\Genshin Impact\\Genshin Impact Game\\YuanShen.exe".to_string();
             let mut app = HutaoApp::new(db, settings);
             app.page = ui::Page::Home;
-            app.note = Some(note);
+            app.load_all_demo_data();
+            // 生成扫码登录二维码图用于展示账号页效果（离线本地编码，不发网络请求）
+            app.qr_status_text = "使用米游社 App 扫一扫即可免输 Cookie 登录（演示界面）".into();
 
             match ui::shots::render_screenshots(&mut app, &out_dir, dark) {
                 Ok(paths) => {

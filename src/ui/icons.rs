@@ -1,0 +1,121 @@
+//! 带磁盘缓存与内存 LRU 缓存的网络图标加载器（用于角色头像、武器图标显示）。
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use cpui::Bitmap;
+use md5::Digest;
+
+use crate::storage::default_data_dir;
+
+struct IconCache {
+    map: HashMap<String, Option<Bitmap>>,
+    queue: Vec<String>,
+    pending: std::collections::HashSet<String>,
+}
+
+fn global_cache() -> &'static Mutex<IconCache> {
+    static C: OnceLock<Mutex<IconCache>> = OnceLock::new();
+    C.get_or_init(|| {
+        Mutex::new(IconCache {
+            map: HashMap::new(),
+            queue: Vec::new(),
+            pending: std::collections::HashSet::new(),
+        })
+    })
+}
+
+/// 获取图标：命中内存缓存直接返回；命中磁盘缓存解码后返回；否则后台下载并本帧返回 None。
+pub fn load_icon_cached(ui: &mut cpui::Ui<'_>, url: &str) -> Option<Bitmap> {
+    if url.is_empty() || !url.starts_with("http") {
+        return None;
+    }
+    {
+        let mut cache = global_cache().lock().ok()?;
+        if let Some(v) = cache.map.get(url) {
+            return v.clone();
+        }
+        cache.map.insert(url.to_string(), None);
+        if cache.pending.insert(url.to_string()) {
+            cache.queue.push(url.to_string());
+        }
+    }
+
+    // 尝试磁盘缓存（默认数据目录 icon_cache/）
+    let cache_dir = default_data_dir().join("icon_cache");
+    let key_hash = format!("{:x}", md5::Md5::digest(url.as_bytes()));
+    let disk_path = cache_dir.join(format!("{key_hash}.png"));
+    if disk_path.is_file() {
+        if let Ok(bytes) = std::fs::read(&disk_path) {
+            if let Ok(bmp) = Bitmap::from_png(&bytes) {
+                if let Ok(mut c) = global_cache().lock() {
+                    c.map.insert(url.to_string(), Some(bmp.clone()));
+                    c.pending.remove(url);
+                }
+                return Some(bmp);
+            }
+        }
+    }
+
+    // 启动后台下载器（单工作线程串行处理队列，避免洪水请求）
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let waker = ui.waker();
+        std::thread::spawn(move || {
+            let client = match reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(8))
+                .build()
+            {
+                Ok(c) => c,
+                Err(_) => return,
+            };
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                let next = {
+                    let mut c = match global_cache().lock() {
+                        Ok(c) => c,
+                        Err(_) => break,
+                    };
+                    if c.queue.is_empty() {
+                        None
+                    } else {
+                        Some(c.queue.remove(0))
+                    }
+                };
+                if let Some(url) = next {
+                    let mut bmp_opt = None;
+                    let dir = default_data_dir().join("icon_cache");
+                    let key_h = format!("{:x}", md5::Md5::digest(url.as_bytes()));
+                    let disk = dir.join(format!("{key_h}.png"));
+                    if let Ok(bytes) = std::fs::read(&disk) {
+                        bmp_opt = Bitmap::from_png(&bytes).ok();
+                    }
+                    if bmp_opt.is_none() {
+                        if let Ok(resp) = client.get(&url).send() {
+                            if resp.status().is_success() {
+                                if let Ok(bytes) = resp.bytes() {
+                                    if bytes.len() > 100 && bytes.len() < 5 * 1024 * 1024 {
+                                        if let Ok(bmp) = Bitmap::from_jpeg(&bytes) {
+                                            bmp_opt = Some(bmp);
+                                            let _ = std::fs::write(&disk, &bytes);
+                                        } else if let Ok(bmp) = Bitmap::from_png(&bytes) {
+                                            bmp_opt = Some(bmp);
+                                            let _ = std::fs::write(&disk, &bytes);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Ok(mut c) = global_cache().lock() {
+                        c.map.insert(url.clone(), bmp_opt);
+                        c.pending.remove(&url);
+                    }
+                    waker.wake();
+                }
+            }
+        });
+    }
+    None
+}

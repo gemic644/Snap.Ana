@@ -24,6 +24,8 @@ snap-hutao-data/
 Thumbs.db
 desktop.ini
 
+tests/fixtures/child_sleep.exe
 # Local reference archives
 *.zip
 .reference/
+*.obj

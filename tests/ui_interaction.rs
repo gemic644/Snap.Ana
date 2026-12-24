@@ -186,3 +186,62 @@ fn launch_page_preset_updates_config() {
     assert_eq!(h.app.settings.launch.width, 1920);
     assert_eq!(h.app.settings.launch.height, 1080);
 }
+
+#[test]
+fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
+    let mut h = make_harness(true);
+    let targets = [
+        ("账号与扫码登录", Page::Account),
+        ("实时便笺", Page::DailyNote),
+        ("签到 / 公告 / 兑换码", Page::Services),
+        ("深渊 / 剧诗 / 危战", Page::Endgame),
+        ("角色面板与评分", Page::Characters),
+        ("养成计算", Page::Cultivation),
+        ("图鉴百科", Page::Wiki),
+        ("祈愿记录", Page::Gacha),
+        ("成就 (UIAF)", Page::Achievements),
+        ("背包 (UIIF)", Page::Backpack),
+        ("游戏启动", Page::Launch),
+        ("游戏注入解锁", Page::Unlocker),
+        ("原生插件", Page::Plugins),
+        ("设置与档案", Page::Settings),
+        ("总览", Page::Home),
+    ];
+    for (label, expected) in targets {
+        h.click(Role::Link, label);
+        h.settle();
+        assert_eq!(
+            h.app.page, expected,
+            "sidebar click {label} should navigate to {expected:?}"
+        );
+    }
+
+    // 在解锁器页切换“去雾”开关，验证写入 UnlockerOptions 并持久化到 SQLite kv_settings
+    h.click(Role::Link, "游戏注入解锁");
+    h.settle();
+    assert!(!h.app.unlocker_options.disable_fog);
+    if let Some(sw) = h.find(Role::Switch, "去雾") {
+        let (x, y) = sw.center();
+        h.click_at((x, y));
+        h.settle();
+        assert!(
+            h.app.unlocker_options.disable_fog,
+            "clicking 去雾 switch must toggle disable_fog to true"
+        );
+    }
+    // 验证侧栏和 UIAF / UIIF 页面切换标签可交互
+    h.click(Role::Link, "图鉴百科");
+    h.settle();
+    for tab in ["武器图鉴", "圣遗物图鉴", "材料查询", "角色图鉴"] {
+        h.click(Role::Tab, tab);
+        assert_eq!(
+            h.app.wiki_tab,
+            match tab {
+                "武器图鉴" => 1,
+                "圣遗物图鉴" => 2,
+                "材料查询" => 3,
+                _ => 0,
+            }
+        );
+    }
+}

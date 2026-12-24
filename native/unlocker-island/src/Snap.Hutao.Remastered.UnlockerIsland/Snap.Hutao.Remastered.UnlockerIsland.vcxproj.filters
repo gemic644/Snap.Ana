@@ -1,0 +1,305 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="源文件">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+      <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
+    </Filter>
+    <Filter Include="头文件">
+      <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
+      <Extensions>h;hh;hpp;hxx;h++;hm;inl;inc;ipp;xsd</Extensions>
+    </Filter>
+    <Filter Include="资源文件">
+      <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
+      <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
+    </Filter>
+    <Filter Include="头文件\include">
+      <UniqueIdentifier>{15cb7e5f-bf62-49b7-a21f-7969ba7f18ce}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\utils">
+      <UniqueIdentifier>{b28c6b2e-e866-4140-a7ab-0eff31254535}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\hook">
+      <UniqueIdentifier>{017b0496-4dbb-468b-b41d-3ef86d0cd6a5}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\hook">
+      <UniqueIdentifier>{3b289402-6289-4720-9279-9c129e2030d6}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\utils">
+      <UniqueIdentifier>{ddb3afac-04f8-44a5-aca7-9308fa73223c}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\function">
+      <UniqueIdentifier>{0c79a70f-2db2-4dd3-98dc-3215387c445a}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\il2cpp">
+      <UniqueIdentifier>{cba1bc22-1051-4f88-b177-ead32217ab66}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\il2cpp\MoleMole">
+      <UniqueIdentifier>{7918bc44-3fed-4c19-af44-fe2f8a3f927b}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\function">
+      <UniqueIdentifier>{3cd45d4f-7b1c-4272-977d-401eac926838}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="dllmain.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="HookEnvironment.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="HookFunctionOffsets.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="Constants.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="framework.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="IslandState.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+
+    <ClInclude Include="BeyondResist.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="Logger.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="GamepadHotSwitch.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\UnityUtils.h">
+      <Filter>头文件\utils</Filter>
+    </ClInclude>
+    <ClInclude Include="hook\Hooks.h">
+      <Filter>头文件\hook</Filter>
+    </ClInclude>
+    <ClInclude Include="hook\HookWndProc.h">
+      <Filter>头文件\hook</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\MemoryUtils.h">
+      <Filter>头文件\utils</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\Task.h">
+      <Filter>头文件\utils</Filter>
+    </ClInclude>
+    <ClInclude Include="function\IFunction.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\FunctionType.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\HooksShared.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\FovOverride.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\DisablePlayerPerspective.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\DisablePlayerDiveMosaic.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\DisableFog.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\EnableSetFps.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\RemoveTeamProgress.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\HideQuestBanner.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\DisableCameraMove.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\DisableDamageText.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\TouchMode.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\ResinItem.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\DisplayPaimon.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\HidePlayerInfo.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\HideGrass.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\GamepadHotSwitchFunc.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\InLevelClockPageSpeedUp.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\CombineHotkey.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\WeakMapCheck.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\FastSkipTalk.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\CatherineRedirect.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="function\LegacyPaimonMenu.h">
+      <Filter>头文件\function</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\Patch.h">
+      <Filter>头文件\utils</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\Scanner.h">
+      <Filter>头文件\utils</Filter>
+    </ClInclude>
+    <ClInclude Include="il2cpp\Il2CppObject.h">
+      <Filter>头文件\il2cpp</Filter>
+    </ClInclude>
+    <ClInclude Include="il2cpp\Il2CppString.h">
+      <Filter>头文件\il2cpp</Filter>
+    </ClInclude>
+    <ClInclude Include="il2cpp\Il2CppArray.h">
+      <Filter>头文件\il2cpp</Filter>
+    </ClInclude>
+    <ClInclude Include="il2cpp\Il2CppList.h">
+      <Filter>头文件\il2cpp</Filter>
+    </ClInclude>
+    <ClInclude Include="il2cpp\MoleMole\DeviceType.h">
+      <Filter>头文件\il2cpp\MoleMole</Filter>
+    </ClInclude>
+    <ClInclude Include="il2cpp\MoleMole\PaimonBeyondListType.h">
+      <Filter>头文件\il2cpp\MoleMole</Filter>
+    </ClInclude>
+    <ClInclude Include="il2cpp\MoleMole\PaimonEntryCategory.h">
+      <Filter>头文件\il2cpp\MoleMole</Filter>
+    </ClInclude>
+    <ClInclude Include="il2cpp\MoleMole\PaimonEntryConfig.h">
+      <Filter>头文件\il2cpp\MoleMole</Filter>
+    </ClInclude>
+    <ClInclude Include="il2cpp\MoleMole\PaimonEntryType.h">
+      <Filter>头文件\il2cpp\MoleMole</Filter>
+    </ClInclude>
+    <ClInclude Include="il2cpp\MoleMole\PaimonTeyvatListType.h">
+      <Filter>头文件\il2cpp\MoleMole</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="dllmain.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="Constants.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="framework.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+
+    <ClCompile Include="BeyondResist.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="Logger.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="GamepadHotSwitch.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="hook\Hooks.cpp">
+      <Filter>源文件\hook</Filter>
+    </ClCompile>
+    <ClCompile Include="hook\HookWndProc.cpp">
+      <Filter>源文件\hook</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\MemoryUtils.cpp">
+      <Filter>源文件\utils</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\Task.cpp">
+      <Filter>源文件\utils</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\UnityUtils.cpp">
+      <Filter>源文件\utils</Filter>
+    </ClCompile>
+    <ClCompile Include="function\IFunction.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\FovOverride.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\DisablePlayerPerspective.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\DisablePlayerDiveMosaic.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\DisableFog.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\EnableSetFps.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\RemoveTeamProgress.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\HideQuestBanner.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\DisableCameraMove.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\DisableDamageText.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\TouchMode.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\ResinItem.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\DisplayPaimon.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\HidePlayerInfo.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\HideGrass.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\GamepadHotSwitchFunc.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\InLevelClockPageSpeedUp.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\CombineHotkey.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\WeakMapCheck.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\FastSkipTalk.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\CatherineRedirect.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="function\LegacyPaimonMenu.cpp">
+      <Filter>源文件\function</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\Patch.cpp">
+      <Filter>源文件\utils</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\Scanner.cpp">
+      <Filter>源文件\utils</Filter>
+    </ClCompile>
+  </ItemGroup>
+</Project>

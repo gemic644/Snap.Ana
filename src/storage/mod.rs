@@ -22,7 +22,8 @@ pub fn default_db_path() -> PathBuf {
 }
 
 pub struct Database {
-    conn: Mutex<Connection>,
+    pub conn: Mutex<Connection>,
+    pub path: std::path::PathBuf,
 }
 
 impl Database {
@@ -44,6 +45,7 @@ impl Database {
         Self::init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            path: path.to_path_buf(),
         })
     }
 
@@ -52,7 +54,17 @@ impl Database {
         Self::init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            path: std::path::PathBuf::from(":memory:"),
         })
+    }
+
+    /// 在同一连接锁内执行闭包，供养成、成就、背包等扩展模块共享数据库（无需另开文件连接）。
+    pub fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> AppResult<R>) -> AppResult<R> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Database("数据库锁已中毒".into()))?;
+        f(&conn)
     }
 
     fn init_schema(conn: &Connection) -> AppResult<()> {

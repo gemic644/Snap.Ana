@@ -25,7 +25,7 @@ impl HutaoApp {
                     });
                     ui.column().w_fill().gap(6).children(|ui| {
                         ui.text("胡桃工具箱 · Snap Hutao Remastered").text_size(22.0).font_bold().text_color(Color::hex(0xffffff));
-                        ui.text("Rust + CPUI 原生重写  ·  本地 SQLite 存储  ·  零 GPU 依赖  ·  不读写游戏内存")
+                        ui.text("Rust + CPUI 原生重写  ·  本地 SQLite 存储  ·  零 GPU 依赖  ·  可选注入解锁（默认关闭）")
                             .text_color(Color::hex(0xfff3ec).alpha(0.92))
                             .text_size(13.0);
                     });
@@ -116,7 +116,7 @@ impl HutaoApp {
                             ui.icon(IconName::ShieldCheck).size(18).text_color(Color::hex(0x16a34a));
                             ui.heading("账号安全与隐私");
                         });
-                        ui.text("· 启动器只拼接官方 Unity 命令行参数，绝不注入或改写游戏进程内存。")
+                        ui.text("· 默认只拼接官方 Unity 启动参数；解锁帧率/FOV 为独立可选模块，需主动开启并自负风险。")
                             .text_sm().muted();
                         ui.text("· Cookie 与祈愿链接仅保存在本机，只有显式勾选“记住 Cookie”才写入磁盘。")
                             .text_sm().muted();
