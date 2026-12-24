@@ -27,8 +27,7 @@ jobs:
       - name: Package zip archive
         shell: pwsh
         run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches.Groups[1].Value
-          $pkgDir = "snap-hutao-$version-windows-x64"
+          $pkgDir = "snap-hutao-windows-x64"
           New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
           Copy-Item "target/release/snap-hutao.exe" "$pkgDir/"
           Copy-Item "README.md" "$pkgDir/"
