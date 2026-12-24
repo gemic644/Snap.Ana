@@ -38,13 +38,10 @@ fn ensure_child_exe() -> PathBuf {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/child_sleep.c");
     let compile_script = dir.join("build.bat");
     let script = format!(
-        "@echo off\r\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\r\n\
-         call \"C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul 2>&1\r\n\
-         if not exist \"C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat\" (\r\n\
-           for /d %%V in (\"C:\\Program Files\\Microsoft Visual Studio\\2022\\*\" \"C:\\Program Files\\Microsoft Visual Studio\\18\\*\") do (\r\n\
-             if exist \"%%~V\\VC\\Auxiliary\\Build\\vcvars64.bat\" call \"%%~V\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul 2>&1\r\n\
-           )\r\n\
-         )\r\n\
+        "@echo off\r\nset \"VSWHERE=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe\"\r\n\
+         set \"VSROOT=\"\r\n\
+         if exist \"%VSWHERE%\" for /f \"usebackq delims=\" %%I in (`\"%VSWHERE%\" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set \"VSROOT=%%I\"\r\n\
+         if defined VSROOT call \"%VSROOT%\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul\r\n\
          cl /nologo /O2 /MT \"{}\" /Fe:\"{}\"\r\n",
         src.display(),
         exe.display()
