@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows Release Package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --bin snap-hutao
+
+      - name: Package zip archive
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches.Groups[1].Value
+          $pkgDir = "snap-hutao-$version-windows-x64"
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+          Copy-Item "target/release/snap-hutao.exe" "$pkgDir/"
+          Copy-Item "README.md" "$pkgDir/"
+          Copy-Item "LICENSE" "$pkgDir/"
+          Compress-Archive -Path "$pkgDir\*" -DestinationPath "snap-hutao-windows-x64.zip" -Force
+          Write-Host "Packaged snap-hutao-windows-x64.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: snap-hutao-windows-x64
+          path: snap-hutao-windows-x64.zip
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: snap-hutao-windows-x64.zip
+          generate_release_notes: true

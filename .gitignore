@@ -1,0 +1,29 @@
+/target/
+**/*.rs.bk
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# Local user data, cookies, authkeys and SQLite databases — NEVER commit these
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.db
+cookies*.json
+authkey*.txt
+gacha_url*.txt
+user_settings*.json
+snap-hutao-data/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local reference archives
+*.zip
+.reference/

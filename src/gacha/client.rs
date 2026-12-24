@@ -1,0 +1,459 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, FixedOffset, TimeZone};
+use rand::Rng;
+use serde_json::Value;
+
+use crate::error::{AppError, AppResult};
+use crate::models::{GachaItem, Quality, QUERY_TYPES};
+use crate::uigf::parse_cn_datetime;
+
+const CN_ENDPOINT: &str = "https://public-operation-hk4e.mihoyo.com/gacha_info/api/getGachaLog";
+const OS_ENDPOINT: &str =
+    "https://public-operation-hk4e-sg.hoyoverse.com/gacha_info/api/getGachaLog";
+const PAGE_SIZE: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GachaQuery {
+    pub endpoint: String,
+    pub authkey: String,
+    pub authkey_ver: String,
+    pub game_biz: String,
+    pub lang: String,
+    pub is_oversea: bool,
+}
+
+impl GachaQuery {
+    /// 解析用户粘贴的完整祈愿链接或纯 query 字符串，支持 URL 编码与非 ASCII 编码字符。
+    pub fn parse(input: &str) -> AppResult<Self> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::InvalidInput("祈愿链接不能为空".into()));
+        }
+        let query_part = if let Some((_, q)) = trimmed.split_once('?') {
+            q
+        } else if trimmed.contains('=') {
+            trimmed
+        } else {
+            return Err(AppError::InvalidInput(
+                "未找到 query 参数，请粘贴以 http 开头且包含 authkey= 的完整祈愿链接".into(),
+            ));
+        };
+
+        // 原项目从 Chromium 缓存提取的链接可能是 percent-encoded 整个字符串的形式
+        let decoded = percent_encoding::percent_decode_str(query_part)
+            .decode_utf8_lossy()
+            .into_owned();
+        let source = if decoded.contains("authkey=") && !query_part.contains("authkey=") {
+            decoded.as_str()
+        } else {
+            query_part
+        };
+
+        let mut authkey = None;
+        let mut authkey_ver = "1".to_string();
+        let mut game_biz = None;
+        let mut lang = "zh-cn".to_string();
+        let mut server = None;
+        let mut region = None;
+
+        for pair in source.split('&') {
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            let key = percent_encoding::percent_decode_str(k).decode_utf8_lossy();
+            let val = percent_encoding::percent_decode_str(v)
+                .decode_utf8_lossy()
+                .into_owned();
+            match key.as_ref() {
+                "authkey" => authkey = Some(val),
+                "authkey_ver" => authkey_ver = val,
+                "game_biz" => game_biz = Some(val),
+                "lang" => lang = val,
+                "server" => server = Some(val),
+                "region" => region = Some(val),
+                _ => {}
+            }
+        }
+
+        let authkey = authkey.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+            AppError::InvalidInput("链接中缺少 authkey 参数，请确认打开过“历史记录”页".into())
+        })?;
+
+        let is_oversea = game_biz.as_deref() == Some("hk4e_global")
+            || region.as_deref().is_some_and(|r| r.starts_with("os_"))
+            || server.as_deref().is_some_and(|s| s.starts_with("os_"))
+            || trimmed.contains("hoyoverse.com")
+            || trimmed.contains("hsr.") && trimmed.contains("global");
+
+        let game_biz = game_biz
+            .unwrap_or_else(|| if is_oversea { "hk4e_global" } else { "hk4e_cn" }.to_string());
+        let endpoint = if is_oversea { OS_ENDPOINT } else { CN_ENDPOINT }.to_string();
+        let lang = if lang.trim().is_empty() {
+            "zh-cn".into()
+        } else {
+            lang
+        };
+
+        Ok(Self {
+            endpoint,
+            authkey,
+            authkey_ver,
+            game_biz,
+            lang,
+            is_oversea,
+        })
+    }
+
+    pub fn page_url(&self, gacha_type: u32, end_id: i64) -> String {
+        format!(
+            "{}?authkey_ver={}&game_biz={}&lang={}&gacha_type={}&size={}&end_id={}&authkey={}",
+            self.endpoint,
+            self.authkey_ver,
+            self.game_biz,
+            self.lang,
+            gacha_type,
+            PAGE_SIZE,
+            end_id,
+            percent_encoding::utf8_percent_encode(
+                &self.authkey,
+                percent_encoding::NON_ALPHANUMERIC
+            )
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FetchProgress {
+    pub current_query_type: u32,
+    pub current_type_label: String,
+    pub pages_fetched: usize,
+    pub total_new_items: usize,
+    pub finished: bool,
+    pub message: String,
+}
+
+/// 抽卡历史页结构（兼容米哈游返回的数字或字符串类型字段）。
+pub fn parse_api_item(raw: &Value, default_tz_hours: i32) -> Option<GachaItem> {
+    let id = value_to_i64(raw.get("id")?)?;
+    let uid = raw
+        .get("uid")
+        .map(value_to_string)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
+    let gacha_type = raw.get("gacha_type").and_then(value_to_u32).unwrap_or(200);
+    let item_id = raw.get("item_id").and_then(value_to_u32).unwrap_or(0);
+    let name = raw
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("未知物品")
+        .to_string();
+    let item_type = raw
+        .get("item_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let rank = raw.get("rank_type").and_then(value_to_u32).unwrap_or(0);
+    let quality = Quality::from_rank(rank);
+
+    let offset_secs = default_tz_hours * 3600;
+    let tz = FixedOffset::east_opt(offset_secs)?;
+    let time: DateTime<FixedOffset> = raw
+        .get("time")
+        .and_then(|v| v.as_str())
+        .and_then(|s| parse_cn_datetime(s, tz))
+        .unwrap_or_else(|| tz.from_utc_datetime(&chrono::DateTime::UNIX_EPOCH.naive_utc()));
+
+    let query_type = crate::models::GachaType::from_code(gacha_type)
+        .map(|t| t.query_type().code())
+        .unwrap_or(gacha_type);
+
+    Some(GachaItem {
+        id,
+        uid,
+        gacha_type,
+        query_type,
+        item_id,
+        name,
+        item_type,
+        quality,
+        time,
+        is_up_override: None,
+    })
+}
+
+pub(crate) fn value_to_i64(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_u64().map(|u| u as i64)),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn value_to_u32(v: &Value) -> Option<u32> {
+    match v {
+        Value::Number(n) => n.as_u64().map(|u| u as u32),
+        Value::String(s) => s.trim().parse::<u32>().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn value_to_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 从游戏 `webCaches` 的 Chromium 缓存中提取最新的祈愿历史记录 URL。
+/// 复刻原版 `GachaLogQueryWebCacheProvider`：先复制缓存文件避免占用冲突，
+/// 在字节流中倒序查找祈愿活动页 URL 并以 `\0` 结尾截断。
+pub fn extract_url_from_webcache(exe_path: &std::path::Path) -> AppResult<String> {
+    let exe_name = exe_path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let data_folder = if exe_name == "genshinimpact.exe" {
+        "GenshinImpact_Data"
+    } else {
+        "YuanShen_Data"
+    };
+    let dir = exe_path
+        .parent()
+        .ok_or_else(|| AppError::InvalidInput("游戏路径无效".into()))?;
+    let web_caches = dir.join(data_folder).join("webCaches");
+    if !web_caches.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "未找到 webCaches 目录：{}（请确认先登录游戏并打开过一次祈愿历史记录页）",
+            web_caches.display()
+        )));
+    }
+
+    let mut candidates: Vec<(Vec<u32>, std::path::PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(&web_caches)? {
+        let entry = entry?;
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let parts: Vec<u32> = name.split('.').filter_map(|p| p.parse().ok()).collect();
+        if parts.len() == 4 {
+            candidates.push((
+                parts,
+                entry.path().join("Cache").join("Cache_Data").join("data_2"),
+            ));
+        }
+    }
+    let file = candidates
+        .into_iter()
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, p)| p)
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| web_caches.join("data_2"));
+
+    if !file.exists() {
+        return Err(AppError::InvalidInput(format!(
+            "找不到缓存文件 {}，请先进入游戏 → 祈愿 → 历史记录，再点击“从游戏缓存提取”",
+            file.display()
+        )));
+    }
+
+    // 复制到临时文件，避免原文件被游戏独占锁定
+    let tmp = std::env::temp_dir().join(format!("hutao_webcache_{}.tmp", std::process::id()));
+    std::fs::copy(&file, &tmp)
+        .map_err(|e| AppError::Io(format!("复制 webCaches 失败（权限不足或文件被占用）：{e}")))?;
+    let bytes = std::fs::read(&tmp);
+    let _ = std::fs::remove_file(&tmp);
+    let bytes = bytes?;
+
+    find_url_in_bytes(&bytes).ok_or_else(|| {
+        AppError::InvalidInput(
+            "缓存中未找到祈愿历史 URL（authkey 可能尚未生成）。请在游戏内重新打开“历史记录”页面后再试".into(),
+        )
+    })
+}
+
+pub fn find_url_in_bytes(bytes: &[u8]) -> Option<String> {
+    const CN_MARK: &[u8] = b"https://webstatic.mihoyo.com/hk4e/event/e20190909gacha";
+    const OS_MARK: &[u8] = b"https://gs.hoyoverse.com/genshin/event/e20190909gacha";
+
+    for marker in [CN_MARK, OS_MARK] {
+        if let Some(pos) = rfind_subslice(bytes, marker) {
+            let tail = &bytes[pos..];
+            let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
+            if let Ok(s) = std::str::from_utf8(&tail[..end]) {
+                let cleaned =
+                    s.trim_end_matches(|c: char| c.is_whitespace() || c == '"' || c == '\'');
+                if cleaned.contains("authkey=") {
+                    return Some(cleaned.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.len() > haystack.len() {
+        return None;
+    }
+    (0..=haystack.len() - needle.len())
+        .rev()
+        .find(|&i| &haystack[i..i + needle.len()] == needle)
+}
+
+pub struct GachaLogClient {
+    client: reqwest::blocking::Client,
+}
+
+impl GachaLogClient {
+    pub fn new() -> AppResult<Self> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBS/2.119.0")
+            .build()?;
+        Ok(Self { client })
+    }
+
+    pub fn fetch_page(
+        &self,
+        query: &GachaQuery,
+        gacha_type: u32,
+        end_id: i64,
+    ) -> AppResult<(String, Vec<GachaItem>)> {
+        let url = query.page_url(gacha_type, end_id);
+        let resp = self
+            .client
+            .get(&url)
+            .header("Referer", "https://webstatic.mihoyo.com/")
+            .send()?;
+        if !resp.status().is_success() {
+            return Err(AppError::Network(format!("HTTP {}", resp.status())));
+        }
+        let json: Value = resp.json()?;
+        let retcode = json.get("retcode").and_then(value_to_i64).unwrap_or(-999);
+        let message = json
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        // 米哈游抽卡 API：retcode -100 表示 authkey 无效，-101 表示 authkey 过期
+        if retcode == -100 || retcode == -101 {
+            return Err(AppError::AuthKeyExpired {
+                code: retcode as i32,
+                msg: message,
+            });
+        }
+        if retcode != 0 {
+            return Err(AppError::Api {
+                code: retcode as i32,
+                msg: message,
+            });
+        }
+
+        let data = &json["data"];
+        let region = data.get("region").and_then(|v| v.as_str()).unwrap_or("");
+        let tz_hours = match region {
+            "os_usa" => -5,
+            "os_euro" => 1,
+            _ => 8,
+        };
+
+        let mut items = Vec::new();
+        if let Some(arr) = data.get("list").and_then(|v| v.as_array()) {
+            for raw in arr {
+                if let Some(it) = parse_api_item(raw, tz_hours) {
+                    items.push(it);
+                }
+            }
+        }
+        Ok((region.to_string(), items))
+    }
+
+    /// 抓取指定类型或全部 5 类祈愿，调用 `should_stop` 可中途取消。
+    /// `lazy = true` 时遇到本地已有记录即停止该卡池抓取；`false` 时全量翻页（配合数据库 UPSERT 不会重复）。
+    pub fn fetch_all(
+        &self,
+        query: &GachaQuery,
+        only_type: Option<u32>,
+        lazy: bool,
+        known_newest_id: &dyn Fn(u32) -> Option<i64>,
+        should_cancel: &Arc<AtomicBool>,
+        on_progress: &mut dyn FnMut(FetchProgress),
+    ) -> AppResult<Vec<GachaItem>> {
+        let types: Vec<u32> = match only_type {
+            Some(t) => vec![t],
+            None => QUERY_TYPES.to_vec(),
+        };
+        let mut collected = Vec::new();
+        let mut progress = FetchProgress::default();
+
+        for (type_index, &qtype) in types.iter().enumerate() {
+            if should_cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            progress.current_query_type = qtype;
+            progress.current_type_label = crate::models::GachaType::from_code(qtype)
+                .map(|t| t.label().to_string())
+                .unwrap_or_else(|| qtype.to_string());
+            let db_end = known_newest_id(qtype).unwrap_or(0);
+            let mut end_id: i64 = 0;
+
+            loop {
+                if should_cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let (_, page) = self.fetch_page(query, qtype, end_id)?;
+                progress.pages_fetched += 1;
+                let count = page.len();
+
+                for item in page {
+                    if lazy && item.id <= db_end {
+                        break;
+                    }
+                    end_id = item.id;
+                    collected.push(item);
+                }
+
+                progress.total_new_items = collected.len();
+                progress.message = format!(
+                    "{} 第 {} 页，已累计 {} 条新记录",
+                    progress.current_type_label,
+                    progress.pages_fetched,
+                    collected.len()
+                );
+                on_progress(progress.clone());
+
+                if count < PAGE_SIZE || should_cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if end_id == 0 {
+                    break;
+                }
+
+                // 限速随机休眠 0.8~1.4 秒，与原项目的 1~2 秒策略一致
+                let sleep_ms = rand::thread_rng().gen_range(800..1400);
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+            }
+
+            if type_index + 1 < types.len() {
+                std::thread::sleep(Duration::from_millis(
+                    rand::thread_rng().gen_range(800..1200),
+                ));
+            }
+        }
+
+        progress.finished = true;
+        progress.message = if should_cancel.load(Ordering::Relaxed) {
+            format!("已取消，保存已获取的 {} 条记录", collected.len())
+        } else {
+            format!("抓取完成，共获取 {} 条记录", collected.len())
+        };
+        on_progress(progress);
+        Ok(collected)
+    }
+}
