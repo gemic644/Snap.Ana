@@ -19,44 +19,12 @@ use snap_hutao::injector::{
 };
 
 fn ensure_child_exe() -> PathBuf {
+    // 预编译的 64 位子进程以字节形式内嵌在测试中（由 native/test_target/child_sleep.c 编译而来），
+    // 不依赖测试机安装 Visual Studio 或现场执行 cl，保证 CI 与本地行为一致。
     let dir = std::env::temp_dir().join(format!("snap_hutao_inj_test_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("child_sleep.exe");
-
-    // 优先使用 build-native.bat 编译好的测试子进程；若不存在则用 MSVC cl.exe 现场编译 tests/fixtures/child_sleep.c
-    for cand in [
-        "target/native-build/child_sleep.exe",
-        "tests/fixtures/child_sleep.exe",
-    ] {
-        let prebuilt = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(cand);
-        if prebuilt.is_file() {
-            std::fs::copy(&prebuilt, &exe).unwrap();
-            return exe;
-        }
-    }
-
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/child_sleep.c");
-    let compile_script = dir.join("build.bat");
-    let script = format!(
-        "@echo off\r\nset \"VSWHERE=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe\"\r\n\
-         set \"VSROOT=\"\r\n\
-         if exist \"%VSWHERE%\" for /f \"usebackq delims=\" %%I in (`\"%VSWHERE%\" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set \"VSROOT=%%I\"\r\n\
-         if defined VSROOT call \"%VSROOT%\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul\r\n\
-         cl /nologo /O2 /MT \"{}\" /Fe:\"{}\"\r\n",
-        src.display(),
-        exe.display()
-    );
-    std::fs::write(&compile_script, script).unwrap();
-    let status = Command::new("cmd.exe")
-        .arg("/c")
-        .arg(&compile_script)
-        .status()
-        .expect("run cl build script");
-    assert!(
-        status.success(),
-        "failed to build child_sleep.exe test fixture"
-    );
-    assert!(exe.is_file());
+    std::fs::write(&exe, include_bytes!("fixtures/child_sleep_bin.bin")).unwrap();
     exe
 }
 
@@ -217,10 +185,7 @@ fn real_remote_thread_injection_applies_live_fov_and_fps() {
         win32::CloseHandle(pi.h_thread);
     }
 
-    // 清理临时目录
-    let _ = std::fs::remove_dir_all(
-        std::env::temp_dir().join(format!("snap_hutao_inj_test_{}", std::process::id())),
-    );
+    // 测试结束后临时目录由系统临时目录清理（子进程镜像句柄释放可能需要短暂延迟，不在测试里强删以免竞态）
 }
 
 #[test]
