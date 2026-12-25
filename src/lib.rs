@@ -29,6 +29,7 @@ pub mod signin;
 pub mod storage;
 pub mod ui;
 pub mod uigf;
+pub mod updater;
 pub mod yae;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

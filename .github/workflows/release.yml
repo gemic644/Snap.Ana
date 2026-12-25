@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows Release Package (with Unlocker DLL)
+    name: Build, Package (cargo-packager) & Release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,10 +28,31 @@ jobs:
       - name: Run tests
         run: cargo test --all-targets
 
-      - name: Build release binary
-        run: cargo build --release --bin snap-ana
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --version 0.11.8 --locked
 
-      - name: Package zip archive
+      - name: Build NSIS installer with cargo-packager (signed)
+        shell: pwsh
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          # before-packaging-command 会保证原生 DLL 和 release 二进制是最新构建
+          cargo packager --release --formats nsis --out-dir dist/packager --binaries-dir target/release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist/packager | Format-Table Name, Length
+
+      - name: Generate update manifest (latest.json)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          $notes = git log -1 --pretty=%s
+          python scripts/generate_update_manifest.py --version $ver --repo ${{ github.repository }} --tag ${{ github.ref_name }} --dir dist/packager --out dist/packager/latest.json --notes $notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content dist/packager/latest.json
+
+      - name: Package portable zip archive
         shell: pwsh
         run: |
           $pkgDir = "snap-ana-windows-x64"
@@ -44,15 +65,23 @@ jobs:
           Compress-Archive -Path "$pkgDir" -DestinationPath "snap-ana-windows-x64.zip" -Force
           Write-Host "Packaged snap-ana-windows-x64.zip (with native/UnlockerIsland.dll)"
 
-      - name: Upload artifact
+      - name: Upload artifact (portable zip + NSIS installer)
         uses: actions/upload-artifact@v4
         with:
           name: snap-ana-windows-x64
-          path: snap-ana-windows-x64.zip
+          path: |
+            snap-ana-windows-x64.zip
+            dist/packager/*-setup.exe
+            dist/packager/*-setup.exe.sig
+            dist/packager/latest.json
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: snap-ana-windows-x64.zip
+          files: |
+            snap-ana-windows-x64.zip
+            dist/packager/*-setup.exe
+            dist/packager/*-setup.exe.sig
+            dist/packager/latest.json
           generate_release_notes: false

@@ -207,6 +207,14 @@ pub struct HutaoApp {
     /// 离线模式：开启后不自动发起任何外部网络请求（单元测试使用，避免依赖外网导致 settle 超时）
     pub offline_mode: bool,
 
+    // 自动更新状态
+    pub update_checking: bool,
+    pub update_info: Option<crate::updater::AvailableUpdate>,
+    pub update_status_msg: String,
+    pub update_downloading: bool,
+    pub update_progress: (u64, Option<u64>),
+    pub startup_update_checked: bool,
+
     // 深渊 / 剧诗 / 危战 / 札记 / 活动日历
     pub endgame_tab: usize,
     pub abyss_report: Option<SpiralAbyssReport>,
@@ -353,6 +361,12 @@ impl HutaoApp {
             confirm_delete_uid: None,
             initial_page_done: false,
             offline_mode: false,
+            update_checking: false,
+            update_info: None,
+            update_status_msg: String::new(),
+            update_downloading: false,
+            update_progress: (0, None),
+            startup_update_checked: false,
 
             endgame_tab: 0,
             abyss_report: None,
@@ -973,6 +987,53 @@ impl HutaoApp {
                             .duration(Duration::from_secs(12));
                     }
                 },
+                TaskEvent::UpdateCheckDone { manual, result } => {
+                    self.update_checking = false;
+                    match result {
+                        Ok(Some(info)) => {
+                            self.update_status_msg = format!(
+                                "发现新版本 v{}（当前 v{}）",
+                                info.version, info.current_version
+                            );
+                            self.update_info = Some(info);
+                            if !manual {
+                                ui.toast("发现新版本")
+                                    .description(self.update_status_msg.clone())
+                                    .primary()
+                                    .duration(Duration::from_secs(8));
+                            }
+                        }
+                        Ok(None) => {
+                            self.update_info = None;
+                            self.update_status_msg = "当前已是最新版本".into();
+                            if manual {
+                                ui.toast("已是最新版本")
+                                    .description(format!("当前版本 v{}", crate::VERSION))
+                                    .success();
+                            }
+                        }
+                        Err(e) => {
+                            self.update_status_msg = format!("检查更新失败：{e}");
+                            if manual {
+                                ui.toast("检查更新失败")
+                                    .description(e.to_string())
+                                    .warning()
+                                    .duration(Duration::from_secs(8));
+                            }
+                        }
+                    }
+                }
+                TaskEvent::UpdateDownloadProgress(downloaded, total) => {
+                    self.update_progress = (downloaded, total);
+                }
+                TaskEvent::UpdateInstallFailed(msg) => {
+                    self.update_downloading = false;
+                    self.update_status_msg = format!("更新未完成：{msg}");
+                    ui.toast("自动更新未完成")
+                        .description(msg)
+                        .danger()
+                        .duration(Duration::from_secs(10));
+                }
                 TaskEvent::YaeCaptureDone(res) => match res {
                     Ok(msg) => {
                         self.achievement_note = msg.clone();
@@ -994,6 +1055,16 @@ impl HutaoApp {
     }
 
     fn run_periodic(&mut self, ui: &mut Ui<'_>) {
+        if !self.offline_mode && !self.startup_update_checked {
+            self.startup_update_checked = true;
+            if self.settings.auto_check_update {
+                self.update_checking = true;
+                self.bridge.start_check_update(ui.waker(), false);
+            }
+        }
+        if self.update_downloading {
+            ui.request_repaint_after(Duration::from_millis(250));
+        }
         if self.fetch_in_flight
             || self.note_loading
             || self.game_record_loading

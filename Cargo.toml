@@ -1,6 +1,6 @@
 [package]
 name = "snap-ana"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Snap.Ana（安娜斯塔夏主题工具箱，基于 Snap.Hutao.Remastered 重写）：祈愿、深渊、剧诗、幽境危战、角色面板、圣遗物评分、成就、背包、签到、图鉴、游戏注入解锁"
@@ -21,6 +21,8 @@ path = "src/main.rs"
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
 cpui = { version = "0.4.3", features = ["png", "jpeg"] }
+cargo-packager-updater = { version = "0.2.3", default-features = false, features = ["native-tls"] }
+semver = "1"
 dirs = "7"
 md-5 = "0.10"
 percent-encoding = "2"
@@ -52,10 +54,39 @@ features = [
 ]
 
 [dev-dependencies]
+base64 = "0.22"
 cpui-test = "0.4.3"
+minisign = "0.8"
 tempfile = "3"
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[package.metadata.packager]
+name = "snap-ana"
+product-name = "Snap.Ana"
+before-packaging-command = "scripts\\build-native.bat && scripts\\msvc-cargo.bat build --release --bin snap-ana"
+identifier = "org.snapana.app"
+publisher = "Snap.Ana"
+homepage = "https://github.com/gemic644/Snap.Ana"
+category = "Utility"
+icons = ["assets/icon.ico", "assets/icon.png"]
+out-dir = "dist/packager"
+binaries-dir = "target/release"
+resources = [
+    { src = "native/prebuilt/UnlockerIsland.dll", target = "native/UnlockerIsland.dll" },
+    "README.md",
+    "LICENSE",
+]
+
+[package.metadata.packager.windows]
+allow-downgrades = false
+
+[package.metadata.packager.nsis]
+compression = "lzma"
+installMode = "currentUser"
+installer-icon = "assets/icon.ico"
+languages = ["SimpChinese", "English"]
+displayLanguageSelector = false

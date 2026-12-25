@@ -61,6 +61,13 @@ pub enum TaskEvent {
 
     InjectionStarted(AppResult<String>),
     YaeCaptureDone(AppResult<String>),
+
+    UpdateCheckDone {
+        manual: bool,
+        result: AppResult<Option<crate::updater::AvailableUpdate>>,
+    },
+    UpdateDownloadProgress(u64, Option<u64>),
+    UpdateInstallFailed(String),
 }
 
 #[derive(Clone, Default)]
@@ -572,6 +579,55 @@ impl TaskBridge {
             })();
             let _ = tx.send(TaskEvent::YaeCaptureDone(res));
             waker.wake();
+        });
+    }
+
+    /// 后台检查应用更新（manual=true 时无更新也弹提示；false 为静默检查，有更新才提示）。
+    pub fn start_check_update(&self, waker: Waker, manual: bool) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = crate::updater::check_for_update(
+                crate::updater::DEFAULT_UPDATE_ENDPOINT,
+                crate::updater::UPDATER_PUBKEY,
+                crate::VERSION,
+            );
+            let _ = tx.send(TaskEvent::UpdateCheckDone { manual, result });
+            waker.wake();
+        });
+    }
+
+    /// 后台下载并安装更新（内部用 minisign 公钥验签；验签失败不会执行安装）。
+    pub fn start_install_update(&self, waker: Waker, target_version: String) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            // 用于节流：仅在百分比整数变化时发送一次进度，避免每块回调刷爆 UI 消息队列
+            let tx2 = tx.clone();
+            let waker2 = waker.clone();
+            let last_pct = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
+            let last_pct_c = std::sync::Arc::clone(&last_pct);
+            let res = crate::updater::download_and_install_update(
+                crate::updater::DEFAULT_UPDATE_ENDPOINT,
+                crate::updater::UPDATER_PUBKEY,
+                crate::VERSION,
+                &target_version,
+                move |downloaded, total| {
+                    let pct: i64 = match total {
+                        Some(t) if t > 0 => (downloaded * 100 / t) as i64,
+                        _ => -1,
+                    };
+                    if pct != last_pct_c.load(std::sync::atomic::Ordering::Relaxed) {
+                        last_pct_c.store(pct, std::sync::atomic::Ordering::Relaxed);
+                        let _ = tx2.send(TaskEvent::UpdateDownloadProgress(downloaded, total));
+                        waker2.wake();
+                    }
+                },
+            );
+            // 注意：若安装成功启动安装器，updater 内部会 std::process::exit(0) 直接退出本进程。
+            // 走到这里说明下载/验签/启动安装器失败了。
+            if let Err(e) = res {
+                let _ = tx.send(TaskEvent::UpdateInstallFailed(e.to_string()));
+                waker.wake();
+            }
         });
     }
 }

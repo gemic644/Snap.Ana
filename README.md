@@ -41,7 +41,7 @@ v0.2.0 起补齐了游戏内解锁器注入功能：解锁器 DLL 本体采用�
 | **游戏启动** | 完整 Unity 参数（全屏/无边框/独占全屏/分辨率/显示器/`-platform_type`）、分辨率预设、**多配置启动预设存档切换**、**本地游戏时长统计**、**游戏目录只读属性一键清理**、官方启动器 `hyp://` 唤起 | `GameProcessFactory` 参数对齐 + 本地 SQLite |
 | **游戏注入解锁 (Unlocker)** | **解锁帧率**（含切后台自动降帧省电）、**自定义视野 FOV**、**去雾**、抗透视、潜水去马赛克、除草、快速进队、隐藏任务横幅、禁用镜头移动、隐藏伤害数字、强制触屏 UI、手柄键鼠热切换、合成台重定向、冒险之证重定向（快速凯瑟琳）、弱地图检查、游戏时钟加速、对话快速跳过、显示派蒙/旧版派蒙菜单、自定义合成台热键、调试控制台等 **30+ 开关** | `UnlockerIsland.dll`（MinHook Hook + 特征码自动扫偏移）+ 命名共享内存 `4F3E8543-40F7-4808-82DC-21E48A6037A7` 每 500ms 下发配置 |
 | **原生插件** | 扫描本地插件目录（`manifest.json` / `plugin.toml` + `.dll`）、启用/停用持久化、按原生 C ABI 加载动态库并调用 `info` / `invoke` | Rust 原生动态库插件 ABI |
-| **设置与档案** | 深/浅色主题与 6 种强调色实时切换、多 UID 祈愿档案隔离与删除、Cookie 隐私清理 | 本地 SQLite |
+| **设置与档案** | 深/浅色主题与 6 种强调色实时切换、多 UID 祈愿档案隔离与删除、Cookie 隐私清理、**应用自动更新（cargo-packager + minisign）** | 本地 SQLite + GitHub Releases `latest.json` |
 
 ## 界面预览（按原版页面布局复刻）
 
@@ -71,16 +71,27 @@ v0.2.0 起补齐了游戏内解锁器注入功能：解锁器 DLL 本体采用�
 
 ## 下载与安装
 
-### 方式一：从 Releases 下载（Windows 10/11 x64）
+### 方式一：NSIS 安装包（推荐，支持自动更新）— Windows 10/11 x64
+
+前往 [Releases](https://github.com/gemic644/Snap.Ana/releases) 下载最新版本的 **`snap-ana_<版本>_x64-setup.exe`** 并运行安装：
+
+- 安装包由 [**cargo-packager**](https://github.com/crabnebula-dev/cargo-packager) 构建，默认安装到 `%LOCALAPPDATA%\Snap.Ana`（**无需管理员权限**），创建桌面与开始菜单快捷方式及卸载程序，并附带 `native/UnlockerIsland.dll`。
+- 安装后可在应用内「设置 → 应用更新」一键检查更新、下载并用 minisign 签名验证后自动安装重启；默认启动时会自动检查新版本并提示（可在设置中关闭）。
+- 更新清单与安装包全部托管在本仓库的 GitHub Releases（`https://github.com/gemic644/Snap.Ana/releases/latest/download/latest.json`），无需额外更新服务器。
+
+> **首次从旧版（≤ v0.4.1）升级提示**：v0.4.1 及更早版本还没有内置更新器，需要手动下载一次 v0.5.0 的 NSIS 安装包完成标准安装；从 v0.5.0 起即可全程自动更新。
+
+### 方式二：便携压缩包
 
 前往 [Releases](https://github.com/gemic644/Snap.Ana/releases) 下载 `snap-ana-windows-x64.zip`，解压后运行 `snap-ana.exe`。
 
 - 解锁器 DLL **已经内嵌在 exe 里**，首次使用注入功能时会自动释放到数据目录，单 exe 也可运行；压缩包同时附带 `native/UnlockerIsland.dll` 方便直接查看与替换。
+- 便携版同样支持应用内检查更新（会自动安装到标准安装位置 `%LOCALAPPDATA%\Snap.Ana` 并重启，后续成为自动更新安装版）。
 - 运行普通功能无需管理员权限；使用**注入解锁**时请右键以管理员身份运行（或点击页面上的“以管理员身份重启本工具”）。
 
-### 方式二：从源码构建
+### 方式三：从源码构建与打包
 
-前置要求：**Rust 1.89+ (x86_64-pc-windows-msvc)**、**Visual Studio 2022 或更新（含 MSVC C++ 工具链与 Windows SDK）**。
+前置要求：**Rust 1.89+ (x86_64-pc-windows-msvc)**、**Visual Studio 2022 或更新（含 MSVC C++ 工具链与 Windows SDK）**、**Python 3**（生成更新清单）。
 
 ```bash
 git clone https://github.com/gemic644/Snap.Ana.git
@@ -89,19 +100,56 @@ cd Snap.Ana
 # 1. 编译原生解锁器 DLL（同时编译测试用子进程与桩 DLL 到 target/native-build）
 scripts\build-native.bat
 
-# 2. 运行测试（含真实远程进程注入测试）
+# 2. 运行测试（含真实远程进程注入测试与自动更新签名测试）
 scripts\msvc-cargo.bat test
 
-# 3. 构建 Release 主程序（解锁器 DLL 会自动内嵌）
-scripts\msvc-cargo.bat build --release
+# 3A. 仅构建 Release 主程序（解锁器 DLL 会自动内嵌）
+scripts\msvc-cargo.bat build --release --bin snap-ana
+
+# 3B. 使用 cargo-packager 构建 NSIS 安装包（含签名与资源打包）
+cargo install cargo-packager --version 0.11.8 --locked
+# 私钥来自 `cargo packager signer generate`（或 minisign），密码为生成时设置的密码（本仓库 CI 使用空密码）
+set CARGO_PACKAGER_SIGN_PRIVATE_KEY=<base64 私钥字符串或私钥文件路径>
+set CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD=
+cargo packager --release --formats nsis --out-dir dist/packager --binaries-dir target/release
+# 产物：dist/packager/snap-ana_<版本>_x64-setup.exe 与同名 .sig 签名文件
+
+# 3C. 生成自动更新清单 latest.json
+python scripts/generate_update_manifest.py --version <版本> --repo gemic644/Snap.Ana --tag v<版本> --dir dist/packager --out dist/packager/latest.json
 ```
+
+打包配置位于 `Cargo.toml` 的 `[package.metadata.packager]` 与 `[package.metadata.packager.nsis]`：产品名 `Snap.Ana`、NSIS `currentUser` 安装模式（默认 `%LOCALAPPDATA%\Snap.Ana`）、图标 `assets/icon.ico`、内置资源 `native/UnlockerIsland.dll` 到安装目录 `native/`、`before-packaging-command` 自动构建原生 DLL 与 Release 主程序。`build.rs` 通过 Windows SDK `rc.exe` 把 `assets/icon.ico` 嵌入 PE 资源。
+
+#### 自动更新机制（`cargo-packager-updater` + minisign）
+
+- 客户端使用 crates.io 的 **`cargo-packager-updater`** 0.2.3，内置 minisign 公钥（`src/updater/mod.rs` 的 `UPDATER_PUBKEY`），请求 `https://github.com/gemic644/Snap.Ana/releases/latest/download/latest.json`。
+- `latest.json` 由 GitHub Actions 发布工作流在每次打 `v*.*.*` 标签时生成并上传，格式：
+
+  ```json
+  {
+    "version": "0.5.0",
+    "notes": "更新说明",
+    "pub_date": "2026-12-25T12:00:00Z",
+    "platforms": {
+      "windows-x86_64": {
+        "signature": "<snap-ana_0.5.0_x64-setup.exe.sig 文件内容>",
+        "url": "https://github.com/gemic644/Snap.Ana/releases/download/v0.5.0/snap-ana_0.5.0_x64-setup.exe",
+        "format": "nsis"
+      }
+    }
+  }
+  ```
+
+- 检查到远端版本更高后，应用下载 NSIS 安装包并用内置公钥验证 minisign 签名；**验签不通过会拒绝安装**。验签通过后以 NSIS 被动模式（`/P /R`，显示进度条、无需交互）覆盖安装并自动重启新版本。
+- 私钥只保存在 GitHub Actions Secret（`CARGO_PACKAGER_SIGN_PRIVATE_KEY`）与本地仓库外目录，**绝不提交到仓库**；公钥内嵌在程序中用于验签。
+- 应用内入口：**设置 → 应用更新**，显示当前版本、启动自动检查开关、立即检查更新、新版本日志、下载进度条与「下载并安装」按钮。
 
 #### 运行参数
 
 | 参数 | 作用 |
 | --- | --- |
-| （无参数） | 正常启动应用（数据库位于 `%LOCALAPPDATA%\SnapHutaoRust\gacha.sqlite`） |
-| `--demo` | 使用独立临时演示库启动应用，预置全部 15 个页面的演示数据，**不影响真实数据** |
+| （无参数） | 正常启动应用（数据库位于 `%LOCALAPPDATA%\SnapAna\gacha.sqlite`） |
+| `--demo` | 使用独立临时演示库启动应用，预置全部页面演示数据，**不影响真实数据** |
 | `--shots [目录] [--dark]` | 用 CPUI 离屏渲染导出全部 16 个页面的 PNG 截图（默认浅色，`--dark` 渲染深色） |
 
 ## 使用说明
@@ -142,7 +190,9 @@ scripts\msvc-cargo.bat build --release
 
 ```text
 src/
-├── main.rs                 # 入口（正常启动 / --demo 全模块演示 / --shots 截图）
+├── main.rs                 # 入口（GUI 子系统无黑框 / --demo 演示 / --shots 截图）
+├── updater/mod.rs          # cargo-packager-updater 自动更新（检查、进度下载、minisign 验签、安装）
+├── background.rs           # 后台任务桥接（含更新检查/下载进度事件）
 ├── lib.rs                  # 模块声明
 ├── hoyolab.rs              # 米游社统一签名 HTTP 客户端（DS v1/v2、LK2/X4/OSX4 盐、错误码提示）
 ├── injector/mod.rs         # Win32 远程线程 DLL 注入 + 320 字节 IslandEnvironment 共享内存 ABI + 配置实时下发
@@ -160,6 +210,11 @@ src/
 ├── community/              # HOMA 公开社区深渊角色使用率统计
 ├── gacha/  uigf/  dailynote/  launcher/  storage/  config/  demo/  background/
 └── ui/                     # 15 个 CPUI 页面 + 网络图标缓存加载 + 离屏截图器
+build.rs                    # 调用 Windows SDK rc.exe 将 assets/icon.ico 嵌入 PE 资源
+scripts/
+├── build-native.bat        # 编译 UnlockerIsland.dll 与测试夹具
+├── msvc-cargo.bat          # MSVC 环境下调用 cargo
+└── generate_update_manifest.py # 生成 cargo-packager-updater 兼容的 latest.json
 native/
 ├── unlocker-island/        # MIT 开源 UnlockerIsland 解锁器 C++ 源码（含 MinHook 特征码扫描 Hooks）
 ├── minhook/                # MinHook 源码（BSD 2-Clause 许可，见 native/minhook/LICENSE.txt）
@@ -175,6 +230,7 @@ native/
 - 核心逻辑：DS 签名、UIGF 时区无损往返、SQLite 去重与覆盖保护、米游社各接口解析、圣遗物评分系数（精确比对原版公式）、UIAF 合并保护与状态字符串兼容、UIIF 库存往返、元数据加载与成长曲线精确值（如胡桃 90 级满突破生命值 `15552`、攻击 `106`、暴伤 `38.4%`）。
 - 图鉴与养成：突破材料区间覆盖、天赋皇冠统计、计划存取。
 - Yae 协议：手写 Protobuf 编解码、打乱字段号后的成就字段自动推断、背包物品（武器精炼、圣遗物主副词条与 packed repeated 编码）解析。
+- **自动更新端到端测试 (`tests/updater_e2e.rs`)**：启动本地 HTTP 服务模拟 GitHub Releases，真实 minisign 密钥签名安装包 → 验证检测更高版本、下载与签名校验通过；篡改一个字节的安装包必须验签失败并拒绝安装。
 - **真实远程注入端到端测试 (`tests/injector_e2e.rs`)**：挂起启动真实子进程 `child_sleep.exe` → `VirtualAllocEx` + `WriteProcessMemory` + `CreateRemoteThread(LoadLibraryW)` 注入真实编译的测试 DLL → 验证 DLL 在目标进程内回写 `Started` 与 UID，以及宿主修改 FOV/帧率后**在目标进程内部**被注入线程实时读取生效。
 - UI 测试：15 个页面在「空库/有数据 × 深/浅色」下的 CPUI 离屏像素渲染测试，以及 `cpui-test` 真实鼠标点击侧边栏 15 项导航、开关切换、Tab 切换与双击表格行的交互测试。
 

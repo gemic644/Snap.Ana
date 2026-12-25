@@ -29,3 +29,6 @@ tests/fixtures/child_sleep.exe
 *.zip
 .reference/
 *.obj
+
+# cargo-packager build outputs
+/dist/

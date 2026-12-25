@@ -17,6 +17,16 @@ pub struct AppSettings {
     pub auto_refresh_note_secs: u64,
     #[serde(default)]
     pub unlocker: crate::injector::UnlockerOptions,
+    /// 启动时自动检查更新（默认开启，发现新版本仅提示不静默安装）
+    #[serde(default = "default_true")]
+    pub auto_check_update: bool,
+    /// 检测到新版本后自动下载并安装
+    #[serde(default)]
+    pub auto_download_update: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -31,6 +41,8 @@ impl Default for AppSettings {
             auto_refresh_note: false,
             auto_refresh_note_secs: 180,
             unlocker: crate::injector::UnlockerOptions::default(),
+            auto_check_update: true,
+            auto_download_update: false,
         }
     }
 }

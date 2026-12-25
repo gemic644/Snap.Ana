@@ -28,6 +28,11 @@ pub const SHARED_MEMORY_SIZE: usize = 1024;
 /// 共享内存 ABI 头部大小（从 Size 到 LegacyPaimonMenu，Offsets 紧跟其后，共 320 字节）。
 pub const ISLAND_ENV_STRUCT_SIZE: usize = 320;
 
+/// 配置区结束偏移（Offsets 数组起始）。16..ISLAND_CONFIG_END 是宿主可写的配置区，
+/// ISLAND_CONFIG_END..320 是 DLL 特征码扫描后回写的 Offsets，宿主不得覆盖。
+pub const ISLAND_CONFIG_END: usize = std::mem::offset_of!(IslandEnvironment, offsets);
+const _: () = assert!(ISLAND_CONFIG_END == 140);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u32)]
 pub enum IslandState {
@@ -816,11 +821,14 @@ pub mod win32 {
         pub fn write_env(&self, env: &IslandEnvironment) {
             unsafe {
                 let src = env.to_bytes();
-                // 保留 DLL 写入的前 16 字节（Size/State/LastError/Uid），只写配置区（16..320）与尾部（若 320 后无数据）
+                // 保留 DLL 写入的头部（0..16：Size/State/LastError/Uid）和特征码扫描结果
+                // Offsets（140..320，由 DLL 的 SetupHooks 写入），只写配置区（16..140）。
+                // 若把 Offsets 一起覆盖成 0，DLL 扫描耗时（秒级）远大于本线程 500ms 的
+                // 同步周期，扫描结果会在 SetupHooks 完成前被反复清空，导致 hook 不安装。
                 std::ptr::copy_nonoverlapping(
                     src.as_ptr().add(16),
                     self.ptr.add(16),
-                    ISLAND_ENV_STRUCT_SIZE - 16,
+                    ISLAND_CONFIG_END - 16,
                 );
             }
         }

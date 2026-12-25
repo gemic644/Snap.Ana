@@ -8,6 +8,8 @@ impl HutaoApp {
         let mut delete_uid_now: Option<String> = None;
         let mut clear_cookie_now = false;
         let mut save_settings_now = false;
+        let mut check_clicked = false;
+        let mut install_clicked: Option<String> = None;
 
         ui.scroll().fill().p(20).gap(16).children(|ui| {
             ui.grid(480.0).w_fill().gap(14).items_start().children(|ui| {
@@ -98,6 +100,63 @@ impl HutaoApp {
             });
 
             // 隐私与关于
+            // 自动更新卡片（cargo-packager + minisign 签名校验）
+            ui.card().w_fill().children(|ui| {
+                ui.row().w_fill().justify_between().items_center().children(|ui| {
+                    ui.heading(format_args!("应用更新（当前版本 v{}）", crate::VERSION));
+                    if self.update_checking {
+                        ui.spinner();
+                    }
+                });
+                ui.text("使用 cargo-packager NSIS 安装包分发，通过 cargo-packager-updater 与 minisign 签名校验自动更新。更新源：GitHub Releases。").text_sm().muted();
+
+                if ui.switch(&mut self.settings.auto_check_update, "启动时自动检查更新（发现新版本时弹出提示）").changed() {
+                    save_settings_now = true;
+                }
+
+                ui.row().w_fill().gap(8).items_center().mt(4).children(|ui| {
+                    if ui.button("立即检查更新").primary().icon(IconName::Refresh).disabled(self.update_checking || self.update_downloading).clicked() {
+                        check_clicked = true;
+                    }
+                    if let Some(info) = &self.update_info {
+                        if !self.update_downloading && ui.button(format_args!("下载并安装 v{}", info.version)).primary().icon(IconName::Download).clicked() {
+                            install_clicked = Some(info.version.clone());
+                        }
+                    }
+                });
+
+                if !self.update_status_msg.is_empty() {
+                    ui.text(&self.update_status_msg).text_sm().mt(4);
+                }
+
+                if self.update_downloading {
+                    if let Some(total) = self.update_progress.1 {
+                        let frac = if total > 0 { (self.update_progress.0 as f64 / total as f64).min(1.0) } else { 0.0 };
+                        ui.progress(frac).w_fill();
+                        ui.text(format_args!("正在下载并校验签名：{:.1} MB / {:.1} MB（{:.0}%），完成后将自动关闭本程序并启动安装器重启", self.update_progress.0 as f64 / 1_048_576.0, total as f64 / 1_048_576.0, frac * 100.0)).text_sm().muted();
+                    } else {
+                        ui.progress(0.0).w_fill();
+                        ui.text(format_args!("正在下载安装包：{:.1} MB...", self.update_progress.0 as f64 / 1_048_576.0)).text_sm().muted();
+                    }
+                } else if let Some(info) = &self.update_info {
+                    if let Some(notes) = &info.notes {
+                        if !notes.trim().is_empty() {
+                            let m_bg = ui.theme().muted;
+                            ui.column().w_fill().p(8).rounded(6).bg(m_bg).children(|ui| {
+                                ui.text(notes).text_sm();
+                            });
+                        }
+                    }
+                }
+
+                if !self.is_installed_package() {
+                    ui.text("提示：当前运行的是直接解压的免安装版，建议先下载一次 NSIS 安装包（一键安装）完成标准安装，后续即可全自动更新。").text_sm().muted();
+                }
+                if ui.button("下载标准安装包（NSIS 安装器）").link().small().clicked() {
+                    let _ = crate::launcher::open_url("https://github.com/gemic644/Snap.Ana/releases/latest");
+                }
+            });
+
             ui.grid(480.0).w_fill().gap(14).items_start().children(|ui| {
                 ui.card().w_fill().children(|ui| {
                     ui.heading("隐私与凭据清理");
@@ -189,6 +248,25 @@ impl HutaoApp {
         if save_settings_now {
             self.save_settings();
         }
+        if check_clicked {
+            if self.offline_mode {
+                ui.toast("离线模式下不会请求网络").warning();
+            } else {
+                self.update_checking = true;
+                self.update_status_msg = "正在检查更新...".into();
+                self.bridge.start_check_update(ui.waker(), true);
+            }
+        }
+        if let Some(target_ver) = install_clicked {
+            if self.offline_mode {
+                ui.toast("离线模式下不能下载更新").warning();
+            } else {
+                self.update_downloading = true;
+                self.update_progress = (0, None);
+                self.update_status_msg = "正在后台下载更新包并验证签名，请勿手动关闭软件...".into();
+                self.bridge.start_install_update(ui.waker(), target_ver);
+            }
+        }
     }
 }
 
@@ -203,4 +281,18 @@ fn db_display_path() -> String {
     p.file_name()
         .map(|f| format!("%LOCALAPPDATA%\\SnapHutaoRust\\{}", f.to_string_lossy()))
         .unwrap_or_else(|| "gacha.sqlite".to_string())
+}
+
+impl HutaoApp {
+    pub fn is_installed_package(&self) -> bool {
+        // NSIS 默认安装目录为 %LOCALAPPDATA%\Snap.Ana；若当前 exe 位于该目录下或同级含 uninstall.exe，则视为已安装版
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                if dir.join("uninstall.exe").is_file() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
