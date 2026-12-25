@@ -65,6 +65,7 @@ fn main() {
                 "D:\\Games\\Genshin Impact\\Genshin Impact Game\\YuanShen.exe".to_string();
             let mut app = HutaoApp::new(db, settings);
             app.page = ui::Page::Home;
+            app.offline_mode = true;
             app.load_all_demo_data();
             // 截图前预热卡池头像/武器图标磁盘缓存，确保截图里显示真实角色立绘头像
             prefetch_pool_icons();

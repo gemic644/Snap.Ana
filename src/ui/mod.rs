@@ -1402,9 +1402,9 @@ impl App for HutaoApp {
             // ═══════════════════════════════════════════════
             let elevated = crate::injector::is_process_elevated();
             let version_title = if elevated {
-                "Snap.Ana 0.4.0 [管理员]".to_string()
+                format!("Snap.Ana {} [管理员]", crate::VERSION)
             } else {
-                "Snap.Ana 0.4.0".to_string()
+                format!("Snap.Ana {}", crate::VERSION)
             };
             let maximized = ui.window_maximized();
 

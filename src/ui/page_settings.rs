@@ -24,7 +24,7 @@ impl HutaoApp {
                         ui.set_appearance(if self.settings.appearance_dark { cpui::Appearance::Dark } else { cpui::Appearance::Light });
                         save_settings_now = true;
                     }
-                    ui.text("主题强调色（胡桃朱砂红为默认）").text_sm().muted().mt(8);
+                    ui.text("主题强调色（默认朱砂红）").text_sm().muted().mt(8);
                     let accents = [
                         (0usize, "朱砂红 (胡桃)"),
                         (1usize, "琥珀橙"),
@@ -175,7 +175,7 @@ impl HutaoApp {
                         ui.badge("Rust + CPUI 0.4");
                     });
                     ui.text("本项目是对 Snap.Hutao.Remastered（胡桃工具箱重制版）的 Rust + CPUI 桌面原生重写，基于原项目的 MIT 许可发布，保留原作者版权声明。").text_sm().muted();
-                    ui.text("与原版的差异：不内置原版的高风险内存注入（解锁帧率/改 FOV/去除迷雾），不依赖 .NET、WebView2 或 WinUI 3 运行时。").text_sm().muted();
+                    ui.text("本版以 CPUI 纯 CPU 渲染，不依赖 .NET、WebView2 或 WinUI 3 运行时；通过 cargo-packager 分发并支持签名自动更新；游戏注入解锁为可选独立模块（默认关闭），包含解锁帧率、自定义 FOV、去雾等 30+ 开关。").text_sm().muted();
                     ui.text("游戏和抽卡数据归米哈游所有；使用第三方工具请自行评估官方用户协议。").text_sm().text_color(Color::hex(0xd97706));
                 });
             });
