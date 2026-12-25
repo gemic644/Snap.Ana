@@ -73,6 +73,7 @@ fn all_15_pages_render_in_empty_and_populated_states() {
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(&dir.path().join("ui.sqlite")).unwrap());
     let mut app = HutaoApp::new(db, AppSettings::default());
+    app.offline_mode = true;
     set_launch_path(&mut app);
 
     let pages = [

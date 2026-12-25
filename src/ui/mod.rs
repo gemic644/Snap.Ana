@@ -204,6 +204,8 @@ pub struct HutaoApp {
     pub confirm_clear_data: bool,
     pub confirm_delete_uid: Option<String>,
     pub initial_page_done: bool,
+    /// 离线模式：开启后不自动发起任何外部网络请求（单元测试使用，避免依赖外网导致 settle 超时）
+    pub offline_mode: bool,
 
     // 深渊 / 剧诗 / 危战 / 札记 / 活动日历
     pub endgame_tab: usize,
@@ -350,6 +352,7 @@ impl HutaoApp {
             confirm_clear_data: false,
             confirm_delete_uid: None,
             initial_page_done: false,
+            offline_mode: false,
 
             endgame_tab: 0,
             abyss_report: None,
@@ -1019,7 +1022,8 @@ impl HutaoApp {
             self.playtime_live_secs = self.playtime_tracker.current_session_secs().unwrap_or(0);
             ui.request_repaint_after(Duration::from_secs(1));
         }
-        if self.settings.auto_refresh_note
+        if !self.offline_mode
+            && self.settings.auto_refresh_note
             && !self.note_loading
             && !self.settings.cookie.trim().is_empty()
             && !self.settings.uid_input.trim().is_empty()
@@ -1306,6 +1310,7 @@ impl App for HutaoApp {
         // 同步强调色主题（在 CPUI 0.4 中 set_themes 幂等）
         ui.set_themes(light, dark);
 
+        icons::set_offline(self.offline_mode);
         self.handle_events(ui);
         self.run_periodic(ui);
 

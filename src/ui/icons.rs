@@ -14,6 +14,12 @@ struct IconCache {
     pending: std::collections::HashSet<String>,
 }
 
+static OFFLINE_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_offline(on: bool) {
+    OFFLINE_MODE.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
 fn global_cache() -> &'static Mutex<IconCache> {
     static C: OnceLock<Mutex<IconCache>> = OnceLock::new();
     C.get_or_init(|| {
@@ -27,7 +33,7 @@ fn global_cache() -> &'static Mutex<IconCache> {
 
 /// 获取图标：命中内存缓存直接返回；命中磁盘缓存解码后返回；否则后台下载并本帧返回 None。
 pub fn load_icon_cached(ui: &mut cpui::Ui<'_>, url: &str) -> Option<Bitmap> {
-    if url.is_empty() || !url.starts_with("http") {
+    if OFFLINE_MODE.load(std::sync::atomic::Ordering::SeqCst) || url.is_empty() || !url.starts_with("http") {
         return None;
     }
     {

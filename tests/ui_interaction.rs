@@ -17,7 +17,8 @@ fn make_harness(empty_db: bool) -> Harness<HutaoApp> {
     std::mem::forget(dir);
     let mut settings = AppSettings::default();
     settings.uid_input = "123456789".into();
-    let app = HutaoApp::new(db, settings);
+    let mut app = HutaoApp::new(db, settings);
+    app.offline_mode = true;
     let mut h = Harness::with(Setup::new().size(1360.0, 860.0), app);
     h.settle();
     if !empty_db {

@@ -33,7 +33,7 @@ struct CardPoolCardData {
 
 impl HutaoApp {
     pub fn render_home(&mut self, ui: &mut Ui<'_>) {
-        if !self.home_ann_auto_loaded {
+        if !self.offline_mode && !self.home_ann_auto_loaded {
             self.home_ann_auto_loaded = true;
             if self.announcements.is_empty() && !self.ann_loading {
                 self.ann_loading = true;
@@ -262,7 +262,11 @@ impl HutaoApp {
                     }
                 });
 
-                if self.ann_loading && self.announcements.is_empty() {
+                if self.offline_mode && self.announcements.is_empty() {
+                    ui.column().w_fill().p(20).rounded(8).bg(surface).border(1, border_c).children(|ui| {
+                        ui.text("离线演示模式：公告区未发起网络请求（可点击顶部“刷新主页”开启联网模式后拉取）").muted().text_sm();
+                    });
+                } else if self.ann_loading && self.announcements.is_empty() {
                     ui.row().w_fill().p(24).center().gap(8).children(|ui| {
                         ui.spinner();
                         ui.text("正在拉取游戏公告...").muted();
