@@ -1220,7 +1220,14 @@ impl HutaoApp {
                     let _ = std::fs::create_dir_all(&root);
                     #[cfg(windows)]
                     {
-                        let _ = std::process::Command::new("explorer").arg(&root).spawn();
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::process::CommandExt;
+                            let _ = std::process::Command::new("explorer")
+                                .arg(&root)
+                                .creation_flags(0x0800_0000)
+                                .spawn();
+                        }
                     }
                 }
                 if !self.plugin_scan_note.is_empty() {

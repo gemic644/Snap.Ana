@@ -218,8 +218,10 @@ pub fn open_launcher_scheme(scheme: LaunchSchemeKind) -> AppResult<()> {
     };
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         Command::new("rundll32")
             .args(["url.dll,FileProtocolHandler", uri])
+            .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| AppError::Io(format!("打开启动器失败：{e}")))?;
         Ok(())
@@ -259,42 +261,20 @@ pub fn detect_common_game_paths() -> Vec<PathBuf> {
     found
 }
 
-/// 判断本地是否有正在运行的原神进程（仅查询名称，不打开句柄、不读写内存）。
+/// 判断本地是否有正在运行的原神进程（Windows 进程快照查询，零外部子进程，杜绝后台弹黑框）。
 pub fn is_game_running() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(out) = Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq YuanShen.exe", "/NH", "/FO", "CSV"])
-            .output()
-        {
-            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
-            if s.contains("yuanshen.exe") {
-                return true;
-            }
-        }
-        if let Ok(out) = Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq GenshinImpact.exe", "/NH", "/FO", "CSV"])
-            .output()
-        {
-            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
-            if s.contains("genshinimpact.exe") {
-                return true;
-            }
-        }
-        false
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
-    }
+    crate::injector::find_game_pid().is_some()
 }
 
 /// 使用系统默认浏览器打开 URL。
 pub fn open_url(url: &str) -> AppResult<()> {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         Command::new("rundll32")
             .args(["url.dll,FileProtocolHandler", url])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| AppError::Io(format!("打开浏览器失败：{e}")))?;
         Ok(())

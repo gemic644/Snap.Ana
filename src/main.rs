@@ -1,3 +1,5 @@
+#![windows_subsystem = "windows"]
+
 use md5::Digest;
 use std::sync::Arc;
 
@@ -82,13 +84,29 @@ fn main() {
             }
         }
         "--help" | "-h" => {
-            println!(
-                "Snap.Ana · 安娜斯塔夏工具箱 (Rust + CPUI)\n\n\
-                 用法:\n  \
-                 snap-ana                 正常启动桌面应用（数据保存在系统本地 AppData）\n  \
-                 snap-ana --demo          使用临时演示数据启动桌面应用（不影响真实数据）\n  \
-                 snap-ana --shots [目录]  离屏渲染各主页面为 PNG 图片（默认 docs/screenshots）\n"
-            );
+            // GUI 子系统下若从终端（PowerShell/cmd）传入 --help，附加父控制台后再输出文字
+            #[cfg(windows)]
+            unsafe {
+                extern "system" {
+                    fn AttachConsole(dw_process_id: u32) -> i32;
+                    fn GetFileType(h_file: *mut std::ffi::c_void) -> u32;
+                    fn GetStdHandle(n_std_handle: i32) -> *mut std::ffi::c_void;
+                }
+                const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+                if AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
+                    let stdout_h = GetStdHandle(-11); // STD_OUTPUT_HANDLE
+                    if stdout_h as isize != -1 && GetFileType(stdout_h) != 0 {
+                        use std::io::Write;
+                        let mut out = std::io::stdout();
+                        let _ = writeln!(out, "Snap.Ana · 安娜斯塔夏工具箱 (Rust + CPUI)");
+                        let _ = writeln!(out, "\n用法:\n  snap-ana                 正常启动桌面应用（数据保存在 %LOCALAPPDATA%\\SnapAna）\n  snap-ana --demo          使用临时演示数据启动桌面应用（不影响真实数据）\n  snap-ana --shots [目录]  离屏渲染各主页面为 PNG 图片（默认 docs/screenshots）");
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!("Snap.Ana · 安娜斯塔夏工具箱");
+            }
         }
         _ => {
             let db = match Database::open_default() {
