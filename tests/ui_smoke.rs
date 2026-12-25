@@ -117,7 +117,7 @@ fn all_15_pages_render_in_empty_and_populated_states() {
             for page in pages {
                 app.page = page;
                 if page == Page::Gacha {
-                    for tab in [GachaTab::Overview, GachaTab::FiveStars, GachaTab::History] {
+                    for tab in [GachaTab::Overview, GachaTab::History, GachaTab::Characters, GachaTab::Weapons, GachaTab::Timer, GachaTab::Global] {
                         app.gacha_tab = tab;
                         for _ in 0..3 {
                             ctx.frame(&mut target, &mut app);

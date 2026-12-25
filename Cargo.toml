@@ -1,6 +1,6 @@
 [package]
 name = "snap-ana"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Snap.Ana（安娜斯塔夏主题工具箱，基于 Snap.Hutao.Remastered 重写）：祈愿、深渊、剧诗、幽境危战、角色面板、圣遗物评分、成就、背包、签到、图鉴、游戏注入解锁"

@@ -68,38 +68,39 @@ fn demo_data_button_persists_and_tabs_switch() {
     assert!(h.app.summaries[0].total_pulls > 0);
     assert!(h.app.summaries[0].total_five > 0);
 
-    // 点击标签页切换
-    h.click(Role::Tab, "五星出金记录");
-    assert_eq!(h.app.gacha_tab, GachaTab::FiveStars);
-
-    h.click(Role::Tab, "全部抽卡明细");
+    // 点击标签页切换（原版 2.0.2.0 六个标签）
+    h.click(Role::Tab, "历史");
     assert_eq!(h.app.gacha_tab, GachaTab::History);
 
-    h.click(Role::Tab, "概率与保底统计");
+    h.click(Role::Tab, "角色");
+    assert_eq!(h.app.gacha_tab, GachaTab::Characters);
+
+    h.click(Role::Tab, "武器");
+    assert_eq!(h.app.gacha_tab, GachaTab::Weapons);
+
+    h.click(Role::Tab, "计时");
+    assert_eq!(h.app.gacha_tab, GachaTab::Timer);
+
+    h.click(Role::Tab, "全球祈愿统计");
+    assert_eq!(h.app.gacha_tab, GachaTab::Global);
+
+    h.click(Role::Tab, "总览");
     assert_eq!(h.app.gacha_tab, GachaTab::Overview);
 }
 
 #[test]
-fn search_filters_history_table() {
+fn gacha_history_and_timer_tabs_render() {
     let mut h = make_harness(true);
     h.click(Role::Link, "祈愿记录");
     h.settle();
     h.click(Role::Button, "演示数据");
     h.settle();
-    h.click(Role::Tab, "全部抽卡明细");
+    h.click(Role::Tab, "历史");
     h.settle();
-
-    // 搜索框占位文本即 aria label 或点击第一个文本输入框
-    if let Some(input) = h.find(Role::TextInput, "搜索物品名称...") {
-        let center = input.center();
-        h.click_at(center);
-        h.type_text("胡桃");
-        h.settle();
-    } else {
-        h.app.gacha_search = "胡桃".to_string();
-        h.frame();
-    }
-    assert!(!h.app.gacha_search.is_empty());
+    assert_eq!(h.app.gacha_tab, GachaTab::History);
+    h.click(Role::Tab, "计时");
+    h.settle();
+    assert_eq!(h.app.gacha_tab, GachaTab::Timer);
 }
 
 #[test]
@@ -113,67 +114,6 @@ fn theme_toggle_switches_light_and_dark() {
     h.app.theme_needs_reapply = true;
     h.frame();
     assert_ne!(h.app.settings.appearance_dark, initial_dark);
-}
-
-#[test]
-fn double_click_five_star_row_toggles_up_override_in_sqlite() {
-    let mut h = make_harness(true);
-    h.click(Role::Link, "祈愿记录");
-    h.settle();
-    h.click(Role::Button, "演示数据");
-    h.settle();
-    h.click(Role::Tab, "五星出金记录");
-    h.settle();
-
-    let five = &h.app.summaries[0].five_stars;
-    assert!(five.len() >= 2);
-    // 选中第一行（最新五星）: harness 点击表格首行文本，或直接定位 rec.name
-    // 直接双击最新五星名称文本（在表格中可见）
-    let target = h.app.summaries[0].five_stars.last().unwrap().clone();
-    let before_override = h
-        .app
-        .db
-        .load_items(None)
-        .unwrap()
-        .into_iter()
-        .find(|i| i.id == target.item_id_key)
-        .unwrap()
-        .is_up_override;
-    assert_eq!(before_override, None);
-
-    // 点击第一行区域（表格 y 在表头下方约 40px 处）。通过行内“判定方式”或名称坐标点击：
-    // 由于同一名字可能出现多次，用 selected_five_row 先选第 0 行，再验证表格双击回调的语义
-    // 这里直接用鼠标模拟双击表格首行位置：表头在 tab 下方约 70px，首行在表头下方约 30px
-    // 更稳妥地通过 accessible 节点坐标定位“判定方式”列下方第一个可见单元格：
-    let rows = h.all(Role::Row);
-    // 找到可见数据行（排除表头）
-    let data_rows: Vec<_> = rows
-        .into_iter()
-        .filter(|r| {
-            let rc = r.rect();
-            rc.y > 280.0 && rc.y < 800.0
-        })
-        .collect();
-    let first_row = data_rows
-        .first()
-        .expect("CPUI Table must expose rows to accessibility tree");
-    let (x, y) = first_row.center();
-    h.click_at((x, y));
-    h.click_at((x, y));
-    h.settle();
-    let after = h
-        .app
-        .db
-        .load_items(None)
-        .unwrap()
-        .into_iter()
-        .find(|i| i.id == target.item_id_key)
-        .unwrap()
-        .is_up_override;
-    assert!(
-        after.is_some(),
-        "double click / override must persist to SQLite"
-    );
 }
 
 #[test]
@@ -228,21 +168,17 @@ fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
             "clicking 去雾 switch must toggle disable_fog to true"
         );
     }
-    // 验证侧栏和 UIAF / UIIF 页面切换标签可交互
+    // 验证侧栏「数据」三项切换角色资料 / 武器资料 / 怪物资料
     h.click(Role::Link, "角色资料");
     h.settle();
-    for tab in ["武器图鉴", "圣遗物图鉴", "材料查询", "角色图鉴"] {
-        h.click(Role::Tab, tab);
-        assert_eq!(
-            h.app.wiki_tab,
-            match tab {
-                "武器图鉴" => 1,
-                "圣遗物图鉴" => 2,
-                "材料查询" => 3,
-                _ => 0,
-            }
-        );
-    }
+    assert_eq!(h.app.page, Page::Wiki);
+    assert_eq!(h.app.wiki_tab, 0);
+    h.click(Role::Link, "武器资料");
+    h.settle();
+    assert_eq!(h.app.wiki_tab, 1);
+    h.click(Role::Link, "怪物资料");
+    h.settle();
+    assert_eq!(h.app.wiki_tab, 4);
 }
 
 #[test]

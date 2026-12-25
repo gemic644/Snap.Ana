@@ -6,131 +6,124 @@ use crate::dailynote::{format_duration, DailyNote};
 
 impl HutaoApp {
     pub fn render_note(&mut self, ui: &mut Ui<'_>) {
-        let mut import_cookie_file = false;
-
-        let mut uid_input = self.settings.uid_input.clone();
-        let mut cookie_input = self.settings.cookie.clone();
-        let remember_cookie = self.settings.remember_cookie;
-        let auto_refresh = self.settings.auto_refresh_note;
-        let mut auto_secs = self.settings.auto_refresh_note_secs as i64;
         let mut refresh_clicked = false;
-        let mut save_clicked = false;
+        let mut add_clicked = false;
         let mut demo_clicked = false;
 
-        ui.row().w_fill().h_fill().children(|ui| {
-            // 左侧：凭据与设置面板
-            ui.column().w(380).h_fill().p(20).gap(12).children(|ui| {
+        ui.scroll().fill().p(16).gap(12).children(|ui| {
+            // ── 顶部工具栏（原版 2.0.2.0：右对齐）─────────────────
+            ui.card().w_fill().children(|ui| {
+                ui.row().w_fill().justify_end().items_center().gap(8).children(|ui| {
+                    if ui.button("立即刷新").outline().small().icon(IconName::Refresh)
+                        .disabled(self.note_loading)
+                        .clicked()
+                    {
+                        refresh_clicked = true;
+                    }
+                    if ui.button("验证当前用户与角色").outline().small().icon(IconName::Checklist)
+                        .disabled(self.note_loading)
+                        .clicked()
+                    {
+                        refresh_clicked = true;
+                    }
+                    if ui.button("添加实时便笺").outline().small().icon(IconName::Plus)
+                        .disabled(self.note_loading)
+                        .clicked()
+                    {
+                        add_clicked = true;
+                    }
+                    if ui.button("更新磁贴").outline().small().icon(IconName::Pin).clicked() {
+                        ui.toast("当前版本未启用 Windows 磁贴更新").warning();
+                    }
+                    if ui.button("清除磁贴").outline().small().icon(IconName::Close).clicked() {
+                        ui.toast("当前版本未启用 Windows 磁贴").warning();
+                    }
+                    if ui.button("通知设置").outline().small().icon(IconName::Settings).clicked() {
+                        ui.open_dialog("note-settings");
+                    }
+                });
+            });
+
+            // ── 便笺内容 / 空态 ─────────────────────────────────
+            if let Some(note) = self.note.clone() {
+                render_note_cards(ui, &note);
+            } else {
                 ui.card().w_fill().children(|ui| {
-                    ui.heading("账号凭据");
-                    ui.text("UID（游戏角色 ID）").text_sm().muted();
-                    ui.text_input(&mut uid_input).placeholder("例如 123456789").w_fill();
-
-                    ui.row().w_fill().justify_between().items_center().mt(6).children(|ui| {
-                        ui.text("米游社 Cookie").text_sm().muted();
-                        if ui.button("查看 / 隐藏").link().small().clicked() {
-                            self.show_cookie = !self.show_cookie;
-                        }
-                    });
-                    let input = ui.text_input(&mut cookie_input).placeholder("粘贴完整 Cookie（含 cookie_token_v2 / account_id）").w_fill();
-                    if self.show_cookie {
-                        input.revealable();
-                    } else {
-                        input.password().revealable();
-                    }
-                    if ui.button("从 cookie.txt 文件导入").ghost().small().icon(IconName::FolderOpen).clicked() {
-                        import_cookie_file = true;
-                    }
-                    ui.text("Cookie 仅用于向米游社官方接口发起签名请求；请勿分享给他人或提交到任何公开渠道。")
-                        .text_sm().muted();
-
-                    let mut rem = remember_cookie;
-                    if ui.switch(&mut rem, "在本机记住 Cookie（明文保存在本地数据目录）").changed() {
-                        self.settings.remember_cookie = rem;
-                        self.save_settings();
-                    }
-
-                    if ui.button("保存凭据设置").outline().w_fill().clicked() {
-                        save_clicked = true;
-                    }
-
-                    ui.row().w_fill().gap(8).children(|ui| {
-                        if ui.button(if self.note_loading { "查询中..." } else { "查询实时便笺" })
-                            .primary()
-                            .w_fill()
-                            .icon(IconName::Refresh)
-                            .disabled(self.note_loading)
-                            .clicked()
-                        {
-                            refresh_clicked = true;
-                        }
-                        if ui.button("演示数据").outline().disabled(self.note_loading).clicked() {
+                    ui.column().w_fill().items_center().gap(10).py(24).children(|ui| {
+                        let muted = ui.theme().muted_foreground;
+                        ui.icon(IconName::Clock).size(56).text_color(muted);
+                        ui.text("还没有实时便笺数据").font_semibold();
+                        ui.text("点击右上角「立即刷新」或「添加实时便笺」获取当前账号的实时便笺；也可先点击左下角头像完成米游社登录。")
+                            .text_sm()
+                            .muted();
+                        if ui.button("演示数据").outline().small().clicked() {
                             demo_clicked = true;
                         }
                     });
-                    let mut ar = auto_refresh;
-                    if ui.switch(&mut ar, "自动定时刷新").changed() {
-                        self.settings.auto_refresh_note = ar;
+                });
+            }
+        });
+
+        // ── 对话框：通知设置 ──────────────────────────────────────
+        if ui.is_dialog_open("note-settings") {
+            let mut close = false;
+            let mut open_login = false;
+            ui.dialog("note-settings").title("通知设置").children(|ui| {
+                ui.column().w(460).gap(10).children(|ui| {
+                    ui.text("自动定时刷新").font_medium();
+                    if ui.switch(&mut self.settings.auto_refresh_note, "按固定间隔自动刷新实时便笺").changed() {
                         self.save_settings();
                     }
                     if self.settings.auto_refresh_note {
+                        let mut secs = self.settings.auto_refresh_note_secs as i64;
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text("刷新间隔(秒)").text_sm().muted();
-                            if ui.number_input(&mut auto_secs, 60..=3600).step(30).w(130).changed() {
-                                self.settings.auto_refresh_note_secs = auto_secs as u64;
+                            ui.text("刷新间隔（秒）").text_sm().muted();
+                            if ui.number_input(&mut secs, 60..=3600).step(30).w(130).changed() {
+                                self.settings.auto_refresh_note_secs = secs as u64;
                                 self.save_settings();
                             }
                         });
                     }
+                    ui.separator();
+                    ui.text("当前账号").font_medium();
+                    ui.text(format!(
+                        "UID：{}　Cookie：{}",
+                        if self.settings.uid_input.trim().is_empty() { "未设置" } else { self.settings.uid_input.trim() },
+                        if self.settings.cookie.trim().is_empty() { "未填写" } else { "已填写" }
+                    ))
+                    .text_sm()
+                    .muted();
+                    ui.text("国服查询如遇到 1034 返回码，属于米游社风控验证码拦截；可在浏览器登录米游社并刷新一次个人主页后重试。")
+                        .text_sm()
+                        .muted();
+                    ui.row().w_fill().justify_between().mt(6).children(|ui| {
+                        if ui.button("打开米游社登录").outline().clicked() {
+                            open_login = true;
+                        }
+                        if ui.button("关闭").primary().clicked() {
+                            close = true;
+                        }
+                    });
                 });
-                ui.alert("国服查询如遇到 1034 返回码，属于米游社风控验证码拦截；可在浏览器登录米游社并刷新一次个人主页后重试。")
-                    .title("接口说明")
-                    .warning();
             });
-
-            // 右侧：便笺展示
-            ui.scroll().w(cpui::Sizing::Grow(1.0)).min_w(0).h_fill().p(20).gap(16).children(|ui| {
-                if let Some(note) = self.note.clone() {
-                    render_note_cards(ui, &note);
-                } else {
-                    ui.empty("还没有实时便笺数据")
-                        .icon(IconName::Clock)
-                        .description("在左侧填入 UID 与 Cookie 点击“查询实时便笺”，或点击“演示数据”预览效果");
-                }
-            });
-        });
-
-        if import_cookie_file {
-            ui.show_file_dialog(
-                "note-cookie-file",
-                cpui::FileDialog::open_file()
-                    .filter("Text", &["txt"])
-                    .title("选择保存 Cookie 的文本文件"),
-            );
-        }
-        if let Some(paths) = ui.file_dialog_result("note-cookie-file") {
-            if let Some(first) = paths.first() {
-                match std::fs::read_to_string(first) {
-                    Ok(text) => {
-                        self.settings.cookie = text.trim().to_string();
-                        ui.toast("Cookie 已从文件读入（未保存磁盘除非勾选记住）")
-                            .success();
-                    }
-                    Err(e) => {
-                        ui.toast("读取失败").description(e.to_string()).danger();
-                    }
-                }
+            if open_login {
+                close = true;
+                ui.open_dialog("hoyolab-login");
+            }
+            if close || ui.dialog_dismissed("note-settings") {
+                ui.close_dialog("note-settings");
             }
         }
 
-        self.settings.uid_input = uid_input;
-        self.settings.cookie = cookie_input;
-        if save_clicked {
-            self.save_settings();
-            ui.toast("设置已保存").success();
-        }
         if refresh_clicked {
-            // 先把左侧输入框的值同步到 self.settings 再发起查询
             self.trigger_note_refresh(ui);
+        }
+        if add_clicked {
+            if self.settings.uid_input.trim().is_empty() || self.settings.cookie.trim().is_empty() {
+                ui.toast("请先点击左下角头像完成米游社登录或填写 Cookie").warning();
+            } else {
+                self.trigger_note_refresh(ui);
+            }
         }
         if demo_clicked {
             self.load_demo_note(ui);

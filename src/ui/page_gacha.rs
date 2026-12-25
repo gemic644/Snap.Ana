@@ -1,9 +1,37 @@
-use cpui::{Color, FileDialog, Font, IconName, Rect, Sizing, TableColumn, Ui};
+//! 祈愿记录页（原版 2.0.2.0 页面布局复刻）：
+//! 顶栏 UID 下拉 + 标签「总览 / 历史 / 角色 / 武器 / 计时 / 全球祈愿统计」+ 刷新 / 颂愿 / 胡桃云 / …；
+//! 总览为三列卡池汇总卡；历史为卡池列表 + 物品网格；角色/武器为分组物品网格；
+//! 计时为四列「距离上次 UP 已有 N 天」；全球祈愿统计为加载/未接入状态。
+
+use std::collections::HashMap;
+
+use cpui::{Color, FileDialog, IconName, Sizing, Ui};
 
 use super::page_home::fmt_f1;
 use super::{GachaTab, HutaoApp};
-use crate::gacha::{predict_pulls, GachaQuery};
+use crate::gacha::GachaQuery;
+use crate::metadata::MetadataStore;
 use crate::models::{GachaItem, Quality, QUERY_TYPES};
+
+fn item_icon_url(item_id: u32) -> String {
+    let meta = MetadataStore::get();
+    if let Some(a) = meta.avatar_by_id(item_id) {
+        if let Some(url) = meta.avatar_icon_url(item_id) {
+            return url;
+        }
+        if !a.icon_url.is_empty() {
+            return a.icon_url.clone();
+        }
+    }
+    if let Some(w) = meta.weapon_by_id(item_id) {
+        return w.icon_url();
+    }
+    String::new()
+}
+
+fn is_character(it: &GachaItem) -> bool {
+    !it.is_weapon()
+}
 
 impl HutaoApp {
     pub fn render_gacha(&mut self, ui: &mut Ui<'_>) {
@@ -35,106 +63,161 @@ impl HutaoApp {
             }
         }
 
-        ui.column().w_fill().h_fill().p(20).gap(12).children(|ui| {
-            // 第一行：UID 选择 + 导入导出工具条
-            ui.card().w_fill().py(10).children(|ui| {
-                ui.row().w_fill().justify_between().items_center().gap(12).children(|ui| {
-                    ui.row().gap(8).items_center().children(|ui| {
-                        ui.text("UID 档案").text_sm().font_semibold();
-                        let mut options: Vec<(Option<String>, String)> = vec![(None, "全部 UID 汇总".to_string())];
-                        for a in &self.archives {
-                            options.push((Some(a.uid.clone()), format!("{} ({} 条)", a.uid, a.item_count)));
-                        }
-                        let cur = self.uid_filter.clone();
-                        if ui.select(&mut self.uid_filter, &options).w(220).changed() {
-                            if self.uid_filter != cur {
-                                self.reload_archives_and_items();
+        ui.scroll().fill().p(16).gap(12).children(|ui| {
+            // ── 顶栏：UID 下拉 + 标签 + 刷新 / 颂愿 / 胡桃云 / … ────
+            ui.card().w_fill().children(|ui| {
+                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                    let mut options: Vec<(Option<String>, String)> =
+                        vec![(None, "全部 UID".to_string())];
+                    for a in &self.archives {
+                        options.push((Some(a.uid.clone()), a.uid.clone()));
+                    }
+                    if options.len() == 1 && !self.settings.uid_input.trim().is_empty() {
+                        let u = self.settings.uid_input.trim().to_string();
+                        options.push((Some(u.clone()), u));
+                    }
+                    let cur = self.uid_filter.clone();
+                    if ui.select(&mut self.uid_filter, &options).w(160).changed()
+                        && self.uid_filter != cur
+                    {
+                        self.reload_archives_and_items();
+                    }
+                    ui.container(cpui::Style::row().w(520.0)).children(|ui| {
+                        ui.tabs(
+                            &mut self.gacha_tab,
+                            &[
+                                (GachaTab::Overview, "总览"),
+                                (GachaTab::History, "历史"),
+                                (GachaTab::Characters, "角色"),
+                                (GachaTab::Weapons, "武器"),
+                                (GachaTab::Timer, "计时"),
+                                (GachaTab::Global, "全球祈愿统计"),
+                            ],
+                        )
+                        .line();
+                    });
+                    ui.spacer();
+                    if ui.button("刷新").outline().small().icon(IconName::Refresh).clicked() {
+                        self.gacha_fetch_open = !self.gacha_fetch_open;
+                    }
+                    if ui.button("颂愿").outline().small().icon(IconName::Star).clicked() {
+                        ui.toast("颂愿（千星奇域）记录同步需要胡桃云服务").warning();
+                    }
+                    if ui.button("胡桃云").outline().small().icon(IconName::Cloud).clicked() {
+                        ui.toast("胡桃云服务当前不可用").warning();
+                    }
+                    if ui.button("演示数据").ghost().small().icon(IconName::Sparkle).clicked() {
+                        self.load_demo_gacha(ui);
+                    }
+                    let more = ui.button("…").outline().small().tooltip("更多操作").response();
+                    if more.clicked() {
+                        self.gacha_menu_open = !self.gacha_menu_open;
+                    }
+                    if self.gacha_menu_open {
+                        ui.popover(&more).children(|ui| {
+                            if ui.menu_item("导入 UIGF").clicked() {
+                                do_import_dialog = true;
+                                self.gacha_menu_open = false;
+                                ui.close_popover();
                             }
-                        }
-                    });
-
-                    ui.row().gap(8).children(|ui| {
-                        if ui.button("导入 UIGF").outline().small().icon(IconName::Upload).clicked() {
-                            do_import_dialog = true;
-                        }
-                        if ui.button("导出 UIGF v4").outline().small().icon(IconName::Download).clicked() {
-                            do_export_dialog = true;
-                        }
-                        if ui.button("导出 CSV").ghost().small().icon(IconName::FileText).clicked() {
-                            do_csv_dialog = true;
-                        }
-                        if ui.button("演示数据").ghost().small().icon(IconName::Sparkle).clicked() {
-                            self.load_demo_gacha(ui);
-                        }
-                    });
+                            if ui.menu_item("导出 UIGF v4").clicked() {
+                                do_export_dialog = true;
+                                self.gacha_menu_open = false;
+                                ui.close_popover();
+                            }
+                            if ui.menu_item("导出 CSV").clicked() {
+                                do_csv_dialog = true;
+                                self.gacha_menu_open = false;
+                                ui.close_popover();
+                            }
+                            if ui.menu_item("演示数据").clicked() {
+                                self.load_demo_gacha(ui);
+                                self.gacha_menu_open = false;
+                                ui.close_popover();
+                            }
+                        });
+                    }
                 });
             });
 
-            // 第二行：祈愿抓取折叠面板
-            ui.collapsible("在线抓取祈愿记录（从游戏缓存提取或粘贴链接）").children(|ui| {
+            // ── 在线抓取面板（点击「刷新」展开）────────────────────
+            if self.gacha_fetch_open {
                 let border_c = ui.theme().border;
-                ui.column().w_fill().p(12).gap(10).rounded(8).border(1, border_c).children(|ui| {
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text_input(&mut self.gacha_url_input)
-                            .placeholder("粘贴祈愿历史记录 URL（含 authkey），或点击右侧“从游戏缓存提取”自动获取")
-                            .w_fill()
-                            .mono()
-                            .disabled(self.fetch_in_flight);
-                        if ui.button("从游戏缓存提取").outline().disabled(self.fetch_in_flight).clicked() {
-                            do_extract_url = true;
-                        }
-                        ui.key("parse-paste", |ui| {
+                ui.card().w_fill().children(|ui| {
+                    ui.column().w_fill().p(4).gap(10).children(|ui| {
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.text("在线抓取祈愿记录").font_semibold();
+                            ui.text("从游戏缓存提取或粘贴链接").text_sm().muted();
+                            ui.spacer();
+                            if ui.button("收起").ghost().small().clicked() {
+                                self.gacha_fetch_open = false;
+                            }
+                        });
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text_input(&mut self.gacha_url_input)
+                                .placeholder("粘贴祈愿历史记录 URL（含 authkey），或点击右侧“从游戏缓存提取”自动获取")
+                                .w_fill()
+                                .mono()
+                                .disabled(self.fetch_in_flight);
+                            if ui.button("从游戏缓存提取").outline().disabled(self.fetch_in_flight).clicked() {
+                                do_extract_url = true;
+                            }
                             if ui.button("粘贴剪贴板").ghost().disabled(self.fetch_in_flight).clicked() {
                                 if let Some(text) = ui.clipboard_text() {
                                     self.gacha_url_input = text;
                                 }
                             }
                         });
-                    });
-
-                    ui.row().w_fill().justify_between().items_center().children(|ui| {
-                        ui.row().gap(10).items_center().children(|ui| {
-                            let type_opts: Vec<(usize, String)> = std::iter::once((0usize, "全部 5 类卡池".to_string()))
-                                .chain(QUERY_TYPES.iter().enumerate().map(|(i, &c)| {
-                                    (i + 1, crate::models::GachaType::from_code(c).map(|t| t.label()).unwrap_or("").to_string())
-                                }))
-                                .collect();
-                            ui.select(&mut self.fetch_type_choice, &type_opts).w(190).disabled(self.fetch_in_flight);
-                            if ui.button("增量更新").primary().disabled(self.fetch_in_flight).icon(IconName::Refresh).clicked() {
-                                do_start_fetch = Some(true);
-                            }
-                            if ui.button("全量重新拉取").outline().disabled(self.fetch_in_flight).clicked() {
-                                do_start_fetch = Some(false);
-                            }
-                            if self.fetch_in_flight && ui.button("取消").danger().clicked() {
-                                do_cancel_fetch = true;
-                            }
+                        ui.row().w_fill().justify_between().items_center().children(|ui| {
+                            ui.row().gap(10).items_center().children(|ui| {
+                                let type_opts: Vec<(usize, String)> =
+                                    std::iter::once((0usize, "全部 5 类卡池".to_string()))
+                                        .chain(QUERY_TYPES.iter().enumerate().map(|(i, &c)| {
+                                            (
+                                                i + 1,
+                                                crate::models::GachaType::from_code(c)
+                                                    .map(|t| t.label())
+                                                    .unwrap_or("")
+                                                    .to_string(),
+                                            )
+                                        }))
+                                        .collect();
+                                ui.select(&mut self.fetch_type_choice, &type_opts)
+                                    .w(190)
+                                    .disabled(self.fetch_in_flight);
+                                if ui.button("增量更新").primary().disabled(self.fetch_in_flight).icon(IconName::Refresh).clicked() {
+                                    do_start_fetch = Some(true);
+                                }
+                                if ui.button("全量重新拉取").outline().disabled(self.fetch_in_flight).clicked() {
+                                    do_start_fetch = Some(false);
+                                }
+                                if self.fetch_in_flight && ui.button("取消").danger().clicked() {
+                                    do_cancel_fetch = true;
+                                }
+                            });
+                            ui.text("速度限制约 1s/页，保护账号安全").text_sm().muted();
                         });
-                        ui.text("速度限制约 1s/页，保护账号安全").text_sm().muted();
+                        if let Some(p) = &self.fetch_progress {
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                ui.spinner();
+                                ui.text(&p.message).text_sm();
+                            });
+                            let pct = ((p.total_new_items % 200) as f64) / 200.0;
+                            ui.progress(pct.max(0.05)).w_fill();
+                        }
+                        let _ = border_c;
                     });
-
-                    if let Some(p) = &self.fetch_progress {
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.spinner();
-                            ui.text(&p.message).text_sm();
-                        });
-                        let pct = ((p.total_new_items % 200) as f64) / 200.0;
-                        ui.progress(pct.max(0.05)).w_fill();
-                    }
                 });
-            });
+            }
 
-            // 标签页切换
-            ui.tabs(&mut self.gacha_tab, &[
-                (GachaTab::Overview, "概率与保底统计"),
-                (GachaTab::FiveStars, "五星出金记录"),
-                (GachaTab::History, "全部抽卡明细"),
-            ]);
-
+            // ── 标签内容 ──────────────────────────────────────────
             match self.gacha_tab {
                 GachaTab::Overview => self.render_gacha_overview(ui),
-                GachaTab::FiveStars => self.render_five_stars(ui),
-                GachaTab::History => self.render_history_table(ui),
+                GachaTab::History => self.render_gacha_history(ui),
+                GachaTab::Characters => self.render_gacha_characters(ui),
+                GachaTab::Weapons => self.render_gacha_weapons(ui),
+                GachaTab::Timer => self.render_gacha_timer(ui),
+                GachaTab::Global => self.render_gacha_global(ui),
             }
         });
 
@@ -222,510 +305,358 @@ impl HutaoApp {
         }
     }
 
+    // ── 总览：三列卡池汇总卡 ──────────────────────────────────────
     fn render_gacha_overview(&mut self, ui: &mut Ui<'_>) {
         if self.items.is_empty() {
-            ui.empty("当前筛选范围暂无祈愿记录")
-                .icon(IconName::Star)
-                .description("在上方导入 UIGF 文件、在线抓取，或点击“演示数据”查看统计效果");
-            return;
-        }
-
-        ui.column().w_fill().h_fill().gap(12).children(|ui| {
-            // 7 类卡池汇总卡网格
-            ui.grid(250.0).w_fill().gap(10).children(|ui| {
-                for (idx, s) in self.summaries.iter().enumerate() {
-                    let selected = self.selected_summary == idx;
-                    let border_c = if selected {
-                        ui.theme().accent
-                    } else {
-                        ui.theme().border
-                    };
-                    let clicked = ui
-                        .container(
-                            cpui::Style::column()
-                                .w_fill()
-                                .p(12)
-                                .gap(6)
-                                .rounded(10)
-                                .bg(ui.theme().surface)
-                                .border(if selected { 2 } else { 1 }, border_c),
-                        )
-                        .children_with_response(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .justify_between()
-                                .items_center()
-                                .children(|ui| {
-                                    ui.text(s.name).font_semibold().truncate();
-                                    ui.text(format_args!("{}", s.total_pulls)).text_sm().muted();
-                                });
-                            ui.row()
-                                .w_fill()
-                                .justify_between()
-                                .items_end()
-                                .children(|ui| {
-                                    ui.column().gap(2).children(|ui| {
-                                        ui.text("已垫抽").text_sm().muted();
-                                        ui.row().gap(2).items_baseline().children(|ui| {
-                                            let accent_c = ui.theme().accent;
-                                            ui.text(format_args!("{}", s.pity_five))
-                                                .text_size(24.0)
-                                                .font_bold()
-                                                .text_color(accent_c);
-                                            ui.text(format_args!("/ {}", s.hard_pity_five))
-                                                .text_sm()
-                                                .muted();
-                                        });
-                                    });
-                                    ui.column().items_end().gap(2).children(|ui| {
-                                        ui.text("平均出金").text_sm().muted();
-                                        ui.text(format!("{} 抽", fmt_f1(s.avg_five_pull)))
-                                            .font_semibold();
-                                    });
-                                });
-                            ui.row().w_fill().justify_between().children(|ui| {
-                                ui.text(format_args!(
-                                    "5★ {}  ·  4★ {}",
-                                    s.total_five, s.total_four
-                                ))
-                                .text_sm()
-                                .muted();
-                                ui.text(format_args!("UP率 {:.0}%", s.up_percent))
-                                    .text_sm()
-                                    .muted();
-                            });
-                        })
-                        .1;
-                    // 点击卡片切换下方详情
-                    if clicked.pressed() && clicked.released() {
-                        self.selected_summary = idx;
-                    }
-                }
-            });
-
-            // 下方：选中卡池详情 + 画布 + 出金预测
-            let Some(s) = self.summaries.get(self.selected_summary).cloned() else {
-                return;
-            };
-            ui.row()
-                .w_fill()
-                .h_fill()
-                .gap(12)
-                .items_start()
-                .children(|ui| {
-                    // 左：详情指标 + 抽数柱状图
-                    ui.column()
-                        .w(cpui::Sizing::Grow(1.0))
-                        .min_w(0)
-                        .gap(10)
-                        .children(|ui| {
-                            ui.card().w_fill().children(|ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .justify_between()
-                                    .items_center()
-                                    .children(|ui| {
-                                        ui.heading(format_args!("{} · 出金抽数分布", s.name));
-                                        ui.row().gap(12).children(|ui| {
-                                            ui.row().gap(4).items_center().children(|ui| {
-                                                ui.icon(IconName::Bookmark)
-                                                    .size(10)
-                                                    .text_color(Color::hex(0x22c55e));
-                                                ui.text("UP").text_sm().muted();
-                                            });
-                                            ui.row().gap(4).items_center().children(|ui| {
-                                                ui.icon(IconName::Bookmark)
-                                                    .size(10)
-                                                    .text_color(Color::hex(0xef4444));
-                                                ui.text("非UP").text_sm().muted();
-                                            });
-                                        });
-                                    });
-                                if s.five_stars.is_empty() {
-                                    ui.column().w_fill().py(24).children(|ui| {
-                                        ui.text("暂无五星出货记录，每次出金后会在此绘制抽数柱状图")
-                                            .muted()
-                                            .text_sm();
-                                    });
-                                } else {
-                                    let points: Vec<(i32, bool)> =
-                                        s.five_stars.iter().map(|f| (f.pull, f.is_up)).collect();
-                                    let total_five = points.len();
-                                    let pity_col = ui.theme().accent;
-                                    let muted_col = ui.theme().muted_foreground;
-                                    let max_draw = 40usize.min(total_five);
-                                    ui.canvas(Sizing::FILL, 150.0).paint(move |p| {
-                                        let (w, h) = p.size();
-                                        let pad_b = 24.0;
-                                        let plot_h = h - pad_b - 8.0;
-                                        // 网格线：0 / 30 / 60 / 90 抽
-                                        for mark in [0.0_f32, 30.0, 60.0, 90.0] {
-                                            let y = pad_b + plot_h - (mark / 90.0) * plot_h;
-                                            p.line((0.0, y), (w, y), 1.0, muted_col.alpha(0.2));
-                                            p.text(
-                                                Font::ui(10.0),
-                                                (0.0, y - 12.0),
-                                                format!("{mark:.0}"),
-                                                muted_col,
-                                            );
-                                        }
-                                        let start = total_five - max_draw;
-                                        let bar_slot = (w - 34.0) / max_draw as f32;
-                                        let bar_w = (bar_slot * 0.68).min(28.0);
-                                        for (i, &(pull, is_up)) in
-                                            points.iter().skip(start).enumerate()
-                                        {
-                                            let bh = (pull as f32 / 90.0).clamp(0.02, 1.0) * plot_h;
-                                            let x = 34.0
-                                                + i as f32 * bar_slot
-                                                + (bar_slot - bar_w) / 2.0;
-                                            let y = pad_b + plot_h - bh;
-                                            let col = if is_up {
-                                                Color::hex(0x22c55e)
-                                            } else {
-                                                Color::hex(0xef4444)
-                                            };
-                                            p.rounded(Rect::new(x, y, bar_w, bh), 3.0, col);
-                                            if bar_w >= 14.0 {
-                                                p.text(
-                                                    Font::ui(10.0),
-                                                    (x, y - 12.0),
-                                                    format!("{pull}"),
-                                                    pity_col,
-                                                );
-                                            }
-                                        }
-                                    });
-                                    ui.text(format_args!(
-                                        "显示最近 {max_draw} 个五星（共 {} 个五星）",
-                                        s.total_five
-                                    ))
-                                    .text_sm()
-                                    .muted();
-                                }
-                            });
-
-                            // 四星/三星比率条
-                            ui.card().w_fill().py(10).children(|ui| {
-                                ui.row().w_fill().justify_between().children(|ui| {
-                                    ui.text(format_args!(
-                                        "5★：{} ({:.2}%)",
-                                        s.total_five, s.five_percent
-                                    ))
-                                    .text_sm();
-                                    ui.text(format_args!(
-                                        "4★：{} ({:.2}%)",
-                                        s.total_four, s.four_percent
-                                    ))
-                                    .text_sm();
-                                    ui.text(format_args!(
-                                        "3★：{} ({:.2}%)",
-                                        s.total_three, s.three_percent
-                                    ))
-                                    .text_sm();
-                                    ui.text(format_args!(
-                                        "统计区间：{} ~ {}",
-                                        s.from_label, s.to_label
-                                    ))
-                                    .text_sm()
-                                    .muted();
-                                });
-                            });
-                        });
-
-                    // 右：出金预测与保底指标
-                    ui.column()
-                        .w(cpui::Sizing::Grow(0.48))
-                        .min_w(0)
-                        .gap(10)
-                        .children(|ui| {
-                            let pred = predict_pulls(s.pity_five, s.query_type);
-                            ui.card().w_fill().children(|ui| {
-                                ui.heading("出金预测（软保底模型）");
-                                ui.row()
-                                    .w_fill()
-                                    .justify_between()
-                                    .items_end()
-                                    .mt(6)
-                                    .children(|ui| {
-                                        ui.column().gap(2).children(|ui| {
-                                            ui.text("下一抽出金概率").text_sm().muted();
-                                            let accent_c = ui.theme().accent;
-                                            ui.text(format_args!(
-                                                "{:.2}%",
-                                                pred.next_five_prob * 100.0
-                                            ))
-                                            .text_size(26.0)
-                                            .font_bold()
-                                            .text_color(accent_c);
-                                        });
-                                        ui.column().items_end().gap(2).children(|ui| {
-                                            ui.text("最可能在").text_sm().muted();
-                                            ui.text(format_args!(
-                                                "{} 抽",
-                                                pred.most_likely_pulls_left
-                                            ))
-                                            .text_size(20.0)
-                                            .font_semibold();
-                                        });
-                                    });
-                                ui.separator();
-                                stat_kv(
-                                    ui,
-                                    "中位数剩余抽数（50% 概率出金）",
-                                    &format!("{} 抽", pred.median_pulls_left),
-                                );
-                                stat_kv(
-                                    ui,
-                                    "未来 10 抽内出金概率",
-                                    &format!("{:.1}%", pred.within_ten_prob * 100.0),
-                                );
-                                stat_kv(
-                                    ui,
-                                    "距离硬保底最多还剩",
-                                    &format!("{} 抽", s.hard_pity_remaining()),
-                                );
-                                stat_kv(
-                                    ui,
-                                    "距进入软保底区间",
-                                    &format!("{} 抽", s.soft_pity_remaining()),
-                                );
-                                ui.text("基于公示基础概率与软保底递增模型的条件概率估计，仅供参考")
-                                    .text_sm()
-                                    .muted()
-                                    .mt(4);
-                            });
-
-                            ui.card().w_fill().children(|ui| {
-                                ui.heading("卡池统计指标");
-                                stat_kv(
-                                    ui,
-                                    "四星当前垫抽 / 保底",
-                                    &format!("{} / {}", s.pity_four, s.hard_pity_four),
-                                );
-                                stat_kv(
-                                    ui,
-                                    "最欧 / 最非出金",
-                                    &format!("{} / {} 抽", s.min_five_pull, s.max_five_pull),
-                                );
-                                stat_kv(
-                                    ui,
-                                    "平均每个五星抽数",
-                                    &format!("{} 抽", fmt_f1(s.avg_five_pull)),
-                                );
-                                stat_kv(
-                                    ui,
-                                    "平均每个 UP 抽数",
-                                    &format!("{} 抽", fmt_f1(s.avg_up_five_pull)),
-                                );
-                                stat_kv(ui, "五星中 UP 占比", &format!("{:.1}%", s.up_percent));
-                                if s.lose_streak > 0 {
-                                    ui.badge(format_args!(
-                                        "当前已连歪 {} 次 · 下一次大概率为大保底",
-                                        s.lose_streak
-                                    ))
-                                    .warning()
-                                    .mt(6);
-                                }
-                            });
-                        });
-                });
-        });
-    }
-
-    fn render_five_stars(&mut self, ui: &mut Ui<'_>) {
-        let Some(s) = self.summaries.get(self.selected_summary).cloned() else {
-            return;
-        };
-        ui.row()
-            .w_fill()
-            .justify_between()
-            .items_center()
-            .children(|ui| {
-                ui.row().gap(8).items_center().children(|ui| {
-                    ui.text("卡池筛选").text_sm().muted();
-                    let opts: Vec<(usize, String)> = self
-                        .summaries
-                        .iter()
-                        .enumerate()
-                        .map(|(i, s)| (i, s.name.to_string()))
-                        .collect();
-                    if ui
-                        .select(&mut self.selected_summary, &opts)
-                        .w(180)
-                        .changed()
-                    {
-                        self.selected_five_row = None;
-                    }
-                });
-                ui.row().gap(8).items_center().children(|ui| {
-                    ui.text("筛选").text_sm().muted();
-                    ui.select(
-                        &mut self.five_star_filter,
-                        &[(0usize, "全部"), (1, "仅 UP"), (2, "仅非 UP")],
-                    )
-                    .w(110);
-                    ui.text("提示：双击行可手动纠正“歪/UP”标记")
+            ui.card().w_fill().children(|ui| {
+                ui.column().w_fill().items_center().gap(10).py(24).children(|ui| {
+                    let muted = ui.theme().muted_foreground;
+                    ui.icon(IconName::Star).size(56).text_color(muted);
+                    ui.text("当前筛选范围暂无祈愿记录").font_semibold();
+                    ui.text("点击右上角「…」导入 UIGF 文件或载入演示数据，点击「刷新」可在线抓取。")
                         .text_sm()
                         .muted();
                 });
             });
+            return;
+        }
 
-        let filtered: Vec<_> = s
-            .five_stars
-            .iter()
-            .rev()
-            .filter(|r| match self.five_star_filter {
-                1 => r.is_up,
-                2 => !r.is_up,
-                _ => true,
-            })
-            .cloned()
-            .collect();
-
-        let columns = [
-            TableColumn::new("时间").w(150),
-            TableColumn::new("名称").w_fill(),
-            TableColumn::new("抽数").w(80),
-            TableColumn::new("结果").w(110),
-            TableColumn::new("判定方式").w(110),
-        ];
-        if let Some(row_idx) = ui
-            .table(&columns, filtered.len())
-            .h_fill()
-            .selected(&mut self.selected_five_row)
-            .show(|row, i| {
-                let rec = &filtered[i];
-                row.text(&rec.time_label).muted();
-                row.text(&rec.name).font_semibold();
-                row.text(format_args!("{}", rec.pull));
-                row.cell(|ui| {
-                    ui.badge(if rec.is_up {
-                        "UP 出货"
-                    } else {
-                        "歪 / 常驻"
-                    })
-                    .tone(if rec.is_up {
-                        cpui::Tone::Success
-                    } else {
-                        cpui::Tone::Warning
+        let summaries = self.summaries.clone();
+        let stat_mode = self.gacha_stat_mode;
+        ui.grid(360.0).w_fill().gap(12).items_start().children(|ui| {
+            for s in &summaries {
+                if s.total_pulls == 0 && !matches!(s.query_type, 301 | 302 | 200) {
+                    continue;
+                }
+                let border_c = ui.theme().border;
+                let surf = ui.theme().surface;
+                let muted_bg = ui.theme().muted;
+                ui.column().w_fill().p(12).gap(8).rounded(8).bg(surf).border(1, border_c).children(|ui| {
+                    // 标题行
+                    ui.row().w_fill().items_center().gap(6).children(|ui| {
+                        ui.text(s.name).font_semibold();
+                        if s.query_type == 301 {
+                            ui.icon(IconName::Star).size(14).text_color(Color::hex(0xf59e0b));
+                        }
+                        ui.spacer();
+                        ui.text(format_args!("{} 抽", s.total_pulls)).text_sm().muted();
                     });
+                    // 大数字
+                    ui.row().items_baseline().gap(4).children(|ui| {
+                        ui.text(format_args!("{}", s.total_pulls)).text_size(32.0).font_bold();
+                        ui.text("抽").text_sm().muted();
+                    });
+                    // 距上个五星 / 四星
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        let c5 = Color::hex(0xea580c);
+                        let c4 = Color::hex(0x7c3aed);
+                        ui.container(cpui::Style::row().p(6).rounded(6).bg(c5.alpha(0.12)))
+                            .children(|ui| {
+                                ui.text("距上个五星").text_sm().text_color(c5);
+                                ui.spacer();
+                                ui.text(format_args!("{}", s.pity_five)).text_sm().font_semibold().text_color(c5);
+                            });
+                        ui.container(cpui::Style::row().p(6).rounded(6).bg(c4.alpha(0.12)))
+                            .children(|ui| {
+                                ui.text("距上个四星").text_sm().text_color(c4);
+                                ui.spacer();
+                                ui.text(format_args!("{}", s.pity_four)).text_sm().font_semibold().text_color(c4);
+                            });
+                    });
+                    ui.text(format_args!("{} - {}", s.from_label, s.to_label))
+                        .text_size(11.0)
+                        .muted();
+                    // 统计 / 比例 切换
+                    ui.row().w_fill().gap(6).children(|ui| {
+                        let b0 = ui.button("统计").small();
+                        if (if stat_mode == 0 { b0.primary() } else { b0.outline() }).clicked() {
+                            self.gacha_stat_mode = 0;
+                        }
+                        let b1 = ui.button("比例").small();
+                        if (if stat_mode == 1 { b1.primary() } else { b1.outline() }).clicked() {
+                            self.gacha_stat_mode = 1;
+                        }
+                    });
+                    // 统计格
+                    if stat_mode == 0 {
+                        ui.grid(110.0).w_fill().gap(6).children(|ui| {
+                            for (label, val) in [
+                                ("五星平均抽数", format!("{} 抽", fmt_f1(s.avg_five_pull))),
+                                ("UP 平均抽数", format!("{} 抽", fmt_f1(s.avg_up_five_pull))),
+                                ("最非", format!("{} 抽", s.max_five_pull)),
+                                ("最欧", format!("{} 抽", s.min_five_pull)),
+                            ] {
+                                ui.column().p(6).gap(2).rounded(6).bg(muted_bg).children(|ui| {
+                                    ui.text(label).text_size(11.0).muted();
+                                    ui.text(val).text_sm().font_semibold();
+                                });
+                            }
+                        });
+                    } else {
+                        ui.grid(110.0).w_fill().gap(6).children(|ui| {
+                            for (label, val) in [
+                                ("五星概率", format!("{:.2}%", s.five_percent)),
+                                ("四星概率", format!("{:.2}%", s.four_percent)),
+                                ("三星概率", format!("{:.2}%", s.three_percent)),
+                                ("UP 占比", format!("{:.1}%", s.up_percent)),
+                            ] {
+                                ui.column().p(6).gap(2).rounded(6).bg(muted_bg).children(|ui| {
+                                    ui.text(label).text_size(11.0).muted();
+                                    ui.text(val).text_sm().font_semibold();
+                                });
+                            }
+                        });
+                    }
+                    // 五星物品网格
+                    if !s.five_stars.is_empty() {
+                        ui.flow().w_fill().gap_x(6).gap_y(6).children(|ui| {
+                            for rec in s.five_stars.iter().rev().take(24) {
+                                ui.column().w(46).gap(2).items_center().children(|ui| {
+                                    let url = item_icon_url(rec.item_id);
+                                    let muted = ui.theme().muted;
+                                    ui.column().w(42).h(42).center().rounded(6).bg(muted).children(|ui| {
+                                        if let Some(bmp) = crate::ui::load_icon_cached(ui, &url) {
+                                            ui.image(&bmp).size(40.0, 40.0);
+                                        } else {
+                                            ui.text(rec.name.chars().next().unwrap_or('?').to_string()).text_sm();
+                                        }
+                                    });
+                                    ui.text(format_args!("{}", rec.pull)).text_size(10.0).muted();
+                                });
+                            }
+                        });
+                    }
                 });
-                row.text(if rec.is_override {
-                    "手动指定"
-                } else {
-                    "自动推断"
-                })
-                .muted();
-            })
-            .activated()
-        {
-            if let Some(rec) = filtered.get(row_idx) {
-                let new_up = !rec.is_up;
-                let _ = self.db.set_up_override(rec.item_id_key, Some(new_up));
-                self.reload_archives_and_items();
-                ui.toast(if new_up {
-                    "已标记为 UP 出货"
-                } else {
-                    "已标记为非 UP（歪/常驻）"
-                })
-                .success();
             }
+        });
+    }
+
+    // ── 历史：卡池列表 + 物品网格 ─────────────────────────────────
+    fn render_gacha_history(&mut self, ui: &mut Ui<'_>) {
+        let summaries = self.summaries.clone();
+        let pools: Vec<_> = summaries
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.total_pulls > 0)
+            .collect();
+        if pools.is_empty() {
+            ui.card().w_fill().children(|ui| {
+                ui.empty("暂无历史祈愿记录").icon(IconName::History);
+            });
+            return;
+        }
+        if self.selected_summary >= summaries.len() {
+            self.selected_summary = 0;
+        }
+        let selected = &summaries[self.selected_summary.min(summaries.len() - 1)];
+
+        ui.row().w_fill().gap(12).items_start().children(|ui| {
+            // 左侧卡池列表
+            ui.column().w(320).gap(4).children(|ui| {
+                for (idx, s) in &pools {
+                    let is_sel = *idx == self.selected_summary;
+                    let bg = if is_sel { ui.theme().muted } else { ui.theme().surface };
+                    let accent_c = ui.theme().accent;
+                    let (_, resp) = ui
+                        .container(cpui::Style::column().w_fill().p(10).gap(4).rounded(6).bg(bg))
+                        .children_with_response(|ui| {
+                            ui.row().w_fill().items_center().children(|ui| {
+                                if is_sel {
+                                    ui.text("▍").text_sm().text_color(accent_c);
+                                }
+                                ui.text(s.name).text_sm().font_semibold();
+                                ui.spacer();
+                                ui.text(format_args!("{} 抽", s.total_pulls)).text_sm().muted();
+                            });
+                            ui.text(format_args!("{} - {}", s.from_label, s.to_label))
+                                .text_size(11.0)
+                                .muted();
+                        });
+                    if resp.clicked() {
+                        self.selected_summary = *idx;
+                    }
+                }
+            });
+
+            // 右侧选中卡池的五星 / 四星物品网格
+            ui.column().w(Sizing::Grow(1.0)).min_w(0).children(|ui| {
+                ui.card().w_fill().children(|ui| {
+                    ui.text(format!("{} · {} 抽", selected.name, selected.total_pulls)).font_semibold();
+                    ui.text(format!("{} - {}", selected.from_label, selected.to_label)).text_sm().muted();
+                    for (label, quality) in [("五星", Quality::Five), ("四星", Quality::Four)] {
+                        let mut counts: Vec<(u32, String, i64)> = Vec::new();
+                        let mut map: HashMap<u32, (String, i64)> = HashMap::new();
+                        for it in self.items.iter().filter(|it| {
+                            it.query_type == selected.query_type && it.quality == quality
+                        }) {
+                            let e = map.entry(it.item_id).or_insert((it.name.clone(), 0));
+                            e.1 += 1;
+                        }
+                        counts.extend(map.into_iter().map(|(id, (name, n))| (id, name, n)));
+                        counts.sort_by(|a, b| b.2.cmp(&a.2));
+                        ui.text(label).font_semibold().mt(8);
+                        if counts.is_empty() {
+                            ui.text("暂无记录").text_sm().muted();
+                        } else {
+                            ui.flow().w_fill().gap_x(6).gap_y(6).mt(4).children(|ui| {
+                                for (id, name, n) in counts {
+                                    ui.column().w(52).gap(2).items_center().children(|ui| {
+                                        let url = item_icon_url(id);
+                                        let muted = ui.theme().muted;
+                                        ui.column().w(46).h(46).center().rounded(6).bg(muted).children(|ui| {
+                                            if let Some(bmp) = crate::ui::load_icon_cached(ui, &url) {
+                                                ui.image(&bmp).size(44.0, 44.0);
+                                            } else {
+                                                ui.text(name.chars().next().unwrap_or('?').to_string()).text_sm();
+                                            }
+                                        });
+                                        ui.text(format_args!("{n}")).text_size(10.0).muted();
+                                    });
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn render_gacha_item_groups(&mut self, ui: &mut Ui<'_>, character: bool) {
+        if self.items.is_empty() {
+            ui.card().w_fill().children(|ui| {
+                ui.empty("暂无祈愿记录").icon(IconName::Star);
+            });
+            return;
+        }
+        let groups: [(Quality, &str); 3] = if character {
+            [(Quality::Five, "五星"), (Quality::Four, "四星"), (Quality::Unknown, "")]
+        } else {
+            [(Quality::Five, "五星"), (Quality::Four, "四星"), (Quality::Three, "三星")]
+        };
+        for (quality, label) in groups {
+            if label.is_empty() {
+                continue;
+            }
+            let mut map: HashMap<u32, (String, i64)> = HashMap::new();
+            for it in self.items.iter().filter(|it| {
+                is_character(it) == character && it.quality == quality
+            }) {
+                let e = map.entry(it.item_id).or_insert((it.name.clone(), 0));
+                e.1 += 1;
+            }
+            if map.is_empty() {
+                continue;
+            }
+            let mut rows: Vec<(u32, String, i64)> =
+                map.into_iter().map(|(id, (name, n))| (id, name, n)).collect();
+            rows.sort_by(|a, b| b.2.cmp(&a.2));
+            ui.card().w_fill().children(|ui| {
+                ui.text(label).font_semibold();
+                ui.flow().w_fill().gap_x(8).gap_y(8).mt(6).children(|ui| {
+                    for (id, name, n) in rows {
+                        ui.column().w(64).gap(3).items_center().children(|ui| {
+                            let url = item_icon_url(id);
+                            let muted = ui.theme().muted;
+                            ui.column().w(56).h(56).center().rounded(8).bg(muted).children(|ui| {
+                                if let Some(bmp) = crate::ui::load_icon_cached(ui, &url) {
+                                    ui.image(&bmp).size(52.0, 52.0);
+                                } else {
+                                    ui.text(name.chars().next().unwrap_or('?').to_string()).text_sm();
+                                }
+                            });
+                            ui.text(format_args!("{n}")).text_size(11.0).muted();
+                        });
+                    }
+                });
+            });
         }
     }
 
-    fn render_history_table(&mut self, ui: &mut Ui<'_>) {
-        ui.row()
-            .w_fill()
-            .justify_between()
-            .items_center()
-            .children(|ui| {
-                ui.text_input(&mut self.gacha_search)
-                    .placeholder("搜索物品名称...")
-                    .w(260)
-                    .clearable()
-                    .icon(IconName::Search);
-                ui.row().gap(12).items_center().children(|ui| {
-                    ui.select(
-                        &mut self.quality_filter,
-                        &[(0usize, "全部星级"), (1, "5 星"), (2, "4 星"), (3, "3 星")],
-                    )
-                    .w(120);
-                    ui.text(format_args!(
-                        "筛选后展示，本地共 {} 条记录",
-                        self.items.len()
-                    ))
-                    .text_sm()
-                    .muted();
-                });
+    fn render_gacha_characters(&mut self, ui: &mut Ui<'_>) {
+        self.render_gacha_item_groups(ui, true);
+    }
+
+    fn render_gacha_weapons(&mut self, ui: &mut Ui<'_>) {
+        self.render_gacha_item_groups(ui, false);
+    }
+
+    // ── 计时：四列「距离上次 UP 已有 N 天」────────────────────────
+    fn render_gacha_timer(&mut self, ui: &mut Ui<'_>) {
+        if self.items.is_empty() {
+            ui.card().w_fill().children(|ui| {
+                ui.empty("暂无祈愿记录").icon(IconName::Clock);
             });
-
-        let search = self.gacha_search.trim().to_lowercase();
-        let qfilter = self.quality_filter;
-        let indices: Vec<usize> = self
-            .items
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, it)| {
-                let ok_q = match qfilter {
-                    1 => it.quality == Quality::Five,
-                    2 => it.quality == Quality::Four,
-                    3 => it.quality == Quality::Three,
-                    _ => true,
-                };
-                let ok_s = search.is_empty() || it.name.to_lowercase().contains(&search);
-                ok_q && ok_s
-            })
-            .map(|(i, _)| i)
-            .collect();
-
-        ui.text(format_args!(
-            "匹配 {} 条记录（倒序显示最新记录）",
-            indices.len()
-        ))
-        .text_sm()
-        .muted();
-        let items = &self.items;
-        let columns = [
-            TableColumn::new("时间").w(150),
-            TableColumn::new("名称").w_fill(),
-            TableColumn::new("类别").w(70),
-            TableColumn::new("星级").w(70),
-            TableColumn::new("卡池").w(140),
+            return;
+        }
+        // 收集每个物品的最后一次出现时间
+        let mut last: HashMap<u32, (String, bool, Quality, chrono::DateTime<chrono::Utc>)> = HashMap::new();
+        for it in &self.items {
+            if it.quality != Quality::Five && it.quality != Quality::Four {
+                continue;
+            }
+            let t = it.time.with_timezone(&chrono::Utc);
+            let e = last.entry(it.item_id).or_insert((it.name.clone(), is_character(it), it.quality, t));
+            if t > e.3 {
+                e.3 = t;
+            }
+        }
+        let now = chrono::Utc::now();
+        let columns: [(&str, bool, Quality); 4] = [
+            ("五星角色", true, Quality::Five),
+            ("四星角色", true, Quality::Four),
+            ("五星武器", false, Quality::Five),
+            ("四星武器", false, Quality::Four),
         ];
-        ui.table(&columns, indices.len()).h_fill().show(|row, i| {
-            let it: &GachaItem = &items[indices[i]];
-            row.text(it.time.format("%Y-%m-%d %H:%M:%S").to_string())
-                .muted();
-            row.text(&it.name);
-            row.text(if it.is_weapon() { "武器" } else { "角色" });
-            row.cell(|ui| {
-                let col = match it.quality {
-                    Quality::Five => Color::hex(0xd97706),
-                    Quality::Four => Color::hex(0x7c3aed),
-                    _ => Color::hex(0x2563eb),
-                };
-                ui.text(it.quality.label()).text_color(col).font_semibold();
-            });
-            row.text(it.query_type_label()).muted();
+        ui.grid(340.0).w_fill().gap(12).items_start().children(|ui| {
+            for (title, character, quality) in columns {
+                let mut rows: Vec<(u32, String, i64, String)> = last
+                    .iter()
+                    .filter(|(_, (_, ch, q, _))| *ch == character && *q == quality)
+                    .map(|(id, (name, _, _, t))| {
+                        let days = (now - *t).num_days().max(0);
+                        (*id, name.clone(), days, t.format("%Y.%m.%d").to_string())
+                    })
+                    .collect();
+                rows.sort_by(|a, b| b.2.cmp(&a.2));
+                let border_c = ui.theme().border;
+                let surf = ui.theme().surface;
+                ui.column().w_fill().p(10).gap(6).rounded(8).bg(surf).border(1, border_c).children(|ui| {
+                    ui.text(title).font_semibold();
+                    if rows.is_empty() {
+                        ui.text("暂无记录").text_sm().muted();
+                    }
+                    for (id, name, days, date) in rows.into_iter().take(15) {
+                        let muted = ui.theme().muted;
+                        ui.row().w_fill().items_center().gap(8).py(3).children(|ui| {
+                            let url = item_icon_url(id);
+                            ui.column().w(40).h(40).center().rounded(6).bg(muted).children(|ui| {
+                                if let Some(bmp) = crate::ui::load_icon_cached(ui, &url) {
+                                    ui.image(&bmp).size(38.0, 38.0);
+                                }
+                            });
+                            ui.column().gap(1).w_fill().children(|ui| {
+                                ui.text(&name).text_sm().font_medium().truncate();
+                                ui.text(format_args!("距离上次 UP 已有 {days} 天")).text_size(11.0);
+                                ui.text(format_args!("上次 UP 时间: {date}")).text_size(11.0).muted();
+                            });
+                        });
+                    }
+                });
+            }
         });
     }
-}
 
-trait QueryLabelExt {
-    fn query_type_label(&self) -> &'static str;
-}
-
-impl QueryLabelExt for GachaItem {
-    fn query_type_label(&self) -> &'static str {
-        crate::models::GachaType::from_uigf_query(self.query_type).label()
+    // ── 全球祈愿统计 ──────────────────────────────────────────────
+    fn render_gacha_global(&mut self, ui: &mut Ui<'_>) {
+        ui.card().w_fill().children(|ui| {
+            ui.column().w_fill().items_center().gap(10).py(48).children(|ui| {
+                let muted = ui.theme().muted_foreground;
+                ui.icon(IconName::Globe).size(56).text_color(muted);
+                ui.text("全球祈愿统计").font_semibold();
+                ui.text("需要连接胡桃云服务获取全球统计与武器/角色分布，当前版本未接入。")
+                    .text_sm()
+                    .muted();
+            });
+        });
     }
-}
-
-fn stat_kv(ui: &mut Ui<'_>, k: &str, v: &str) {
-    ui.row().w_fill().justify_between().py(3).children(|ui| {
-        ui.text(k).text_sm().muted();
-        ui.text(v).text_sm().font_semibold();
-    });
 }
