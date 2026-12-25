@@ -69,10 +69,8 @@ pub struct WeaponMeta {
 
 impl WeaponMeta {
     pub fn icon_url(&self) -> String {
-        format!(
-            "https://upload-os-bbs.mihoyo.com/game_record/genshin/equip/{}.png",
-            self.icon_file
-        )
+        // Enka CDN 收录更全（部分新武器米游社旧 CDN 尚未同步返回 404）
+        self.icon_url_enka()
     }
 
     pub fn icon_url_enka(&self) -> String {

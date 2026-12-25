@@ -140,7 +140,13 @@ impl HutaoApp {
                                 .disabled(dis || !self.settings.launch.platform_type_enabled);
                         });
 
-                        ui.text("常用分辨率预设：").text_sm().muted().mt(10);
+                        ui.row().w_fill().justify_end().mt(6).children(|ui| {
+                    if ui.button("解锁帧率 / 改 FOV / 去雾 注入参数 →").link().small().icon(IconName::Zap).clicked() {
+                        self.page = crate::ui::Page::Unlocker;
+                    }
+                });
+
+                ui.text("常用分辨率预设：").text_sm().muted().mt(10);
                         ui.flow().w_fill().gap(8).children(|ui| {
                             for (label, w, h, fs, bl) in [
                                 ("1280×720 窗口", 1280u32, 720u32, false, true),

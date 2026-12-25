@@ -1,11 +1,10 @@
 @echo off
 setlocal enabledelayedexpansion
-chcp 65001 >nul
-set "VSWHERE=C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
 set "VSROOT="
-if exist "%VSWHERE%" "%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > "%TEMP%\vsroot_detect.txt" 2>nul
-if exist "%TEMP%\vsroot_detect.txt" set /p VSROOT=<"%TEMP%\vsroot_detect.txt"
-del "%TEMP%\vsroot_detect.txt" >nul 2>nul
+set "PATH=C:\Program Files (x86)\Microsoft Visual Studio\Installer;%PATH%"
+for /f "usebackq delims=" %%I in (`vswhere.exe -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2^>nul`) do (
+    if not defined VSROOT set "VSROOT=%%I"
+)
 if not defined VSROOT (
     for %%Y in (2022 18 2026) do (
         for %%E in (Enterprise Community Professional BuildTools Preview Insiders) do (

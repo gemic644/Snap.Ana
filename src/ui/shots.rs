@@ -14,9 +14,16 @@ pub fn render_screenshots(
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let accent =
         cpui::Color::hex(super::ACCENT_HEX[app.settings.accent_index % super::ACCENT_HEX.len()]);
-    let base_theme = if dark { Theme::dark() } else { Theme::light() }
-        .with_accent(accent)
-        .with_radius(8.0);
+    let mut light_theme = Theme::light().with_accent(accent).with_radius(8.0);
+    light_theme.background = cpui::Color::hex(0xf6f6f6);
+    light_theme.surface = cpui::Color::hex(0xffffff);
+    light_theme.muted = cpui::Color::hex(0xf1f2f4);
+    light_theme.border = cpui::Color::hex(0xe6e7eb);
+    let base_theme = if dark {
+        Theme::dark()
+    } else {
+        light_theme.clone()
+    };
     let mut ctx = Context::new(base_theme);
     let appearance = if dark {
         Appearance::Dark
@@ -25,12 +32,11 @@ pub fn render_screenshots(
     };
     app.settings.appearance_dark = dark;
     app.initial_page_done = true;
-    let light_theme = Theme::light().with_accent(accent).with_radius(8.0);
     let dark_theme = Theme::dark().with_accent(accent).with_radius(8.0);
     ctx.set_themes(light_theme, dark_theme);
     ctx.set_appearance(appearance);
 
-    let mut target = Offscreen::new(1360.0, 860.0, 1.0).map_err(|e| e.to_string())?;
+    let mut target = Offscreen::new(1600.0, 956.0, 1.0).map_err(|e| e.to_string())?;
     let pages = [
         (Page::Home, "01-home"),
         (Page::Gacha, "02-gacha-overview"),
@@ -46,7 +52,8 @@ pub fn render_screenshots(
         (Page::Launch, "12-launch"),
         (Page::Unlocker, "13-unlocker"),
         (Page::Plugins, "14-plugins"),
-        (Page::Settings, "15-settings"),
+        (Page::Feedback, "15-feedback"),
+        (Page::Settings, "16-settings"),
     ];
 
     let mut written = Vec::new();

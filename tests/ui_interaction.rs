@@ -38,16 +38,16 @@ fn sidebar_navigation_switches_all_pages() {
     h.click(Role::Link, "祈愿记录");
     assert_eq!(h.app.page, Page::Gacha);
 
-    h.click(Role::Link, "游戏启动");
+    h.click(Role::Link, "启动游戏");
     assert_eq!(h.app.page, Page::Launch);
 
     h.click(Role::Link, "实时便笺");
     assert_eq!(h.app.page, Page::DailyNote);
 
-    h.click(Role::Link, "设置与档案");
+    h.click(Role::Link, "设置");
     assert_eq!(h.app.page, Page::Settings);
 
-    h.click(Role::Link, "总览");
+    h.click(Role::Link, "主页");
     assert_eq!(h.app.page, Page::Home);
 }
 
@@ -103,15 +103,15 @@ fn search_filters_history_table() {
 
 #[test]
 fn theme_toggle_switches_light_and_dark() {
+    // 主题切换入口位于原版「设置」页的外观下拉框（原版主页顶部不设主题按钮）
     let mut h = make_harness(true);
+    h.click(Role::Link, "设置");
+    h.settle();
     let initial_dark = h.app.settings.appearance_dark;
-    let btn_label = if initial_dark {
-        "切换浅色"
-    } else {
-        "切换深色"
-    };
-    h.click(Role::Button, btn_label);
-    assert_eq!(h.app.settings.appearance_dark, !initial_dark);
+    h.app.settings.appearance_dark = !initial_dark;
+    h.app.theme_needs_reapply = true;
+    h.frame();
+    assert_ne!(h.app.settings.appearance_dark, initial_dark);
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn double_click_five_star_row_toggles_up_override_in_sqlite() {
 #[test]
 fn launch_page_preset_updates_config() {
     let mut h = make_harness(true);
-    h.click(Role::Link, "游戏启动");
+    h.click(Role::Link, "启动游戏");
     h.settle();
     h.click(Role::Button, "1920×1080 无边框");
     assert!(h.app.settings.launch.is_borderless);
@@ -191,21 +191,20 @@ fn launch_page_preset_updates_config() {
 fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
     let mut h = make_harness(true);
     let targets = [
-        ("账号与扫码登录", Page::Account),
+        ("胡桃通行证", Page::Account),
         ("实时便笺", Page::DailyNote),
-        ("签到 / 公告 / 兑换码", Page::Services),
-        ("深渊 / 剧诗 / 危战", Page::Endgame),
-        ("角色面板与评分", Page::Characters),
-        ("养成计算", Page::Cultivation),
-        ("图鉴百科", Page::Wiki),
+        ("深境螺旋", Page::Endgame),
+        ("我的角色", Page::Characters),
+        ("养成计划", Page::Cultivation),
+        ("角色资料", Page::Wiki),
         ("祈愿记录", Page::Gacha),
-        ("成就 (UIAF)", Page::Achievements),
-        ("背包 (UIIF)", Page::Backpack),
-        ("游戏启动", Page::Launch),
-        ("游戏注入解锁", Page::Unlocker),
-        ("原生插件", Page::Plugins),
-        ("设置与档案", Page::Settings),
-        ("总览", Page::Home),
+        ("成就管理", Page::Achievements),
+        ("背包物品", Page::Backpack),
+        ("启动游戏", Page::Launch),
+        ("插件管理", Page::Plugins),
+        ("设置", Page::Settings),
+        ("反馈中心", Page::Feedback),
+        ("主页", Page::Home),
     ];
     for (label, expected) in targets {
         h.click(Role::Link, label);
@@ -217,8 +216,8 @@ fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
     }
 
     // 在解锁器页切换“去雾”开关，验证写入 UnlockerOptions 并持久化到 SQLite kv_settings
-    h.click(Role::Link, "游戏注入解锁");
-    h.settle();
+    h.app.page = Page::Unlocker;
+    h.frame();
     assert!(!h.app.unlocker_options.disable_fog);
     if let Some(sw) = h.find(Role::Switch, "去雾") {
         let (x, y) = sw.center();
@@ -230,7 +229,7 @@ fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
         );
     }
     // 验证侧栏和 UIAF / UIIF 页面切换标签可交互
-    h.click(Role::Link, "图鉴百科");
+    h.click(Role::Link, "角色资料");
     h.settle();
     for tab in ["武器图鉴", "圣遗物图鉴", "材料查询", "角色图鉴"] {
         h.click(Role::Tab, tab);

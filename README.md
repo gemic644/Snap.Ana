@@ -41,19 +41,31 @@ v0.2.0 起补齐了游戏内解锁器注入功能：解锁器 DLL 本体采用�
 | **原生插件** | 扫描本地插件目录（`manifest.json` / `plugin.toml` + `.dll`）、启用/停用持久化、按原生 C ABI 加载动态库并调用 `info` / `invoke` | Rust 原生动态库插件 ABI |
 | **设置与档案** | 深/浅色主题与 6 种强调色实时切换、多 UID 祈愿档案隔离与删除、Cookie 隐私清理 | 本地 SQLite |
 
-## 界面预览
+## 界面预览（按原版页面布局复刻）
 
-以下截图均由程序内置的 `--shots` 命令通过 CPUI `Offscreen` **真实渲染**生成：
+主窗口外壳与「主页」严格参照原版 `MainView.xaml`（205px 彩色图标侧边栏 + 44px 自绘标题栏）与 `AnnouncementPage.xaml`（欢迎横幅 + 卡池/活动倒计时 + 原版 7 张 `HomeCard` + 底部三组公告标签）复刻。以下截图全部由程序内置 `--shots` 命令用 CPUI `Offscreen` 真实渲染生成：
 
-| 角色面板与圣遗物评分 | 游戏注入解锁器 |
+| 复刻主页（浅色主题，原版默认） | 深色主题主页 |
 | --- | --- |
-| ![角色面板](docs/screenshots-dark/04-characters.png) | ![注入解锁](docs/screenshots-dark/13-unlocker.png) |
+| ![复刻主页（浅色）](docs/screenshots-light/01-home.png) | ![主页（深色）](docs/screenshots-dark/01-home.png) |
+| **角色面板与圣遗物评分** | **游戏注入解锁器** |
+| ![角色面板](docs/screenshots-light/04-characters.png) | ![注入解锁](docs/screenshots-light/13-unlocker.png) |
 | **深渊战绩** | **图鉴百科** |
-| ![深渊](docs/screenshots-dark/03-endgame.png) | ![图鉴](docs/screenshots-dark/07-wiki.png) |
-| **每日签到** | **浅色主题祈愿统计** |
-| ![签到](docs/screenshots-dark/10-services.png) | ![祈愿浅色](docs/screenshots-light/02-gacha-overview.png) |
+| ![深渊](docs/screenshots-light/03-endgame.png) | ![图鉴](docs/screenshots-light/07-wiki.png) |
 
-全部 15 个页面的深色/浅色截图分别位于 [`docs/screenshots-dark/`](docs/screenshots-dark) 与 [`docs/screenshots-light/`](docs/screenshots-light)。
+更多页面的浅色与深色截图分别位于 [`docs/screenshots-light/`](docs/screenshots-light) 与 [`docs/screenshots-dark/`](docs/screenshots-dark)。
+
+### 侧边栏与原版入口对应说明
+
+侧边栏完全按原版顺序与文案排列：
+
+- 顶部：`主页`（即原版启动默认页 `AnnouncementPage` 仪表盘）、`胡桃通行证`（扫码登录与账号凭据）、`反馈中心`、`插件管理`
+- `工具`：`启动游戏`、`祈愿记录`、`成就管理`、`实时便笺`、`我的角色`、`背包物品`、`养成计划`
+- `周期`：`深境螺旋`、`幻想真境剧诗`、`幽境危战`（点击进入对应周期页签）
+- `数据`：`角色资料`、`武器资料`、`怪物资料`（对应原版 `WikiAvatarPage` / `WikiWeaponPage` / `WikiMonsterPage`）
+- 底部：用户卡片（头像、昵称、`天空岛 | Lv.`、点击切换账号角色）与左下角 `设置`
+
+侧边栏图标与卡片图标（冰蓝月亮、金徽章、原石、旅行者札记 Logo 等）直接取自原版 MIT 许可仓库 `Resource/Navigation` 与 `Resource/Icon`。日常签到/兑换码功能入口位于主页的签到卡片与「前瞻直播兑换码」按钮；游戏注入解锁页可从「启动游戏」页内「解锁帧率 / 改 FOV / 去雾 注入参数」入口进入。
 
 ## 下载与安装
 
@@ -88,7 +100,7 @@ scripts\msvc-cargo.bat build --release
 | --- | --- |
 | （无参数） | 正常启动应用（数据库位于 `%LOCALAPPDATA%\SnapHutaoRust\gacha.sqlite`） |
 | `--demo` | 使用独立临时演示库启动应用，预置全部 15 个页面的演示数据，**不影响真实数据** |
-| `--shots [目录] [--light]` | 用 CPUI 离屏渲染导出全部 15 个页面的 PNG 截图 |
+| `--shots [目录] [--dark]` | 用 CPUI 离屏渲染导出全部 16 个页面的 PNG 截图（默认浅色，`--dark` 渲染深色） |
 
 ## 使用说明
 

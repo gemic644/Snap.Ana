@@ -1,3 +1,4 @@
+use md5::Digest;
 use std::sync::Arc;
 
 use snap_hutao::config::AppSettings;
@@ -27,6 +28,8 @@ fn main() {
                 let tmp_settings = settings.clone();
                 let mut app = HutaoApp::new(Arc::clone(&db), tmp_settings);
                 app.load_all_demo_data();
+                // 截图前预热卡池头像/武器图标磁盘缓存，确保截图里显示真实角色立绘头像
+                prefetch_pool_icons();
             }
             let app_page = ui::run_desktop(db, settings);
             if let Err(e) = app_page {
@@ -40,7 +43,7 @@ fn main() {
                 .get(2)
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::path::PathBuf::from("docs/screenshots"));
-            let dark = !args.iter().any(|a| a == "--light");
+            let dark = args.iter().any(|a| a == "--dark");
             std::env::set_var(
                 "SNAP_HUTAO_DATA_DIR",
                 std::env::temp_dir().join(format!("hutao-shots-{}", std::process::id())),
@@ -61,6 +64,8 @@ fn main() {
             let mut app = HutaoApp::new(db, settings);
             app.page = ui::Page::Home;
             app.load_all_demo_data();
+            // 截图前预热卡池头像/武器图标磁盘缓存，确保截图里显示真实角色立绘头像
+            prefetch_pool_icons();
             // 生成扫码登录二维码图用于展示账号页效果（离线本地编码，不发网络请求）
             app.qr_status_text = "使用米游社 App 扫一扫即可免输 Cookie 登录（演示界面）".into();
 
@@ -97,6 +102,50 @@ fn main() {
             if let Err(e) = ui::run_desktop(db, settings) {
                 eprintln!("启动桌面界面失败: {e}");
                 std::process::exit(1);
+            }
+        }
+    }
+}
+
+fn prefetch_pool_icons() {
+    let store = snap_hutao::metadata::MetadataStore::get();
+    let char_names = ["芙宁娜", "胡桃", "莱欧斯利", "砂糖", "那维莱特"];
+    let w_names = [
+        "静水流涌之辉",
+        "护摩之杖",
+        "祭礼剑",
+        "匣里灭辰",
+        "西风长枪",
+        "流浪乐章",
+    ];
+    let mut urls = Vec::new();
+    for n in char_names {
+        if let Some(a) = store.avatar_by_name(n) {
+            urls.push(format!("https://enka.network/ui/{}.png", a.icon_file));
+        }
+    }
+    for n in w_names {
+        if let Some(w) = store.weapon_by_name(n) {
+            urls.push(w.icon_url_enka());
+        }
+    }
+    if let Ok(client) = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    {
+        let dir = snap_hutao::storage::default_data_dir().join("icon_cache");
+        let _ = std::fs::create_dir_all(&dir);
+        for u in urls {
+            let key_h = format!("{:x}", md5::Md5::digest(u.as_bytes()));
+            let p = dir.join(format!("{key_h}.png"));
+            if !p.exists() {
+                if let Ok(r) = client.get(&u).send() {
+                    if r.status().is_success() {
+                        if let Ok(b) = r.bytes() {
+                            let _ = std::fs::write(&p, &b);
+                        }
+                    }
+                }
             }
         }
     }

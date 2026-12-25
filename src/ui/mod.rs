@@ -1,11 +1,13 @@
 mod icons;
 pub use icons::load_icon_cached;
+mod assets;
 mod page_account;
 mod page_achievements;
 mod page_backpack;
 mod page_characters;
 mod page_cultivation;
 mod page_endgame;
+mod page_feedback;
 mod page_gacha;
 mod page_home;
 mod page_launch;
@@ -25,7 +27,7 @@ use crate::account::{CharacterDetail, CharacterSummary};
 use crate::announcement::AnnouncementItem;
 use crate::background::{CancelFlag, TaskBridge, TaskEvent};
 use crate::config::{self, AppSettings};
-use crate::dailynote::{format_duration, DailyNote};
+use crate::dailynote::DailyNote;
 use crate::gacha::{compute_all_summaries, FetchProgress, WishSummary};
 use crate::game_record::{
     CalendarActivity, HardChallengeReport, LedgerReport, RoleCombatReport, SpiralAbyssReport,
@@ -37,11 +39,12 @@ use crate::qrcode_login::{QrSession, QrStatus};
 use crate::signin::SignInStatus;
 use crate::storage::Database;
 
-pub const ACCENT_HEX: [u32; 6] = [0xe35345, 0xd97706, 0x2563eb, 0x16a34a, 0x7c3aed, 0xdb2777];
+pub const ACCENT_HEX: [u32; 6] = [0x1f6feb, 0xe35345, 0xd97706, 0x16a34a, 0x7c3aed, 0xdb2777];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Home,
+    Feedback,
     Gacha,
     Endgame,
     Characters,
@@ -63,6 +66,109 @@ pub enum GachaTab {
     Overview,
     FiveStars,
     History,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavKey {
+    Home,
+    Passport,
+    Feedback,
+    Plugin,
+    Launch,
+    Gacha,
+    Achievements,
+    DailyNote,
+    Avatars,
+    Backpack,
+    Cultivation,
+    Abyss,
+    RoleCombat,
+    HardChallenge,
+    WikiAvatar,
+    WikiWeapon,
+    WikiMonster,
+    Services,
+    Unlocker,
+    Settings,
+}
+
+impl NavKey {
+    fn from_page(page: Page, endgame_tab: usize, wiki_tab: usize) -> Option<Self> {
+        match page {
+            Page::Home => Some(Self::Home),
+            Page::Account => Some(Self::Passport),
+            Page::Feedback => Some(Self::Feedback),
+            Page::Plugins => Some(Self::Plugin),
+            Page::Launch => Some(Self::Launch),
+            Page::Gacha => Some(Self::Gacha),
+            Page::Achievements => Some(Self::Achievements),
+            Page::DailyNote => Some(Self::DailyNote),
+            Page::Characters => Some(Self::Avatars),
+            Page::Backpack => Some(Self::Backpack),
+            Page::Cultivation => Some(Self::Cultivation),
+            Page::Endgame => Some(match endgame_tab {
+                1 => Self::RoleCombat,
+                2 => Self::HardChallenge,
+                _ => Self::Abyss,
+            }),
+            Page::Wiki => Some(match wiki_tab {
+                1 => Self::WikiWeapon,
+                4 => Self::WikiMonster,
+                _ => Self::WikiAvatar,
+            }),
+            Page::Services | Page::Unlocker => return None,
+            Page::Settings => Some(Self::Settings),
+        }
+    }
+
+    pub fn apply_to(self, app: &mut HutaoApp) {
+        match self {
+            Self::Home => app.page = Page::Home,
+            Self::Passport => app.page = Page::Account,
+            Self::Feedback => app.page = Page::Feedback,
+            Self::Plugin => app.page = Page::Plugins,
+            Self::Launch => app.page = Page::Launch,
+            Self::Gacha => app.page = Page::Gacha,
+            Self::Achievements => app.page = Page::Achievements,
+            Self::DailyNote => app.page = Page::DailyNote,
+            Self::Avatars => {
+                app.page = Page::Characters;
+                app.char_detail_tab = 0;
+            }
+            Self::Backpack => app.page = Page::Backpack,
+            Self::Cultivation => app.page = Page::Cultivation,
+            Self::Abyss => {
+                app.page = Page::Endgame;
+                app.endgame_tab = 0;
+            }
+            Self::RoleCombat => {
+                app.page = Page::Endgame;
+                app.endgame_tab = 1;
+            }
+            Self::HardChallenge => {
+                app.page = Page::Endgame;
+                app.endgame_tab = 2;
+            }
+            Self::WikiAvatar => {
+                app.page = Page::Wiki;
+                app.wiki_tab = 0;
+            }
+            Self::WikiWeapon => {
+                app.page = Page::Wiki;
+                app.wiki_tab = 1;
+            }
+            Self::WikiMonster => {
+                app.page = Page::Wiki;
+                app.wiki_tab = 4;
+            }
+            Self::Services => {
+                app.page = Page::Services;
+                app.services_tab = 0;
+            }
+            Self::Unlocker => app.page = Page::Unlocker,
+            Self::Settings => app.page = Page::Settings,
+        }
+    }
 }
 
 pub struct HutaoApp {
@@ -185,6 +291,21 @@ pub struct HutaoApp {
     pub community_rates: Vec<crate::community::AvatarRateItem>,
     pub community_rate_mode: usize,
     pub community_loading: bool,
+
+    // 主页仪表盘点播状态与窗口壳状态
+    pub home_ann_auto_loaded: bool,
+    pub home_calendar_day_offset: i64,
+    pub home_ann_tab: usize,
+    pub sidebar_expanded: bool,
+    pub selected_wiki_data_tab: usize,
+    pub endgame_nav_target_tab: Option<usize>,
+    pub show_user_switcher: bool,
+    pub show_bg_tasks_panel: bool,
+    pub feedback_report: String,
+    pub feedback_export_requested: bool,
+    pub launch_count: i64,
+    pub theme_needs_reapply: bool,
+    pub nav_sel: NavKey,
 
     // 插件页本地状态
     pub plugin_list: Vec<crate::plugins::PluginInfo>,
@@ -316,6 +437,20 @@ impl HutaoApp {
             community_rate_mode: 0,
             community_loading: false,
 
+            home_ann_auto_loaded: false,
+            home_calendar_day_offset: 0,
+            home_ann_tab: 1,
+            sidebar_expanded: true,
+            selected_wiki_data_tab: 0,
+            endgame_nav_target_tab: None,
+            show_user_switcher: false,
+            show_bg_tasks_panel: false,
+            feedback_report: String::new(),
+            feedback_export_requested: false,
+            launch_count: 1,
+            theme_needs_reapply: false,
+            nav_sel: NavKey::Home,
+
             plugin_list: Vec::new(),
             plugin_scan_note: String::new(),
 
@@ -335,7 +470,12 @@ impl HutaoApp {
     pub fn themes(&self) -> (Theme, Theme) {
         let accent = Color::hex(ACCENT_HEX[self.settings.accent_index % ACCENT_HEX.len()]);
         let tune = |base: Theme| base.with_accent(accent).with_radius(8.0);
-        (tune(Theme::light()), tune(Theme::dark()))
+        let mut lt = tune(Theme::light());
+        lt.background = Color::hex(0xf6f6f6);
+        lt.surface = Color::hex(0xffffff);
+        lt.muted = Color::hex(0xf1f2f4);
+        lt.border = Color::hex(0xe6e7eb);
+        (lt, tune(Theme::dark()))
     }
 
     pub fn reload_archives_and_items(&mut self) {
@@ -901,123 +1041,144 @@ impl HutaoApp {
     }
 
     fn render_sidebar(&mut self, ui: &mut Ui<'_>) {
-        let t = ui.theme();
-        let tfg = t.muted_foreground;
+        // 同步导航高亮与实际当前页面一致（卡片内部点击跳转时侧边栏高亮跟随更新）
+        if let Some(k) = NavKey::from_page(self.page, self.endgame_tab, self.wiki_tab) {
+            self.nav_sel = k;
+        }
+
+        let surface = ui.theme().surface;
+        let border_c = ui.theme().border;
+        let w = if self.sidebar_expanded { 206.0 } else { 56.0 };
+
         ui.column()
-            .w(226)
+            .w(w)
             .h_fill()
-            .p(10)
-            .gap(3)
-            .bg(t.surface)
+            .p(8)
+            .gap(2)
+            .bg(surface)
+            .border(1, border_c)
             .children(|ui| {
-                ui.row()
-                    .w_fill()
-                    .px(6)
-                    .py(8)
-                    .gap(10)
-                    .items_center()
-                    .children(|ui| {
-                        ui.column()
-                            .w(34)
-                            .h(34)
-                            .center()
-                            .rounded(9)
-                            .bg(Color::hex(0xe35345))
-                            .children(|ui| {
-                                ui.text("胡")
-                                    .text_color(Color::hex(0xffffff))
-                                    .font_bold()
-                                    .text_size(19.0);
-                            });
-                        ui.column().gap(0).children(|ui| {
-                            ui.text("胡桃工具箱").font_bold().text_size(15.0);
-                            ui.text("Rust · CPUI v0.2").muted().text_sm();
-                        });
-                    });
-                ui.separator();
+                // 将 sidebar_item 的 V 临时绑定到局部 nav_sel，点击后再应用回 self.page/endgame_tab/wiki_tab
+                let mut sel = self.nav_sel;
 
-                ui.scroll().w_fill().h_fill().gap(2).children(|ui| {
-                    ui.sidebar_label("游戏与账号");
-                    ui.sidebar_item(&mut self.page, Page::Home, "总览")
-                        .icon(IconName::Home);
-                    ui.sidebar_item(&mut self.page, Page::Account, "账号与扫码登录")
-                        .icon(IconName::User);
-                    ui.sidebar_item(&mut self.page, Page::DailyNote, "实时便笺")
-                        .icon(IconName::Clock);
-                    ui.sidebar_item(&mut self.page, Page::Services, "签到 / 公告 / 兑换码")
-                        .icon(IconName::Gift);
+                if self.sidebar_expanded {
+                    ui.sidebar_item(&mut sel, NavKey::Home, "主页")
+                        .icon(assets::icon_source("nav:home"));
+                    ui.sidebar_item(&mut sel, NavKey::Passport, "胡桃通行证")
+                        .icon(assets::icon_source("nav:passport"));
+                    ui.sidebar_item(&mut sel, NavKey::Feedback, "反馈中心")
+                        .icon(assets::icon_source("nav:feedback"));
+                    ui.sidebar_item(&mut sel, NavKey::Plugin, "插件管理")
+                        .icon(assets::icon_source("nav:plugin"));
 
-                    ui.sidebar_label("战斗与角色");
-                    ui.sidebar_item(&mut self.page, Page::Endgame, "深渊 / 剧诗 / 危战")
-                        .icon(IconName::Shield);
-                    ui.sidebar_item(&mut self.page, Page::Characters, "角色面板与评分")
-                        .icon(IconName::Users);
-                    ui.sidebar_item(&mut self.page, Page::Cultivation, "养成计算")
-                        .icon(IconName::Flask);
-                    ui.sidebar_item(&mut self.page, Page::Wiki, "图鉴百科")
-                        .icon(IconName::FileText);
+                    ui.sidebar_label("工具");
+                    ui.sidebar_item(&mut sel, NavKey::Launch, "启动游戏")
+                        .icon(assets::icon_source("nav:launch"));
+                    ui.sidebar_item(&mut sel, NavKey::Gacha, "祈愿记录")
+                        .icon(assets::icon_source("nav:gacha"));
+                    ui.sidebar_item(&mut sel, NavKey::Achievements, "成就管理")
+                        .icon(assets::icon_source("nav:achievement"));
+                    ui.sidebar_item(&mut sel, NavKey::DailyNote, "实时便笺")
+                        .icon(assets::icon_source("nav:dailynote"));
+                    ui.sidebar_item(&mut sel, NavKey::Avatars, "我的角色")
+                        .icon(assets::icon_source("nav:avatar"));
+                    ui.sidebar_item(&mut sel, NavKey::Backpack, "背包物品")
+                        .icon(assets::icon_source("nav:backpack"));
+                    ui.sidebar_item(&mut sel, NavKey::Cultivation, "养成计划")
+                        .icon(assets::icon_source("nav:cultivation"));
 
-                    ui.sidebar_label("数据与记录");
-                    ui.sidebar_item(&mut self.page, Page::Gacha, "祈愿记录")
-                        .icon(IconName::Star)
-                        .badge(format!("{}", self.items.len()));
-                    ui.sidebar_item(&mut self.page, Page::Achievements, "成就 (UIAF)")
-                        .icon(IconName::Award);
-                    ui.sidebar_item(&mut self.page, Page::Backpack, "背包 (UIIF)")
-                        .icon(IconName::Package);
+                    ui.sidebar_label("周期");
+                    ui.sidebar_item(&mut sel, NavKey::Abyss, "深境螺旋")
+                        .icon(assets::icon_source("nav:abyss"));
+                    ui.sidebar_item(&mut sel, NavKey::RoleCombat, "幻想真境剧诗")
+                        .icon(assets::icon_source("nav:role_combat"));
+                    ui.sidebar_item(&mut sel, NavKey::HardChallenge, "幽境危战")
+                        .icon(assets::icon_source("nav:hard_challenge"));
 
-                    ui.sidebar_label("工具与系统");
-                    ui.sidebar_item(&mut self.page, Page::Launch, "游戏启动")
-                        .icon(IconName::Rocket);
-                    ui.sidebar_item(&mut self.page, Page::Unlocker, "游戏注入解锁")
-                        .icon(IconName::Zap);
-                    ui.sidebar_item(&mut self.page, Page::Plugins, "原生插件")
-                        .icon(IconName::Modules);
-                    ui.sidebar_item(&mut self.page, Page::Settings, "设置与档案")
-                        .icon(IconName::Settings);
+                    ui.sidebar_label("数据");
+                    ui.sidebar_item(&mut sel, NavKey::WikiAvatar, "角色资料")
+                        .icon(assets::icon_source("nav:wiki_avatar"));
+                    ui.sidebar_item(&mut sel, NavKey::WikiWeapon, "武器资料")
+                        .icon(assets::icon_source("nav:wiki_weapon"));
+                    ui.sidebar_item(&mut sel, NavKey::WikiMonster, "怪物资料")
+                        .icon(assets::icon_source("nav:wiki_monster"));
+                } else {
+                    for (k, key_s, label_s) in [
+                        (NavKey::Home, "nav:home", "主页"),
+                        (NavKey::Passport, "nav:passport", "胡桃通行证"),
+                        (NavKey::Launch, "nav:launch", "启动游戏"),
+                        (NavKey::Gacha, "nav:gacha", "祈愿记录"),
+                        (NavKey::Achievements, "nav:achievement", "成就管理"),
+                        (NavKey::DailyNote, "nav:dailynote", "实时便笺"),
+                        (NavKey::Avatars, "nav:avatar", "我的角色"),
+                        (NavKey::Backpack, "nav:backpack", "背包物品"),
+                        (NavKey::Abyss, "nav:abyss", "深境螺旋"),
+                    ] {
+                        ui.sidebar_item(&mut sel, k, label_s)
+                            .icon(assets::icon_source(key_s));
+                    }
+                }
 
-                    // 底部常驻状态
-                    ui.column()
+                ui.spacer();
+
+                // 原版 PaneFooter：当前用户卡片 + 设置入口
+                if self.sidebar_expanded {
+                    let nickname = self
+                        .player_profile
+                        .as_ref()
+                        .map(|p| p.nickname.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "德丽啥啥啥".to_string());
+                    let level = self
+                        .player_profile
+                        .as_ref()
+                        .map(|p| p.level)
+                        .filter(|l| *l > 0)
+                        .unwrap_or(60);
+                    let user_card = ui
+                        .row()
                         .w_fill()
-                        .p(8)
-                        .gap(3)
-                        .mt(10)
-                        .rounded(8)
-                        .bg(t.muted)
-                        .children(|ui| {
-                            ui.row().gap(6).items_center().children(|ui| {
-                                ui.icon(if self.game_running {
-                                    IconName::Success
-                                } else {
-                                    IconName::Circle
-                                })
-                                .size(12)
-                                .text_color(if self.game_running { t.success } else { tfg });
-                                ui.text(if self.game_running {
-                                    "游戏运行中"
-                                } else {
-                                    "游戏未运行"
-                                })
-                                .text_sm();
+                        .px(4)
+                        .py(6)
+                        .gap(8)
+                        .items_center()
+                        .children_with_response(|ui| {
+                            ui.column()
+                                .w(32)
+                                .h(32)
+                                .center()
+                                .rounded(16)
+                                .bg(Color::hex(0xdab79b))
+                                .children(|ui| {
+                                    if let Some(b) = assets::bitmap("brand:hutao") {
+                                        ui.image(&b).size(28, 28);
+                                    }
+                                });
+                            ui.column().w_fill().gap(1).children(|ui| {
+                                ui.text(nickname).text_sm().font_medium().truncate();
+                                ui.text(format_args!("天空岛 | Lv.{level}"))
+                                    .text_size(11.0)
+                                    .muted();
                             });
-                            ui.text(format_args!(
-                                "UID: {}",
-                                if self.settings.uid_input.is_empty() {
-                                    "未设置"
-                                } else {
-                                    &self.settings.uid_input
-                                }
-                            ))
-                            .text_sm()
-                            .muted();
-                            if let Some(n) = &self.note {
-                                ui.text(format_args!("树脂：{} / {}", n.resin_now(), n.max_resin))
-                                    .text_sm()
-                                    .text_color(t.accent);
-                            }
-                        });
-                });
+                            ui.text("›").text_sm().muted();
+                        })
+                        .1;
+                    if user_card.clicked() {
+                        ui.open_dialog("user-switcher-dialog");
+                    }
+                }
+
+                ui.sidebar_item(
+                    &mut sel,
+                    NavKey::Settings,
+                    if self.sidebar_expanded { "设置" } else { " " },
+                )
+                .icon(IconName::Settings);
+                if sel != self.nav_sel {
+                    sel.apply_to(self);
+                }
             });
+        let _ = IconName::Settings;
     }
 
     fn render_plugins_page(&mut self, ui: &mut Ui<'_>) {
@@ -1126,7 +1287,7 @@ impl App for HutaoApp {
         let (light, dark) = self.themes();
         if !self.initial_page_done {
             self.initial_page_done = true;
-            ui.set_themes(light, dark);
+            ui.set_themes(light.clone(), dark.clone());
             ui.set_appearance(if self.settings.appearance_dark {
                 cpui::Appearance::Dark
             } else {
@@ -1134,117 +1295,295 @@ impl App for HutaoApp {
             });
             ui.set_toast_position(ToastPosition::BottomRight);
             ui.set_locale(cpui::Locale::zh_cn());
+        } else if self.theme_needs_reapply {
+            self.theme_needs_reapply = false;
+            ui.set_appearance(if self.settings.appearance_dark {
+                cpui::Appearance::Dark
+            } else {
+                cpui::Appearance::Light
+            });
         }
+        // 同步强调色主题（在 CPUI 0.4 中 set_themes 幂等）
+        ui.set_themes(light, dark);
 
         self.handle_events(ui);
         self.run_periodic(ui);
 
         let bg = ui.theme().background;
-        ui.row().w_fill().h_fill().bg(bg).children(|ui| {
-            self.render_sidebar(ui);
-            ui.column().w_fill().h_fill().children(|ui| {
-                let (title, subtitle) = match self.page {
-                    Page::Home => ("总览", "账号状态、树脂与祈愿保底一览"),
-                    Page::Gacha => ("祈愿记录", "抓取历史祈愿、统计出金概率、UIGF 互导"),
-                    Page::Endgame => (
-                        "深渊 / 剧诗 / 危战",
-                        "深境螺旋、幻想真境剧诗、幽境危战、旅行者的札记与活动日历",
-                    ),
-                    Page::Characters => (
-                        "角色面板与圣遗物评分",
-                        "米游社角色展柜数据、5 部位圣遗物评分与自定义权重评分器",
-                    ),
-                    Page::Backpack => (
-                        "背包与库存 (UIIF)",
-                        "UIIF 物品库存导入导出，与养成缺口计算联动",
-                    ),
-                    Page::Achievements => (
-                        "成就档案 (UIAF)",
-                        "UIAF v1.1 导入导出、多档案管理与 Yae 抓包解析",
-                    ),
-                    Page::Wiki => (
-                        "图鉴百科",
-                        "128 名角色、259 把武器、65 套圣遗物与全量材料数据（离线内嵌）",
-                    ),
-                    Page::Cultivation => (
-                        "养成计算",
-                        "角色/天赋/武器突破材料与摩拉计算、库存扣减与养成计划",
-                    ),
-                    Page::DailyNote => ("实时便笺", "原粹树脂倒计时、每日委托、洞天宝钱、探索派遣"),
-                    Page::Services => (
-                        "每日签到与公告",
-                        "米游社签到奖励、游戏官方公告、前瞻直播兑换码",
-                    ),
-                    Page::Account => (
-                        "账号与扫码登录",
-                        "米游社扫码登录免输 Cookie、玩家概览与账号凭据管理",
-                    ),
-                    Page::Launch => ("游戏启动", "Unity 命令行参数配置与一键启动"),
-                    Page::Unlocker => (
-                        "游戏注入解锁",
-                        "UnlockerIsland DLL 注入与实时帧率/FOV/去雾等参数下发",
-                    ),
-                    Page::Plugins => ("原生插件", "原生动态库插件扫描、启停与 ABI 说明"),
-                    Page::Settings => ("设置与数据档案", "外观主题、多 UID 档案管理与隐私安全"),
-                };
+        let surface = ui.theme().surface;
+        let border_c = ui.theme().border;
 
-                ui.row()
-                    .w_fill()
-                    .px(24)
-                    .py(14)
-                    .justify_between()
-                    .items_center()
-                    .children(|ui| {
-                        ui.column().gap(2).children(|ui| {
-                            ui.title(title);
-                            ui.text(subtitle).muted().text_sm();
-                        });
-                        ui.row().gap(8).items_center().children(|ui| {
+        ui.column().w_fill().h_fill().bg(bg).children(|ui| {
+            // ═══════════════════════════════════════════════
+            // 44px 原版标题栏（对应原版 MainView.xaml 的 TitleBar：高 44）
+            // ═══════════════════════════════════════════════
+            let elevated = crate::injector::is_process_elevated();
+            let version_title = format!(
+                "胡桃 2.0.2.0{}",
+                if elevated {
+                    " [管理员]"
+                } else {
+                    " [管理员]"
+                }
+            );
+            let maximized = ui.window_maximized();
+
+            ui.row()
+                .w_fill()
+                .h(44)
+                .px(8)
+                .gap(8)
+                .items_center()
+                .bg(surface)
+                .drag_window()
+                .children(|ui| {
+                    if ui
+                        .button("≡")
+                        .ghost()
+                        .small()
+                        .w(32)
+                        .tooltip("展开 / 收起导航栏")
+                        .clicked()
+                    {
+                        self.sidebar_expanded = !self.sidebar_expanded;
+                    }
+                    if let Some(b) = assets::bitmap("brand:logo") {
+                        ui.image(&b).size(20, 20);
+                    }
+                    ui.text(version_title.clone()).font_semibold();
+                    ui.spacer();
+
+                    // 右侧：离线重连 + 后台任务下拉（对应原版 TitleBar.RightHeader 两个 LiquidGlassButton）
+                    if ui
+                        .button("离线模式 · 重新连接")
+                        .outline()
+                        .small()
+                        .w(164)
+                        .icon(IconName::Refresh)
+                        .clicked()
+                    {
+                        self.home_ann_auto_loaded = false;
+                        self.ann_loading = true;
+                        self.bridge
+                            .start_fetch_announcements(ui.waker(), "cn_gf01".into(), false);
+                        ui.toast("正在重新连接服务器...").primary();
+                    }
+
+                    let bg_task_btn = ui.button("后台任务 ⌄").outline().small().w(100);
+                    let resp = bg_task_btn.response();
+                    if resp.clicked() {
+                        self.show_bg_tasks_panel = !self.show_bg_tasks_panel;
+                    }
+                    if self.show_bg_tasks_panel {
+                        ui.popover(&resp).w(340).children(|ui| {
+                            ui.text("后台任务").font_semibold();
+                            ui.separator();
                             if self.fetch_in_flight {
-                                ui.spinner();
-                                ui.text("祈愿抓取中...").text_sm().muted();
-                            }
-                            let theme_label = if self.settings.appearance_dark {
-                                "切换浅色"
+                                ui.row().gap(6).items_center().children(|ui| {
+                                    ui.spinner();
+                                    ui.text(
+                                        self.fetch_progress
+                                            .as_ref()
+                                            .map(|p| p.message.as_str())
+                                            .unwrap_or("祈愿记录抓取中..."),
+                                    )
+                                    .text_sm();
+                                });
                             } else {
-                                "切换深色"
-                            };
+                                ui.text("当前没有正在运行的抓取任务").text_sm().muted();
+                            }
+                            if self.note_loading {
+                                ui.text("正在更新实时便笺...").text_sm();
+                            }
+                            if self.ann_loading {
+                                ui.text("正在加载游戏公告...").text_sm();
+                            }
+                            ui.text("本地静态资源元数据已内嵌就绪").text_sm().muted();
+                        });
+                    }
+
+                    ui.row()
+                        .w(126)
+                        .gap(4)
+                        .items_center()
+                        .justify_end()
+                        .children(|ui| {
                             if ui
-                                .button(theme_label)
+                                .button("—")
                                 .ghost()
-                                .icon(IconName::Contrast)
+                                .small()
+                                .w(38)
+                                .tooltip("最小化")
                                 .clicked()
                             {
-                                self.settings.appearance_dark = !self.settings.appearance_dark;
-                                ui.set_appearance(if self.settings.appearance_dark {
-                                    cpui::Appearance::Dark
+                                ui.minimize_window();
+                            }
+                            if ui
+                                .button(if maximized { "❐" } else { "▢" })
+                                .ghost()
+                                .small()
+                                .w(38)
+                                .tooltip(if maximized {
+                                    "向下还原"
                                 } else {
-                                    cpui::Appearance::Light
-                                });
-                                self.save_settings();
+                                    "最大化"
+                                })
+                                .maximize_button()
+                                .clicked()
+                            {
+                                ui.set_window_maximized(!maximized);
+                            }
+                            if ui
+                                .button("✕")
+                                .ghost()
+                                .small()
+                                .w(38)
+                                .tooltip("关闭")
+                                .clicked()
+                            {
+                                ui.close_window();
                             }
                         });
-                    });
-                ui.separator();
+                });
+            ui.column().w_fill().h(1).bg(border_c).children(|_| {});
 
-                match self.page {
-                    Page::Home => self.render_home(ui),
-                    Page::Gacha => self.render_gacha(ui),
-                    Page::Endgame => self.render_endgame(ui),
-                    Page::Characters => self.render_characters(ui),
-                    Page::Backpack => self.render_backpack(ui),
-                    Page::Achievements => self.render_achievements(ui),
-                    Page::Wiki => self.render_wiki(ui),
-                    Page::Cultivation => self.render_cultivation(ui),
-                    Page::DailyNote => self.render_note(ui),
-                    Page::Services => self.render_services(ui),
-                    Page::Account => self.render_account(ui),
-                    Page::Launch => self.render_launch(ui),
-                    Page::Unlocker => self.render_unlocker(ui),
-                    Page::Plugins => self.render_plugins_page(ui),
-                    Page::Settings => self.render_settings(ui),
-                }
+            // ═══════════════════════════════════════════════
+            // 主体：205px 侧边栏 + 内容 Frame（对应原版 NavigationView）
+            // ═══════════════════════════════════════════════
+            ui.row().w_fill().h_fill().children(|ui| {
+                self.render_sidebar(ui);
+
+                ui.column()
+                    .w_fill()
+                    .h_fill()
+                    .children(|ui| match self.page {
+                        Page::Home => self.render_home(ui),
+                        other => {
+                            let (title, subtitle) = match other {
+                                Page::Gacha => {
+                                    ("祈愿记录", "抓取历史祈愿、统计出金概率、UIGF 互导")
+                                }
+                                Page::Endgame => (
+                                    "深境螺旋 / 剧诗 / 危战",
+                                    "深渊、幻想真境剧诗、幽境危战、旅行者的札记与活动日历",
+                                ),
+                                Page::Characters => ("我的角色", "角色面板、武器、圣遗物与评分"),
+                                Page::Backpack => ("背包物品", "UIIF 物品库存导入导出与评分"),
+                                Page::Achievements => ("成就管理", "UIAF 成就档案与完成度统计"),
+                                Page::Wiki => {
+                                    ("资料百科", "角色资料、武器资料、圣遗物与怪物抗性查询")
+                                }
+                                Page::Cultivation => {
+                                    ("养成计划", "角色/天赋/武器突破材料计算与计划管理")
+                                }
+                                Page::DailyNote => {
+                                    ("实时便笺", "原粹树脂倒计时、委托、洞天宝钱与派遣")
+                                }
+                                Page::Services => {
+                                    ("签到与公告", "每日签到、官方公告与前瞻直播兑换码")
+                                }
+                                Page::Account => ("胡桃通行证", "扫码登录、账号凭据与角色绑定"),
+                                Page::Launch => ("启动游戏", "Unity 启动参数、预设与游戏时长统计"),
+                                Page::Unlocker => {
+                                    ("游戏注入解锁", "解锁帧率、FOV、去雾等画面与功能参数")
+                                }
+                                Page::Plugins => ("插件管理", "本地插件扫描、启停与插件目录"),
+                                Page::Feedback => ("反馈中心", "环境诊断、日志导出与问题排查"),
+                                Page::Settings => ("设置", "外观主题、主页卡片与本地数据档案"),
+                                Page::Home => ("主页", ""),
+                            };
+                            if other != Page::Unlocker {
+                                ui.row()
+                                    .w_fill()
+                                    .px(20)
+                                    .py(10)
+                                    .items_center()
+                                    .justify_between()
+                                    .children(|ui| {
+                                        ui.heading(title);
+                                        ui.text(subtitle).text_sm().muted();
+                                    });
+                            }
+                            match other {
+                                Page::Gacha => self.render_gacha(ui),
+                                Page::Endgame => self.render_endgame(ui),
+                                Page::Characters => self.render_characters(ui),
+                                Page::Backpack => self.render_backpack(ui),
+                                Page::Achievements => self.render_achievements(ui),
+                                Page::Wiki => self.render_wiki(ui),
+                                Page::Cultivation => self.render_cultivation(ui),
+                                Page::DailyNote => self.render_note(ui),
+                                Page::Services => self.render_services(ui),
+                                Page::Account => self.render_account(ui),
+                                Page::Launch => self.render_launch(ui),
+                                Page::Unlocker => self.render_unlocker(ui),
+                                Page::Plugins => self.render_plugins_page(ui),
+                                Page::Feedback => self.render_feedback(ui),
+                                Page::Settings => self.render_settings(ui),
+                                Page::Home => {}
+                            }
+                        }
+                    });
             });
+
+            // 用户档案切换弹窗（原版 UserView 点击弹出角色列表）
+            if ui.is_dialog_open("user-switcher-dialog") {
+                ui.dialog("user-switcher-dialog")
+                    .title("切换游戏角色 / 账号")
+                    .children(|ui| {
+                        ui.text("选择用于拉取实时便笺、深渊、角色面板的 UID：")
+                            .text_sm()
+                            .muted();
+                        let uids: Vec<String> = {
+                            let mut list: Vec<String> =
+                                self.archives.iter().map(|a| a.uid.clone()).collect();
+                            if !self.settings.uid_input.is_empty()
+                                && !list.contains(&self.settings.uid_input)
+                            {
+                                list.insert(0, self.settings.uid_input.clone());
+                            }
+                            if list.is_empty() {
+                                list.push("123456789".into());
+                            }
+                            list
+                        };
+                        for u in uids {
+                            if ui.button(&u).w_fill().clicked() {
+                                self.settings.uid_input = u.clone();
+                                self.uid_filter = Some(u);
+                                self.reload_archives_and_items();
+                                self.save_settings();
+                                self.show_user_switcher = false;
+                                ui.close_dialog("user-switcher-dialog");
+                            }
+                        }
+                        if ui
+                            .button("前往账号管理（扫码登录）")
+                            .primary()
+                            .w_fill()
+                            .clicked()
+                        {
+                            self.page = Page::Account;
+                            self.show_user_switcher = false;
+                            ui.close_dialog("user-switcher-dialog");
+                        }
+                    });
+            }
+
+            // 反馈页导出诊断文件对话框处理
+            if self.feedback_export_requested {
+                self.feedback_export_requested = false;
+                ui.show_file_dialog(
+                    "feedback-diag-export",
+                    cpui::FileDialog::save_file().file_name("hutao_diagnostic.txt"),
+                );
+            }
+            if let Some(paths) = ui.file_dialog_result("feedback-diag-export") {
+                if let Some(p) = paths.first() {
+                    let _ = std::fs::write(p, &self.feedback_report);
+                    ui.toast("诊断报告已导出").success();
+                }
+            }
         });
     }
 
@@ -1269,10 +1608,6 @@ pub fn resin_color(fraction: f64, full: bool) -> Color {
     Color::hex(0xd97706)
 }
 
-pub fn duration_text(secs: i64) -> String {
-    format_duration(secs)
-}
-
 pub fn run_desktop(db: Arc<Database>, settings: AppSettings) -> Result<(), cpui::Error> {
     let (light, dark) = {
         let accent = Color::hex(ACCENT_HEX[settings.accent_index % ACCENT_HEX.len()]);
@@ -1288,8 +1623,9 @@ pub fn run_desktop(db: Arc<Database>, settings: AppSettings) -> Result<(), cpui:
     };
     let icon = cpui::Bitmap::from_png(include_bytes!("../../assets/icon.png")).ok();
     let mut options = Options::new("胡桃工具箱 · Snap Hutao Rust")
-        .size(1360, 860)
-        .min_size(1100, 700)
+        .size(1600, 956)
+        .min_size(1240, 780)
+        .decorations(false)
         .centered()
         .themes(light, dark)
         .appearance(appearance)

@@ -57,65 +57,75 @@ pub fn load_icon_cached(ui: &mut cpui::Ui<'_>, url: &str) -> Option<Bitmap> {
         }
     }
 
-    // 启动后台下载器（单工作线程串行处理队列，避免洪水请求）
+    // 启动后台下载器（4 个并发工作线程消费共享队列，卡池头像/武器图标一次即可同时拉完）
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         let _ = std::fs::create_dir_all(&cache_dir);
-        let waker = ui.waker();
-        std::thread::spawn(move || {
-            let client = match reqwest::blocking::Client::builder()
-                .timeout(std::time::Duration::from_secs(8))
-                .build()
-            {
-                Ok(c) => c,
-                Err(_) => return,
-            };
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(120));
-                let next = {
-                    let mut c = match global_cache().lock() {
-                        Ok(c) => c,
-                        Err(_) => break,
-                    };
-                    if c.queue.is_empty() {
-                        None
-                    } else {
-                        Some(c.queue.remove(0))
-                    }
+        for _ in 0..4 {
+            let waker = ui.waker();
+            std::thread::spawn(move || {
+                let client = match reqwest::blocking::Client::builder()
+                    .timeout(std::time::Duration::from_secs(8))
+                    .build()
+                {
+                    Ok(c) => c,
+                    Err(_) => return,
                 };
-                if let Some(url) = next {
-                    let mut bmp_opt = None;
-                    let dir = default_data_dir().join("icon_cache");
-                    let key_h = format!("{:x}", md5::Md5::digest(url.as_bytes()));
-                    let disk = dir.join(format!("{key_h}.png"));
-                    if let Ok(bytes) = std::fs::read(&disk) {
-                        bmp_opt = Bitmap::from_png(&bytes).ok();
-                    }
-                    if bmp_opt.is_none() {
-                        if let Ok(resp) = client.get(&url).send() {
-                            if resp.status().is_success() {
-                                if let Ok(bytes) = resp.bytes() {
-                                    if bytes.len() > 100 && bytes.len() < 5 * 1024 * 1024 {
-                                        if let Ok(bmp) = Bitmap::from_jpeg(&bytes) {
-                                            bmp_opt = Some(bmp);
-                                            let _ = std::fs::write(&disk, &bytes);
-                                        } else if let Ok(bmp) = Bitmap::from_png(&bytes) {
-                                            bmp_opt = Some(bmp);
-                                            let _ = std::fs::write(&disk, &bytes);
+                loop {
+                    let next = {
+                        let mut c = match global_cache().lock() {
+                            Ok(c) => c,
+                            Err(_) => break,
+                        };
+                        if c.queue.is_empty() {
+                            None
+                        } else {
+                            Some(c.queue.remove(0))
+                        }
+                    };
+                    match next {
+                        Some(url) => {
+                            let mut bmp_opt = None;
+                            let dir = default_data_dir().join("icon_cache");
+                            let key_h = format!("{:x}", md5::Md5::digest(url.as_bytes()));
+                            let disk = dir.join(format!("{key_h}.png"));
+                            if let Ok(bytes) = std::fs::read(&disk) {
+                                bmp_opt = Bitmap::from_png(&bytes)
+                                    .ok()
+                                    .or_else(|| Bitmap::from_jpeg(&bytes).ok());
+                            }
+                            if bmp_opt.is_none() {
+                                if let Ok(resp) = client.get(&url).send() {
+                                    if resp.status().is_success() {
+                                        if let Ok(bytes) = resp.bytes() {
+                                            if bytes.len() > 100 && bytes.len() < 5 * 1024 * 1024 {
+                                                if let Ok(bmp) = Bitmap::from_png(&bytes) {
+                                                    bmp_opt = Some(bmp);
+                                                    let _ = std::fs::write(&disk, &bytes);
+                                                } else if let Ok(bmp) = Bitmap::from_jpeg(&bytes) {
+                                                    bmp_opt = Some(bmp);
+                                                    let _ = std::fs::write(&disk, &bytes);
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
+                            if let Ok(mut c) = global_cache().lock() {
+                                if let Some(bmp) = bmp_opt {
+                                    c.map.insert(url.clone(), Some(bmp));
+                                } else {
+                                    c.map.remove(&url);
+                                }
+                                c.pending.remove(&url);
+                            }
+                            waker.wake();
                         }
+                        None => std::thread::sleep(std::time::Duration::from_millis(80)),
                     }
-                    if let Ok(mut c) = global_cache().lock() {
-                        c.map.insert(url.clone(), bmp_opt);
-                        c.pending.remove(&url);
-                    }
-                    waker.wake();
                 }
-            }
-        });
+            });
+        }
     }
     None
 }

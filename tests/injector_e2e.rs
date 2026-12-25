@@ -11,7 +11,6 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use snap_hutao::injector::{

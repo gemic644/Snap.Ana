@@ -301,7 +301,7 @@ impl HutaoApp {
         });
     }
 
-    fn current_achievement_items(&self) -> Vec<AchievementRecord> {
+    pub(crate) fn current_achievement_items(&self) -> Vec<AchievementRecord> {
         if let Some(arc) = self
             .achievement_archives
             .iter()

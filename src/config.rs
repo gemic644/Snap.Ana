@@ -22,7 +22,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            appearance_dark: true,
+            appearance_dark: false,
             accent_index: 0,
             launch: LaunchConfig::default(),
             uid_input: String::new(),

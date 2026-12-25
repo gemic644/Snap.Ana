@@ -77,6 +77,7 @@ fn all_15_pages_render_in_empty_and_populated_states() {
 
     let pages = [
         Page::Home,
+        Page::Feedback,
         Page::Gacha,
         Page::Endgame,
         Page::Characters,
@@ -104,7 +105,7 @@ fn all_15_pages_render_in_empty_and_populated_states() {
             app.settings.appearance_dark = dark;
             let (light, dark_t) = app.themes();
             let mut ctx = Context::new(if dark { dark_t.clone() } else { light.clone() });
-            let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+            let mut target = Offscreen::new(1600.0, 956.0, 1.0).expect("offscreen");
             ctx.set_themes(light, dark_t);
             ctx.set_appearance(if dark {
                 cpui::Appearance::Dark
@@ -137,7 +138,7 @@ fn all_15_pages_render_in_empty_and_populated_states() {
                 }
 
                 let snap = target.snapshot();
-                assert_eq!((snap.width, snap.height), (1360, 860));
+                assert_eq!((snap.width, snap.height), (1600, 956));
                 let bg = snap.pixels[0] & 0x00ff_ffff;
                 let non_bg = snap
                     .pixels
