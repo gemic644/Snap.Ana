@@ -59,14 +59,33 @@ impl HutaoApp {
         ui.card().w_fill().children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 // 列表 / 网格切换（当前实现为列表）
-                if ui.button("").ghost().small().icon(IconName::List).tooltip("列表视图").clicked() {}
-                if ui.button("").ghost().small().icon(IconName::Table).tooltip("网格视图").clicked() {
+                if ui
+                    .button("")
+                    .ghost()
+                    .small()
+                    .icon(IconName::List)
+                    .tooltip("列表视图")
+                    .clicked()
+                {}
+                if ui
+                    .button("")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Table)
+                    .tooltip("网格视图")
+                    .clicked()
+                {
                     ui.toast("当前版本使用列表视图").primary();
                 }
                 let mut sort_idx = 0usize;
-                ui.select(&mut sort_idx, &[(0usize, "默认顺序"), (1, "等级降序"), (2, "稀有度降序")]).w(140);
+                ui.select(
+                    &mut sort_idx,
+                    &[(0usize, "默认顺序"), (1, "等级降序"), (2, "稀有度降序")],
+                )
+                .w(140);
                 let mut attr_idx = 0usize;
-                ui.select(&mut attr_idx, &[(0usize, "米游社推荐属性")]).w(160);
+                ui.select(&mut attr_idx, &[(0usize, "米游社推荐属性")])
+                    .w(160);
                 let muted_fg = ui.theme().muted_foreground;
                 ui.icon(IconName::Info).size(16).text_color(muted_fg);
                 ui.text_input(&mut self.char_search)
@@ -77,24 +96,52 @@ impl HutaoApp {
                 if self.char_loading {
                     ui.spinner();
                 }
-                if ui.button("拉取我的角色").primary().small().icon(IconName::Refresh)
-                    .disabled(self.char_loading).clicked()
+                if ui
+                    .button("拉取我的角色")
+                    .primary()
+                    .small()
+                    .icon(IconName::Refresh)
+                    .disabled(self.char_loading)
+                    .clicked()
                 {
                     fetch_clicked = true;
                 }
-                if ui.button("演示角色").outline().small().icon(IconName::Sparkle)
-                    .disabled(self.char_loading).clicked()
+                if ui
+                    .button("演示角色")
+                    .outline()
+                    .small()
+                    .icon(IconName::Sparkle)
+                    .disabled(self.char_loading)
+                    .clicked()
                 {
                     demo_clicked = true;
                 }
-                if ui.button("导出文本到剪贴板").outline().small().icon(IconName::Copy).clicked() {
+                if ui
+                    .button("导出文本到剪贴板")
+                    .outline()
+                    .small()
+                    .icon(IconName::Copy)
+                    .clicked()
+                {
                     if let Some(d) = self.current_char_detail() {
                         let mut text = format!(
                             "{} Lv.{} {}★\n武器：{} Lv.{} 精炼{}\n圣遗物：{}\n",
-                            d.name, d.level, d.rarity, d.weapon_name, d.weapon_level, d.weapon_affix_level, d.relic_set_name
+                            d.name,
+                            d.level,
+                            d.rarity,
+                            d.weapon_name,
+                            d.weapon_level,
+                            d.weapon_affix_level,
+                            d.relic_set_name
                         );
                         for r in &d.relics {
-                            text.push_str(&format!("{} {} {} +{}\n", slot_label(r.pos), r.name, r.main_prop_name, r.main_prop_value));
+                            text.push_str(&format!(
+                                "{} {} {} +{}\n",
+                                slot_label(r.pos),
+                                r.name,
+                                r.main_prop_name,
+                                r.main_prop_value
+                            ));
                         }
                         ui.copy_text(text);
                         ui.toast("角色面板文本已复制到剪贴板").success();
@@ -102,7 +149,13 @@ impl HutaoApp {
                         ui.toast("请先加载角色数据").warning();
                     }
                 }
-                if ui.button("养成计算").outline().small().icon(IconName::Flask).clicked() {
+                if ui
+                    .button("养成计算")
+                    .outline()
+                    .small()
+                    .icon(IconName::Flask)
+                    .clicked()
+                {
                     self.page = super::Page::Cultivation;
                 }
                 if ui.button("…").ghost().small().tooltip("更多操作").clicked() {
@@ -390,7 +443,11 @@ impl HutaoApp {
             .or_else(|| self.char_details.first().cloned())
     }
 
-    fn char_total_score(&self, d: &crate::account::CharacterDetail, cfg: &ReliquaryScoreConfig) -> f64 {
+    fn char_total_score(
+        &self,
+        d: &crate::account::CharacterDetail,
+        cfg: &ReliquaryScoreConfig,
+    ) -> f64 {
         d.relics
             .iter()
             .map(|r| {

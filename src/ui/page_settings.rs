@@ -55,15 +55,20 @@ fn section<R>(ui: &mut Ui<'_>, title: &str, f: impl FnOnce(&mut Ui<'_>) -> R) ->
 
 /// 一行设置项：左侧标题 + 说明，右侧由调用方绘制控件。
 fn row<R>(ui: &mut Ui<'_>, title: &str, desc: &str, control: impl FnOnce(&mut Ui<'_>) -> R) -> R {
-    ui.row().w_fill().items_center().gap(12).py(6).children(|ui| {
-        ui.column().gap(2).w_fill().children(|ui| {
-            ui.text(title).font_medium();
-            if !desc.is_empty() {
-                ui.text(desc).text_sm().muted();
-            }
-        });
-        control(ui)
-    })
+    ui.row()
+        .w_fill()
+        .items_center()
+        .gap(12)
+        .py(6)
+        .children(|ui| {
+            ui.column().gap(2).w_fill().children(|ui| {
+                ui.text(title).font_medium();
+                if !desc.is_empty() {
+                    ui.text(desc).text_sm().muted();
+                }
+            });
+            control(ui)
+        })
 }
 
 /// 可点击整行：右侧箭头，返回是否点击。

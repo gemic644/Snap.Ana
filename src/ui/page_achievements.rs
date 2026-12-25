@@ -120,15 +120,20 @@ impl HutaoApp {
         if self.achievement_archives.is_empty() {
             ui.column().w_fill().h_fill().center().children(|ui| {
                 ui.card().w(560).children(|ui| {
-                    ui.column().w_fill().items_center().gap(14).py(24).children(|ui| {
-                        let accent = ui.theme().accent;
-                        ui.icon(IconName::Award).size(72).text_color(accent);
-                        ui.text("创建新存档以继续").text_size(20.0).font_semibold();
-                        if ui.button("创建新存档").primary().w(360).clicked() {
-                            self.achievement_new_name.clear();
-                            ui.open_dialog("achievement-create");
-                        }
-                    });
+                    ui.column()
+                        .w_fill()
+                        .items_center()
+                        .gap(14)
+                        .py(24)
+                        .children(|ui| {
+                            let accent = ui.theme().accent;
+                            ui.icon(IconName::Award).size(72).text_color(accent);
+                            ui.text("创建新存档以继续").text_size(20.0).font_semibold();
+                            if ui.button("创建新存档").primary().w(360).clicked() {
+                                self.achievement_new_name.clear();
+                                ui.open_dialog("achievement-create");
+                            }
+                        });
                 });
             });
         } else {
@@ -142,16 +147,29 @@ impl HutaoApp {
                             .map(|a| (a.name.clone(), format!("{} ({} 条)", a.name, a.items.len())))
                             .collect();
                         ui.select(&mut self.achievement_archive_sel, &opts).w(240);
-                        if ui.button("创建新存档").outline().small().icon(IconName::Plus).clicked() {
+                        if ui
+                            .button("创建新存档")
+                            .outline()
+                            .small()
+                            .icon(IconName::Plus)
+                            .clicked()
+                        {
                             self.achievement_new_name.clear();
                             ui.open_dialog("achievement-create");
                         }
-                        if ui.button("删除当前存档").outline().small().icon(IconName::Trash)
+                        if ui
+                            .button("删除当前存档")
+                            .outline()
+                            .small()
+                            .icon(IconName::Trash)
                             .disabled(self.achievement_archive_sel.is_empty())
                             .clicked()
                         {
                             let name = self.achievement_archive_sel.clone();
-                            if self.with_db_conn(|conn| delete_achievement_archive(conn, &name)).is_ok() {
+                            if self
+                                .with_db_conn(|conn| delete_achievement_archive(conn, &name))
+                                .is_ok()
+                            {
                                 self.reload_achievement_archives();
                                 self.achievement_archive_sel = self
                                     .achievement_archives
@@ -162,23 +180,46 @@ impl HutaoApp {
                             }
                         }
                         ui.spacer();
-                        if ui.button("导入").outline().small().icon(IconName::Upload).clicked() {
+                        if ui
+                            .button("导入")
+                            .outline()
+                            .small()
+                            .icon(IconName::Upload)
+                            .clicked()
+                        {
                             ui.open_dialog("achievement-import");
                         }
-                        if ui.button("导出").outline().small().icon(IconName::Download).clicked() {
+                        if ui
+                            .button("导出")
+                            .outline()
+                            .small()
+                            .icon(IconName::Download)
+                            .clicked()
+                        {
                             ui.show_file_dialog(
                                 "uiaf-export-file",
                                 cpui::FileDialog::save_file().file_name("uiaf_export.json"),
                             );
                         }
-                        if ui.button("演示成就").ghost().small().icon(IconName::Sparkle).clicked() {
+                        if ui
+                            .button("演示成就")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Sparkle)
+                            .clicked()
+                        {
                             let items = crate::interchange::demo_achievements();
                             let arc = AchievementArchive {
                                 name: "演示成就档案".into(),
                                 items: items.clone(),
-                                updated_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                                updated_at: chrono::Utc::now()
+                                    .format("%Y-%m-%d %H:%M:%S")
+                                    .to_string(),
                             };
-                            if self.with_db_conn(|conn| save_achievement_archive(conn, &arc)).is_ok() {
+                            if self
+                                .with_db_conn(|conn| save_achievement_archive(conn, &arc))
+                                .is_ok()
+                            {
                                 self.reload_achievement_archives();
                                 self.achievement_archive_sel = "演示成就档案".into();
                                 self.achievement_note = "已载入演示成就档案".into();
@@ -191,7 +232,9 @@ impl HutaoApp {
                 });
 
                 if !self.achievement_note.is_empty() {
-                    ui.alert(self.achievement_note.clone()).title("提示").primary();
+                    ui.alert(self.achievement_note.clone())
+                        .title("提示")
+                        .primary();
                 }
 
                 let cur_items = self.current_achievement_items();
@@ -210,8 +253,14 @@ impl HutaoApp {
                     ] {
                         let surf = ui.theme().surface;
                         let brd = ui.theme().border;
-                        ui.column().p(14).gap(4).rounded(10).bg(surf).border(1, brd)
-                            .w(cpui::Sizing::Grow(1.0)).children(|ui| {
+                        ui.column()
+                            .p(14)
+                            .gap(4)
+                            .rounded(10)
+                            .bg(surf)
+                            .border(1, brd)
+                            .w(cpui::Sizing::Grow(1.0))
+                            .children(|ui| {
                                 ui.text(label).text_sm().muted();
                                 let t = ui.text(val).text_size(24.0).font_bold();
                                 if c_accent {
@@ -269,7 +318,9 @@ impl HutaoApp {
                         .icon(IconName::Award)
                         .description("点击“导入”加载 UIAF 文件，或“演示成就”预览完整界面");
                 } else {
-                    ui.text(format_args!("匹配 {} 条记录", filtered.len())).text_sm().muted();
+                    ui.text(format_args!("匹配 {} 条记录", filtered.len()))
+                        .text_sm()
+                        .muted();
                     let columns = [
                         TableColumn::new("ID").w(90),
                         TableColumn::new("成就名称").w_fill(),
@@ -363,13 +414,31 @@ impl HutaoApp {
                             )
                             .w_fill();
                         });
-                        if ui.button("从 UIAF 文件导入").outline().w_fill().icon(IconName::FileJson).clicked() {
+                        if ui
+                            .button("从 UIAF 文件导入")
+                            .outline()
+                            .w_fill()
+                            .icon(IconName::FileJson)
+                            .clicked()
+                        {
                             do_file = true;
                         }
-                        if ui.button("从剪贴板导入").outline().w_fill().icon(IconName::Clipboard).clicked() {
+                        if ui
+                            .button("从剪贴板导入")
+                            .outline()
+                            .w_fill()
+                            .icon(IconName::Clipboard)
+                            .clicked()
+                        {
                             do_clipboard = true;
                         }
-                        if ui.button("通过 Embedded Yae 从游戏内导入").outline().w_fill().icon(IconName::Zap).clicked() {
+                        if ui
+                            .button("通过 Embedded Yae 从游戏内导入")
+                            .outline()
+                            .w_fill()
+                            .icon(IconName::Zap)
+                            .clicked()
+                        {
                             do_yae = true;
                         }
                         ui.row().w_fill().justify_end().mt(4).children(|ui| {
@@ -418,9 +487,14 @@ impl HutaoApp {
                             let archive = AchievementArchive {
                                 name: target_name.clone(),
                                 items: merged.clone(),
-                                updated_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                                updated_at: chrono::Utc::now()
+                                    .format("%Y-%m-%d %H:%M:%S")
+                                    .to_string(),
                             };
-                            if self.with_db_conn(|conn| save_achievement_archive(conn, &archive)).is_ok() {
+                            if self
+                                .with_db_conn(|conn| save_achievement_archive(conn, &archive))
+                                .is_ok()
+                            {
                                 self.reload_achievement_archives();
                                 ui.toast("剪贴板导入成功")
                                     .description(format!("{source_app} · 共 {} 条", merged.len()))
@@ -428,7 +502,9 @@ impl HutaoApp {
                             }
                         }
                         Err(e) => {
-                            ui.toast("剪贴板内容不是有效的 UIAF").description(e.to_string()).warning();
+                            ui.toast("剪贴板内容不是有效的 UIAF")
+                                .description(e.to_string())
+                                .warning();
                         }
                     }
                 } else {
@@ -439,7 +515,9 @@ impl HutaoApp {
             if do_yae {
                 self.bridge.start_yae_achievement_capture(ui.waker());
                 self.achievement_note = "Yae 监听管道已启动（\\\\.\\pipe\\YaeAchievementPipe）。请在原版支持 Yae 的注入环境下触发成就包发送，收到数据后将自动转换并保存。".into();
-                ui.toast("已开启 Yae 成就监听管道").description("等待注入客户端连接...").primary();
+                ui.toast("已开启 Yae 成就监听管道")
+                    .description("等待注入客户端连接...")
+                    .primary();
                 close = true;
             }
             if close || ui.dialog_dismissed("achievement-import") {

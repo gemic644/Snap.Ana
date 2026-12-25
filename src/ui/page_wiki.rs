@@ -31,10 +31,15 @@ fn kv(ui: &mut Ui<'_>, k: &str, v: &str) {
 
 fn info_tile(ui: &mut Ui<'_>, label: &str, value: &str) {
     let muted_bg = ui.theme().muted;
-    ui.column().p(10).gap(4).rounded(8).bg(muted_bg).children(|ui| {
-        ui.text(label).text_size(11.0).muted();
-        ui.text(value).font_semibold();
-    });
+    ui.column()
+        .p(10)
+        .gap(4)
+        .rounded(8)
+        .bg(muted_bg)
+        .children(|ui| {
+            ui.text(label).text_size(11.0).muted();
+            ui.text(value).font_semibold();
+        });
 }
 
 impl HutaoApp {
@@ -50,8 +55,22 @@ impl HutaoApp {
         let mut add_to_cultivation = false;
         ui.card().w_fill().children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
-                if ui.button("").ghost().small().icon(IconName::List).tooltip("列表视图").clicked() {}
-                if ui.button("").ghost().small().icon(IconName::Table).tooltip("网格视图").clicked() {
+                if ui
+                    .button("")
+                    .ghost()
+                    .small()
+                    .icon(IconName::List)
+                    .tooltip("列表视图")
+                    .clicked()
+                {}
+                if ui
+                    .button("")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Table)
+                    .tooltip("网格视图")
+                    .clicked()
+                {
                     ui.toast("当前版本使用列表视图").primary();
                 }
                 ui.text_input(&mut self.wiki_search)
@@ -60,7 +79,12 @@ impl HutaoApp {
                     .clearable()
                     .icon(IconName::Search);
                 if self.wiki_tab == 0
-                    && ui.button("添加到养成计划").outline().small().icon(IconName::Flask).clicked()
+                    && ui
+                        .button("添加到养成计划")
+                        .outline()
+                        .small()
+                        .icon(IconName::Flask)
+                        .clicked()
                 {
                     add_to_cultivation = true;
                 }
@@ -275,10 +299,23 @@ impl HutaoApp {
                 ui.scroll().w_fill().h_fill().gap(2).children(|ui| {
                     for (idx, w) in filtered.iter().enumerate() {
                         let is_sel = idx == self.wiki_selected_index;
-                        let bg = if is_sel { ui.theme().muted } else { ui.theme().surface };
+                        let bg = if is_sel {
+                            ui.theme().muted
+                        } else {
+                            ui.theme().surface
+                        };
                         let accent_c = ui.theme().accent;
                         let (_, resp) = ui
-                            .container(cpui::Style::row().w_fill().px(10).py(7).gap(8).items_center().rounded(6).bg(bg))
+                            .container(
+                                cpui::Style::row()
+                                    .w_fill()
+                                    .px(10)
+                                    .py(7)
+                                    .gap(8)
+                                    .items_center()
+                                    .rounded(6)
+                                    .bg(bg),
+                            )
                             .children_with_response(|ui| {
                                 if is_sel {
                                     ui.text("▍").text_sm().text_color(accent_c);
@@ -286,7 +323,9 @@ impl HutaoApp {
                                 ui.text(&w.name).text_sm().font_medium().truncate();
                                 ui.spacer();
                                 let muted = ui.theme().muted_foreground;
-                                ui.text(format_args!("{}★", w.rarity)).text_size(11.0).text_color(muted);
+                                ui.text(format_args!("{}★", w.rarity))
+                                    .text_size(11.0)
+                                    .text_color(muted);
                             });
                         if resp.clicked() {
                             self.wiki_selected_index = idx;
@@ -295,58 +334,94 @@ impl HutaoApp {
                 });
             });
 
-            ui.column().w(Sizing::Grow(1.0)).min_w(0).h_fill().children(|ui| {
-                ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
-                    ui.card().w_fill().children(|ui| {
-                        ui.row().w_fill().gap(12).items_start().children(|ui| {
-                            let url = selected.icon_url();
-                            for label in ["突破前", "突破后"] {
-                                ui.column().w(120).gap(4).items_center().children(|ui| {
-                                    let muted_bg = ui.theme().muted;
-                                    ui.column().w(110).h(110).center().rounded(8).bg(muted_bg).children(|ui| {
-                                        if let Some(bmp) = crate::ui::load_icon_cached(ui, &url) {
-                                            ui.image(&bmp).size(104.0, 104.0);
-                                        }
+            ui.column()
+                .w(Sizing::Grow(1.0))
+                .min_w(0)
+                .h_fill()
+                .children(|ui| {
+                    ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+                        ui.card().w_fill().children(|ui| {
+                            ui.row().w_fill().gap(12).items_start().children(|ui| {
+                                let url = selected.icon_url();
+                                for label in ["突破前", "突破后"] {
+                                    ui.column().w(120).gap(4).items_center().children(|ui| {
+                                        let muted_bg = ui.theme().muted;
+                                        ui.column()
+                                            .w(110)
+                                            .h(110)
+                                            .center()
+                                            .rounded(8)
+                                            .bg(muted_bg)
+                                            .children(|ui| {
+                                                if let Some(bmp) =
+                                                    crate::ui::load_icon_cached(ui, &url)
+                                                {
+                                                    ui.image(&bmp).size(104.0, 104.0);
+                                                }
+                                            });
+                                        ui.text(label).text_size(11.0).muted();
                                     });
-                                    ui.text(label).text_size(11.0).muted();
+                                }
+                                ui.column().gap(4).w_fill().children(|ui| {
+                                    ui.row().gap(8).items_center().children(|ui| {
+                                        ui.text(&selected.name).text_size(20.0).font_bold();
+                                        ui.text(format_args!("{}★", selected.rarity))
+                                            .text_sm()
+                                            .text_color(Color::hex(0xd97706));
+                                    });
+                                    ui.text(format_args!(
+                                        "{} · {}",
+                                        selected.weapon_type, selected.effect_name
+                                    ))
+                                    .text_sm()
+                                    .muted();
+                                    ui.text(&selected.r1_desc).text_sm().mt(4);
+                                    ui.text(format_args!("精炼 5 阶：{}", selected.r5_desc))
+                                        .text_sm()
+                                        .muted()
+                                        .mt(4);
                                 });
-                            }
-                            ui.column().gap(4).w_fill().children(|ui| {
-                                ui.row().gap(8).items_center().children(|ui| {
-                                    ui.text(&selected.name).text_size(20.0).font_bold();
-                                    ui.text(format_args!("{}★", selected.rarity)).text_sm().text_color(Color::hex(0xd97706));
-                                });
-                                ui.text(format_args!("{} · {}", selected.weapon_type, selected.effect_name)).text_sm().muted();
-                                ui.text(&selected.r1_desc).text_sm().mt(4);
-                                ui.text(format_args!("精炼 5 阶：{}", selected.r5_desc)).text_sm().muted().mt(4);
                             });
                         });
-                    });
 
-                    ui.card().w_fill().children(|ui| {
-                        kv(ui, "等级", "Lv. 90");
-                        kv(ui, "基础攻击力", &format!("{:.1}", selected.base_atk));
-                        kv(ui, "副词条", &selected.main_stat);
-                    });
+                        ui.card().w_fill().children(|ui| {
+                            kv(ui, "等级", "Lv. 90");
+                            kv(ui, "基础攻击力", &format!("{:.1}", selected.base_atk));
+                            kv(ui, "副词条", &selected.main_stat);
+                        });
 
-                    ui.card().w_fill().children(|ui| {
-                        ui.text("养成材料").font_semibold();
-                        for stage in 1..=6 {
-                            if let Some(list) = selected.costs.get(&format!("ascend{stage}")) {
-                                let m_bg = ui.theme().muted;
-                                ui.column().w_fill().gap(3).p(8).rounded(6).bg(m_bg).mt(4).children(|ui| {
-                                    ui.text(format_args!("突破 {stage}")).text_sm().font_medium();
-                                    ui.flow().w_fill().gap_x(10).gap_y(2).children(|ui| {
-                                        for c in list {
-                                            ui.text(format_args!("{} ×{}", c.name, c.count)).text_sm().muted();
-                                        }
-                                    });
-                                });
+                        ui.card().w_fill().children(|ui| {
+                            ui.text("养成材料").font_semibold();
+                            for stage in 1..=6 {
+                                if let Some(list) = selected.costs.get(&format!("ascend{stage}")) {
+                                    let m_bg = ui.theme().muted;
+                                    ui.column()
+                                        .w_fill()
+                                        .gap(3)
+                                        .p(8)
+                                        .rounded(6)
+                                        .bg(m_bg)
+                                        .mt(4)
+                                        .children(|ui| {
+                                            ui.text(format_args!("突破 {stage}"))
+                                                .text_sm()
+                                                .font_medium();
+                                            ui.flow().w_fill().gap_x(10).gap_y(2).children(|ui| {
+                                                for c in list {
+                                                    ui.text(format_args!(
+                                                        "{} ×{}",
+                                                        c.name, c.count
+                                                    ))
+                                                    .text_sm()
+                                                    .muted();
+                                                }
+                                            });
+                                        });
+                                }
                             }
-                        }
+                        });
                     });
                 });
-            });
         });
     }
 
@@ -381,10 +456,23 @@ impl HutaoApp {
                 ui.scroll().w_fill().h_fill().gap(2).children(|ui| {
                     for (idx, e) in filtered.iter().enumerate() {
                         let is_sel = idx == self.wiki_selected_index;
-                        let bg = if is_sel { ui.theme().muted } else { ui.theme().surface };
+                        let bg = if is_sel {
+                            ui.theme().muted
+                        } else {
+                            ui.theme().surface
+                        };
                         let accent_c = ui.theme().accent;
                         let (_, resp) = ui
-                            .container(cpui::Style::row().w_fill().px(10).py(7).gap(8).items_center().rounded(6).bg(bg))
+                            .container(
+                                cpui::Style::row()
+                                    .w_fill()
+                                    .px(10)
+                                    .py(7)
+                                    .gap(8)
+                                    .items_center()
+                                    .rounded(6)
+                                    .bg(bg),
+                            )
                             .children_with_response(|ui| {
                                 if is_sel {
                                     ui.text("▍").text_sm().text_color(accent_c);
@@ -398,56 +486,82 @@ impl HutaoApp {
                 });
             });
 
-            ui.column().w(Sizing::Grow(1.0)).min_w(0).h_fill().children(|ui| {
-                ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
-                    ui.card().w_fill().children(|ui| {
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text(&selected.name).text_size(20.0).font_bold();
-                            ui.badge(&selected.category);
+            ui.column()
+                .w(Sizing::Grow(1.0))
+                .min_w(0)
+                .h_fill()
+                .children(|ui| {
+                    ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+                        ui.card().w_fill().children(|ui| {
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                ui.text(&selected.name).text_size(20.0).font_bold();
+                                ui.badge(&selected.category);
+                            });
+                            ui.text(&selected.desc).text_sm().muted().mt(6);
                         });
-                        ui.text(&selected.desc).text_sm().muted().mt(6);
-                    });
 
-                    ui.card().w_fill().children(|ui| {
-                        ui.row().w_fill().items_center().gap(12).children(|ui| {
-                            ui.text("等级").text_sm().muted();
-                            ui.slider(&mut self.wiki_monster_level, 1..=110).w_fill();
-                            ui.text(format_args!("Lv. {}", self.wiki_monster_level)).text_sm().font_semibold().w(70);
+                        ui.card().w_fill().children(|ui| {
+                            ui.row().w_fill().items_center().gap(12).children(|ui| {
+                                ui.text("等级").text_sm().muted();
+                                ui.slider(&mut self.wiki_monster_level, 1..=110).w_fill();
+                                ui.text(format_args!("Lv. {}", self.wiki_monster_level))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .w(70);
+                            });
+                            kv(
+                                ui,
+                                "基础生命值",
+                                &format!("{:.1}（基准）", selected.hp_base),
+                            );
+                            kv(
+                                ui,
+                                "基础攻击力",
+                                &format!("{:.1}（基准）", selected.atk_base),
+                            );
+                            kv(ui, "基础防御力", "—");
                         });
-                        kv(ui, "基础生命值", &format!("{:.1}（基准）", selected.hp_base));
-                        kv(ui, "基础攻击力", &format!("{:.1}（基准）", selected.atk_base));
-                        kv(ui, "基础防御力", "—");
-                    });
 
-                    ui.card().w_fill().children(|ui| {
-                        ui.text("元素抗性").font_semibold();
-                        ui.grid(220.0).w_fill().gap(8).mt(4).children(|ui| {
-                            for (key, label) in [
-                                ("pyro", "火元素抗性"),
-                                ("hydro", "水元素抗性"),
-                                ("dendro", "草元素抗性"),
-                                ("electro", "雷元素抗性"),
-                                ("anemo", "风元素抗性"),
-                                ("cryo", "冰元素抗性"),
-                                ("geo", "岩元素抗性"),
-                                ("physical", "物理抗性"),
-                            ] {
-                                let v = selected.resist.get(key).copied().unwrap_or(0.0);
-                                let m_bg = ui.theme().muted;
-                                ui.row().w_fill().justify_between().p(8).rounded(6).bg(m_bg).children(|ui| {
-                                    ui.text(label).text_sm().muted();
-                                    ui.text(format_args!("{v:.1}%")).text_sm().font_semibold();
-                                });
-                            }
+                        ui.card().w_fill().children(|ui| {
+                            ui.text("元素抗性").font_semibold();
+                            ui.grid(220.0).w_fill().gap(8).mt(4).children(|ui| {
+                                for (key, label) in [
+                                    ("pyro", "火元素抗性"),
+                                    ("hydro", "水元素抗性"),
+                                    ("dendro", "草元素抗性"),
+                                    ("electro", "雷元素抗性"),
+                                    ("anemo", "风元素抗性"),
+                                    ("cryo", "冰元素抗性"),
+                                    ("geo", "岩元素抗性"),
+                                    ("physical", "物理抗性"),
+                                ] {
+                                    let v = selected.resist.get(key).copied().unwrap_or(0.0);
+                                    let m_bg = ui.theme().muted;
+                                    ui.row()
+                                        .w_fill()
+                                        .justify_between()
+                                        .p(8)
+                                        .rounded(6)
+                                        .bg(m_bg)
+                                        .children(|ui| {
+                                            ui.text(label).text_sm().muted();
+                                            ui.text(format_args!("{v:.1}%"))
+                                                .text_sm()
+                                                .font_semibold();
+                                        });
+                                }
+                            });
                         });
-                    });
 
-                    ui.card().w_fill().children(|ui| {
-                        ui.text("掉落物品").font_semibold();
-                        ui.text("暂未收录该怪物的掉落物品数据").text_sm().muted().mt(4);
+                        ui.card().w_fill().children(|ui| {
+                            ui.text("掉落物品").font_semibold();
+                            ui.text("暂未收录该怪物的掉落物品数据")
+                                .text_sm()
+                                .muted()
+                                .mt(4);
+                        });
                     });
                 });
-            });
         });
     }
 }

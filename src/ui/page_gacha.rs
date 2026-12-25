@@ -309,126 +309,192 @@ impl HutaoApp {
     fn render_gacha_overview(&mut self, ui: &mut Ui<'_>) {
         if self.items.is_empty() {
             ui.card().w_fill().children(|ui| {
-                ui.column().w_fill().items_center().gap(10).py(24).children(|ui| {
-                    let muted = ui.theme().muted_foreground;
-                    ui.icon(IconName::Star).size(56).text_color(muted);
-                    ui.text("当前筛选范围暂无祈愿记录").font_semibold();
-                    ui.text("点击右上角「…」导入 UIGF 文件或载入演示数据，点击「刷新」可在线抓取。")
+                ui.column()
+                    .w_fill()
+                    .items_center()
+                    .gap(10)
+                    .py(24)
+                    .children(|ui| {
+                        let muted = ui.theme().muted_foreground;
+                        ui.icon(IconName::Star).size(56).text_color(muted);
+                        ui.text("当前筛选范围暂无祈愿记录").font_semibold();
+                        ui.text(
+                            "点击右上角「…」导入 UIGF 文件或载入演示数据，点击「刷新」可在线抓取。",
+                        )
                         .text_sm()
                         .muted();
-                });
+                    });
             });
             return;
         }
 
         let summaries = self.summaries.clone();
         let stat_mode = self.gacha_stat_mode;
-        ui.grid(360.0).w_fill().gap(12).items_start().children(|ui| {
-            for s in &summaries {
-                if s.total_pulls == 0 && !matches!(s.query_type, 301 | 302 | 200) {
-                    continue;
-                }
-                let border_c = ui.theme().border;
-                let surf = ui.theme().surface;
-                let muted_bg = ui.theme().muted;
-                ui.column().w_fill().p(12).gap(8).rounded(8).bg(surf).border(1, border_c).children(|ui| {
-                    // 标题行
-                    ui.row().w_fill().items_center().gap(6).children(|ui| {
-                        ui.text(s.name).font_semibold();
-                        if s.query_type == 301 {
-                            ui.icon(IconName::Star).size(14).text_color(Color::hex(0xf59e0b));
-                        }
-                        ui.spacer();
-                        ui.text(format_args!("{} 抽", s.total_pulls)).text_sm().muted();
-                    });
-                    // 大数字
-                    ui.row().items_baseline().gap(4).children(|ui| {
-                        ui.text(format_args!("{}", s.total_pulls)).text_size(32.0).font_bold();
-                        ui.text("抽").text_sm().muted();
-                    });
-                    // 距上个五星 / 四星
-                    ui.row().w_fill().gap(8).children(|ui| {
-                        let c5 = Color::hex(0xea580c);
-                        let c4 = Color::hex(0x7c3aed);
-                        ui.container(cpui::Style::row().p(6).rounded(6).bg(c5.alpha(0.12)))
-                            .children(|ui| {
-                                ui.text("距上个五星").text_sm().text_color(c5);
-                                ui.spacer();
-                                ui.text(format_args!("{}", s.pity_five)).text_sm().font_semibold().text_color(c5);
-                            });
-                        ui.container(cpui::Style::row().p(6).rounded(6).bg(c4.alpha(0.12)))
-                            .children(|ui| {
-                                ui.text("距上个四星").text_sm().text_color(c4);
-                                ui.spacer();
-                                ui.text(format_args!("{}", s.pity_four)).text_sm().font_semibold().text_color(c4);
-                            });
-                    });
-                    ui.text(format_args!("{} - {}", s.from_label, s.to_label))
-                        .text_size(11.0)
-                        .muted();
-                    // 统计 / 比例 切换
-                    ui.row().w_fill().gap(6).children(|ui| {
-                        let b0 = ui.button("统计").small();
-                        if (if stat_mode == 0 { b0.primary() } else { b0.outline() }).clicked() {
-                            self.gacha_stat_mode = 0;
-                        }
-                        let b1 = ui.button("比例").small();
-                        if (if stat_mode == 1 { b1.primary() } else { b1.outline() }).clicked() {
-                            self.gacha_stat_mode = 1;
-                        }
-                    });
-                    // 统计格
-                    if stat_mode == 0 {
-                        ui.grid(110.0).w_fill().gap(6).children(|ui| {
-                            for (label, val) in [
-                                ("五星平均抽数", format!("{} 抽", fmt_f1(s.avg_five_pull))),
-                                ("UP 平均抽数", format!("{} 抽", fmt_f1(s.avg_up_five_pull))),
-                                ("最非", format!("{} 抽", s.max_five_pull)),
-                                ("最欧", format!("{} 抽", s.min_five_pull)),
-                            ] {
-                                ui.column().p(6).gap(2).rounded(6).bg(muted_bg).children(|ui| {
-                                    ui.text(label).text_size(11.0).muted();
-                                    ui.text(val).text_sm().font_semibold();
-                                });
-                            }
-                        });
-                    } else {
-                        ui.grid(110.0).w_fill().gap(6).children(|ui| {
-                            for (label, val) in [
-                                ("五星概率", format!("{:.2}%", s.five_percent)),
-                                ("四星概率", format!("{:.2}%", s.four_percent)),
-                                ("三星概率", format!("{:.2}%", s.three_percent)),
-                                ("UP 占比", format!("{:.1}%", s.up_percent)),
-                            ] {
-                                ui.column().p(6).gap(2).rounded(6).bg(muted_bg).children(|ui| {
-                                    ui.text(label).text_size(11.0).muted();
-                                    ui.text(val).text_sm().font_semibold();
-                                });
-                            }
-                        });
+        ui.grid(360.0)
+            .w_fill()
+            .gap(12)
+            .items_start()
+            .children(|ui| {
+                for s in &summaries {
+                    if s.total_pulls == 0 && !matches!(s.query_type, 301 | 302 | 200) {
+                        continue;
                     }
-                    // 五星物品网格
-                    if !s.five_stars.is_empty() {
-                        ui.flow().w_fill().gap_x(6).gap_y(6).children(|ui| {
-                            for rec in s.five_stars.iter().rev().take(24) {
-                                ui.column().w(46).gap(2).items_center().children(|ui| {
-                                    let url = item_icon_url(rec.item_id);
-                                    let muted = ui.theme().muted;
-                                    ui.column().w(42).h(42).center().rounded(6).bg(muted).children(|ui| {
-                                        if let Some(bmp) = crate::ui::load_icon_cached(ui, &url) {
-                                            ui.image(&bmp).size(40.0, 40.0);
-                                        } else {
-                                            ui.text(rec.name.chars().next().unwrap_or('?').to_string()).text_sm();
-                                        }
+                    let border_c = ui.theme().border;
+                    let surf = ui.theme().surface;
+                    let muted_bg = ui.theme().muted;
+                    ui.column()
+                        .w_fill()
+                        .p(12)
+                        .gap(8)
+                        .rounded(8)
+                        .bg(surf)
+                        .border(1, border_c)
+                        .children(|ui| {
+                            // 标题行
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                ui.text(s.name).font_semibold();
+                                if s.query_type == 301 {
+                                    ui.icon(IconName::Star)
+                                        .size(14)
+                                        .text_color(Color::hex(0xf59e0b));
+                                }
+                                ui.spacer();
+                                ui.text(format_args!("{} 抽", s.total_pulls))
+                                    .text_sm()
+                                    .muted();
+                            });
+                            // 大数字
+                            ui.row().items_baseline().gap(4).children(|ui| {
+                                ui.text(format_args!("{}", s.total_pulls))
+                                    .text_size(32.0)
+                                    .font_bold();
+                                ui.text("抽").text_sm().muted();
+                            });
+                            // 距上个五星 / 四星
+                            ui.row().w_fill().gap(8).children(|ui| {
+                                let c5 = Color::hex(0xea580c);
+                                let c4 = Color::hex(0x7c3aed);
+                                ui.container(cpui::Style::row().p(6).rounded(6).bg(c5.alpha(0.12)))
+                                    .children(|ui| {
+                                        ui.text("距上个五星").text_sm().text_color(c5);
+                                        ui.spacer();
+                                        ui.text(format_args!("{}", s.pity_five))
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(c5);
                                     });
-                                    ui.text(format_args!("{}", rec.pull)).text_size(10.0).muted();
+                                ui.container(cpui::Style::row().p(6).rounded(6).bg(c4.alpha(0.12)))
+                                    .children(|ui| {
+                                        ui.text("距上个四星").text_sm().text_color(c4);
+                                        ui.spacer();
+                                        ui.text(format_args!("{}", s.pity_four))
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(c4);
+                                    });
+                            });
+                            ui.text(format_args!("{} - {}", s.from_label, s.to_label))
+                                .text_size(11.0)
+                                .muted();
+                            // 统计 / 比例 切换
+                            ui.row().w_fill().gap(6).children(|ui| {
+                                let b0 = ui.button("统计").small();
+                                if (if stat_mode == 0 {
+                                    b0.primary()
+                                } else {
+                                    b0.outline()
+                                })
+                                .clicked()
+                                {
+                                    self.gacha_stat_mode = 0;
+                                }
+                                let b1 = ui.button("比例").small();
+                                if (if stat_mode == 1 {
+                                    b1.primary()
+                                } else {
+                                    b1.outline()
+                                })
+                                .clicked()
+                                {
+                                    self.gacha_stat_mode = 1;
+                                }
+                            });
+                            // 统计格
+                            if stat_mode == 0 {
+                                ui.grid(110.0).w_fill().gap(6).children(|ui| {
+                                    for (label, val) in [
+                                        ("五星平均抽数", format!("{} 抽", fmt_f1(s.avg_five_pull))),
+                                        (
+                                            "UP 平均抽数",
+                                            format!("{} 抽", fmt_f1(s.avg_up_five_pull)),
+                                        ),
+                                        ("最非", format!("{} 抽", s.max_five_pull)),
+                                        ("最欧", format!("{} 抽", s.min_five_pull)),
+                                    ] {
+                                        ui.column().p(6).gap(2).rounded(6).bg(muted_bg).children(
+                                            |ui| {
+                                                ui.text(label).text_size(11.0).muted();
+                                                ui.text(val).text_sm().font_semibold();
+                                            },
+                                        );
+                                    }
+                                });
+                            } else {
+                                ui.grid(110.0).w_fill().gap(6).children(|ui| {
+                                    for (label, val) in [
+                                        ("五星概率", format!("{:.2}%", s.five_percent)),
+                                        ("四星概率", format!("{:.2}%", s.four_percent)),
+                                        ("三星概率", format!("{:.2}%", s.three_percent)),
+                                        ("UP 占比", format!("{:.1}%", s.up_percent)),
+                                    ] {
+                                        ui.column().p(6).gap(2).rounded(6).bg(muted_bg).children(
+                                            |ui| {
+                                                ui.text(label).text_size(11.0).muted();
+                                                ui.text(val).text_sm().font_semibold();
+                                            },
+                                        );
+                                    }
+                                });
+                            }
+                            // 五星物品网格
+                            if !s.five_stars.is_empty() {
+                                ui.flow().w_fill().gap_x(6).gap_y(6).children(|ui| {
+                                    for rec in s.five_stars.iter().rev().take(24) {
+                                        ui.column().w(46).gap(2).items_center().children(|ui| {
+                                            let url = item_icon_url(rec.item_id);
+                                            let muted = ui.theme().muted;
+                                            ui.column()
+                                                .w(42)
+                                                .h(42)
+                                                .center()
+                                                .rounded(6)
+                                                .bg(muted)
+                                                .children(|ui| {
+                                                    if let Some(bmp) =
+                                                        crate::ui::load_icon_cached(ui, &url)
+                                                    {
+                                                        ui.image(&bmp).size(40.0, 40.0);
+                                                    } else {
+                                                        ui.text(
+                                                            rec.name
+                                                                .chars()
+                                                                .next()
+                                                                .unwrap_or('?')
+                                                                .to_string(),
+                                                        )
+                                                        .text_sm();
+                                                    }
+                                                });
+                                            ui.text(format_args!("{}", rec.pull))
+                                                .text_size(10.0)
+                                                .muted();
+                                        });
+                                    }
                                 });
                             }
                         });
-                    }
-                });
-            }
-        });
+                }
+            });
     }
 
     // ── 历史：卡池列表 + 物品网格 ─────────────────────────────────
@@ -455,10 +521,21 @@ impl HutaoApp {
             ui.column().w(320).gap(4).children(|ui| {
                 for (idx, s) in &pools {
                     let is_sel = *idx == self.selected_summary;
-                    let bg = if is_sel { ui.theme().muted } else { ui.theme().surface };
+                    let bg = if is_sel {
+                        ui.theme().muted
+                    } else {
+                        ui.theme().surface
+                    };
                     let accent_c = ui.theme().accent;
                     let (_, resp) = ui
-                        .container(cpui::Style::column().w_fill().p(10).gap(4).rounded(6).bg(bg))
+                        .container(
+                            cpui::Style::column()
+                                .w_fill()
+                                .p(10)
+                                .gap(4)
+                                .rounded(6)
+                                .bg(bg),
+                        )
                         .children_with_response(|ui| {
                             ui.row().w_fill().items_center().children(|ui| {
                                 if is_sel {
@@ -466,7 +543,9 @@ impl HutaoApp {
                                 }
                                 ui.text(s.name).text_sm().font_semibold();
                                 ui.spacer();
-                                ui.text(format_args!("{} 抽", s.total_pulls)).text_sm().muted();
+                                ui.text(format_args!("{} 抽", s.total_pulls))
+                                    .text_sm()
+                                    .muted();
                             });
                             ui.text(format_args!("{} - {}", s.from_label, s.to_label))
                                 .text_size(11.0)
@@ -481,8 +560,11 @@ impl HutaoApp {
             // 右侧选中卡池的五星 / 四星物品网格
             ui.column().w(Sizing::Grow(1.0)).min_w(0).children(|ui| {
                 ui.card().w_fill().children(|ui| {
-                    ui.text(format!("{} · {} 抽", selected.name, selected.total_pulls)).font_semibold();
-                    ui.text(format!("{} - {}", selected.from_label, selected.to_label)).text_sm().muted();
+                    ui.text(format!("{} · {} 抽", selected.name, selected.total_pulls))
+                        .font_semibold();
+                    ui.text(format!("{} - {}", selected.from_label, selected.to_label))
+                        .text_sm()
+                        .muted();
                     for (label, quality) in [("五星", Quality::Five), ("四星", Quality::Four)] {
                         let mut counts: Vec<(u32, String, i64)> = Vec::new();
                         let mut map: HashMap<u32, (String, i64)> = HashMap::new();
@@ -503,13 +585,27 @@ impl HutaoApp {
                                     ui.column().w(52).gap(2).items_center().children(|ui| {
                                         let url = item_icon_url(id);
                                         let muted = ui.theme().muted;
-                                        ui.column().w(46).h(46).center().rounded(6).bg(muted).children(|ui| {
-                                            if let Some(bmp) = crate::ui::load_icon_cached(ui, &url) {
-                                                ui.image(&bmp).size(44.0, 44.0);
-                                            } else {
-                                                ui.text(name.chars().next().unwrap_or('?').to_string()).text_sm();
-                                            }
-                                        });
+                                        ui.column()
+                                            .w(46)
+                                            .h(46)
+                                            .center()
+                                            .rounded(6)
+                                            .bg(muted)
+                                            .children(|ui| {
+                                                if let Some(bmp) =
+                                                    crate::ui::load_icon_cached(ui, &url)
+                                                {
+                                                    ui.image(&bmp).size(44.0, 44.0);
+                                                } else {
+                                                    ui.text(
+                                                        name.chars()
+                                                            .next()
+                                                            .unwrap_or('?')
+                                                            .to_string(),
+                                                    )
+                                                    .text_sm();
+                                                }
+                                            });
                                         ui.text(format_args!("{n}")).text_size(10.0).muted();
                                     });
                                 }
@@ -529,26 +625,38 @@ impl HutaoApp {
             return;
         }
         let groups: [(Quality, &str); 3] = if character {
-            [(Quality::Five, "五星"), (Quality::Four, "四星"), (Quality::Unknown, "")]
+            [
+                (Quality::Five, "五星"),
+                (Quality::Four, "四星"),
+                (Quality::Unknown, ""),
+            ]
         } else {
-            [(Quality::Five, "五星"), (Quality::Four, "四星"), (Quality::Three, "三星")]
+            [
+                (Quality::Five, "五星"),
+                (Quality::Four, "四星"),
+                (Quality::Three, "三星"),
+            ]
         };
         for (quality, label) in groups {
             if label.is_empty() {
                 continue;
             }
             let mut map: HashMap<u32, (String, i64)> = HashMap::new();
-            for it in self.items.iter().filter(|it| {
-                is_character(it) == character && it.quality == quality
-            }) {
+            for it in self
+                .items
+                .iter()
+                .filter(|it| is_character(it) == character && it.quality == quality)
+            {
                 let e = map.entry(it.item_id).or_insert((it.name.clone(), 0));
                 e.1 += 1;
             }
             if map.is_empty() {
                 continue;
             }
-            let mut rows: Vec<(u32, String, i64)> =
-                map.into_iter().map(|(id, (name, n))| (id, name, n)).collect();
+            let mut rows: Vec<(u32, String, i64)> = map
+                .into_iter()
+                .map(|(id, (name, n))| (id, name, n))
+                .collect();
             rows.sort_by(|a, b| b.2.cmp(&a.2));
             ui.card().w_fill().children(|ui| {
                 ui.text(label).font_semibold();
@@ -557,13 +665,20 @@ impl HutaoApp {
                         ui.column().w(64).gap(3).items_center().children(|ui| {
                             let url = item_icon_url(id);
                             let muted = ui.theme().muted;
-                            ui.column().w(56).h(56).center().rounded(8).bg(muted).children(|ui| {
-                                if let Some(bmp) = crate::ui::load_icon_cached(ui, &url) {
-                                    ui.image(&bmp).size(52.0, 52.0);
-                                } else {
-                                    ui.text(name.chars().next().unwrap_or('?').to_string()).text_sm();
-                                }
-                            });
+                            ui.column()
+                                .w(56)
+                                .h(56)
+                                .center()
+                                .rounded(8)
+                                .bg(muted)
+                                .children(|ui| {
+                                    if let Some(bmp) = crate::ui::load_icon_cached(ui, &url) {
+                                        ui.image(&bmp).size(52.0, 52.0);
+                                    } else {
+                                        ui.text(name.chars().next().unwrap_or('?').to_string())
+                                            .text_sm();
+                                    }
+                                });
                             ui.text(format_args!("{n}")).text_size(11.0).muted();
                         });
                     }
@@ -589,13 +704,19 @@ impl HutaoApp {
             return;
         }
         // 收集每个物品的最后一次出现时间
-        let mut last: HashMap<u32, (String, bool, Quality, chrono::DateTime<chrono::Utc>)> = HashMap::new();
+        let mut last: HashMap<u32, (String, bool, Quality, chrono::DateTime<chrono::Utc>)> =
+            HashMap::new();
         for it in &self.items {
             if it.quality != Quality::Five && it.quality != Quality::Four {
                 continue;
             }
             let t = it.time.with_timezone(&chrono::Utc);
-            let e = last.entry(it.item_id).or_insert((it.name.clone(), is_character(it), it.quality, t));
+            let e = last.entry(it.item_id).or_insert((
+                it.name.clone(),
+                is_character(it),
+                it.quality,
+                t,
+            ));
             if t > e.3 {
                 e.3 = t;
             }
@@ -607,56 +728,88 @@ impl HutaoApp {
             ("五星武器", false, Quality::Five),
             ("四星武器", false, Quality::Four),
         ];
-        ui.grid(340.0).w_fill().gap(12).items_start().children(|ui| {
-            for (title, character, quality) in columns {
-                let mut rows: Vec<(u32, String, i64, String)> = last
-                    .iter()
-                    .filter(|(_, (_, ch, q, _))| *ch == character && *q == quality)
-                    .map(|(id, (name, _, _, t))| {
-                        let days = (now - *t).num_days().max(0);
-                        (*id, name.clone(), days, t.format("%Y.%m.%d").to_string())
-                    })
-                    .collect();
-                rows.sort_by(|a, b| b.2.cmp(&a.2));
-                let border_c = ui.theme().border;
-                let surf = ui.theme().surface;
-                ui.column().w_fill().p(10).gap(6).rounded(8).bg(surf).border(1, border_c).children(|ui| {
-                    ui.text(title).font_semibold();
-                    if rows.is_empty() {
-                        ui.text("暂无记录").text_sm().muted();
-                    }
-                    for (id, name, days, date) in rows.into_iter().take(15) {
-                        let muted = ui.theme().muted;
-                        ui.row().w_fill().items_center().gap(8).py(3).children(|ui| {
-                            let url = item_icon_url(id);
-                            ui.column().w(40).h(40).center().rounded(6).bg(muted).children(|ui| {
-                                if let Some(bmp) = crate::ui::load_icon_cached(ui, &url) {
-                                    ui.image(&bmp).size(38.0, 38.0);
-                                }
-                            });
-                            ui.column().gap(1).w_fill().children(|ui| {
-                                ui.text(&name).text_sm().font_medium().truncate();
-                                ui.text(format_args!("距离上次 UP 已有 {days} 天")).text_size(11.0);
-                                ui.text(format_args!("上次 UP 时间: {date}")).text_size(11.0).muted();
-                            });
+        ui.grid(340.0)
+            .w_fill()
+            .gap(12)
+            .items_start()
+            .children(|ui| {
+                for (title, character, quality) in columns {
+                    let mut rows: Vec<(u32, String, i64, String)> = last
+                        .iter()
+                        .filter(|(_, (_, ch, q, _))| *ch == character && *q == quality)
+                        .map(|(id, (name, _, _, t))| {
+                            let days = (now - *t).num_days().max(0);
+                            (*id, name.clone(), days, t.format("%Y.%m.%d").to_string())
+                        })
+                        .collect();
+                    rows.sort_by(|a, b| b.2.cmp(&a.2));
+                    let border_c = ui.theme().border;
+                    let surf = ui.theme().surface;
+                    ui.column()
+                        .w_fill()
+                        .p(10)
+                        .gap(6)
+                        .rounded(8)
+                        .bg(surf)
+                        .border(1, border_c)
+                        .children(|ui| {
+                            ui.text(title).font_semibold();
+                            if rows.is_empty() {
+                                ui.text("暂无记录").text_sm().muted();
+                            }
+                            for (id, name, days, date) in rows.into_iter().take(15) {
+                                let muted = ui.theme().muted;
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .gap(8)
+                                    .py(3)
+                                    .children(|ui| {
+                                        let url = item_icon_url(id);
+                                        ui.column()
+                                            .w(40)
+                                            .h(40)
+                                            .center()
+                                            .rounded(6)
+                                            .bg(muted)
+                                            .children(|ui| {
+                                                if let Some(bmp) =
+                                                    crate::ui::load_icon_cached(ui, &url)
+                                                {
+                                                    ui.image(&bmp).size(38.0, 38.0);
+                                                }
+                                            });
+                                        ui.column().gap(1).w_fill().children(|ui| {
+                                            ui.text(&name).text_sm().font_medium().truncate();
+                                            ui.text(format_args!("距离上次 UP 已有 {days} 天"))
+                                                .text_size(11.0);
+                                            ui.text(format_args!("上次 UP 时间: {date}"))
+                                                .text_size(11.0)
+                                                .muted();
+                                        });
+                                    });
+                            }
                         });
-                    }
-                });
-            }
-        });
+                }
+            });
     }
 
     // ── 全球祈愿统计 ──────────────────────────────────────────────
     fn render_gacha_global(&mut self, ui: &mut Ui<'_>) {
         ui.card().w_fill().children(|ui| {
-            ui.column().w_fill().items_center().gap(10).py(48).children(|ui| {
-                let muted = ui.theme().muted_foreground;
-                ui.icon(IconName::Globe).size(56).text_color(muted);
-                ui.text("全球祈愿统计").font_semibold();
-                ui.text("需要连接胡桃云服务获取全球统计与武器/角色分布，当前版本未接入。")
-                    .text_sm()
-                    .muted();
-            });
+            ui.column()
+                .w_fill()
+                .items_center()
+                .gap(10)
+                .py(48)
+                .children(|ui| {
+                    let muted = ui.theme().muted_foreground;
+                    ui.icon(IconName::Globe).size(56).text_color(muted);
+                    ui.text("全球祈愿统计").font_semibold();
+                    ui.text("需要连接胡桃云服务获取全球统计与武器/角色分布，当前版本未接入。")
+                        .text_sm()
+                        .muted();
+                });
         });
     }
 }

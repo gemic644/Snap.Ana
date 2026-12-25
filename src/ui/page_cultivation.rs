@@ -272,7 +272,8 @@ impl HutaoApp {
                 let _ = self.with_db_conn(|conn| crate::cultivation::delete_plan(conn, p.id));
                 self.cult_plans.retain(|x| x.id != p.id);
                 self.cult_selected_plan = 0;
-                ui.toast(format_args!("已删除计划：{}", p.target_name)).success();
+                ui.toast(format_args!("已删除计划：{}", p.target_name))
+                    .success();
             }
         }
         if do_clear_inventory {
@@ -312,7 +313,9 @@ impl HutaoApp {
                         ui.toast("UIIF 背包库存已更新").description(msg).success();
                     }
                     Err(e) => {
-                        ui.toast("UIIF 导入失败").description(e.to_string()).danger();
+                        ui.toast("UIIF 导入失败")
+                            .description(e.to_string())
+                            .danger();
                     }
                 }
             } else {
@@ -324,65 +327,71 @@ impl HutaoApp {
         if ui.is_dialog_open("cult-new-plan") {
             let mut close = false;
             let mut save = false;
-            ui.dialog("cult-new-plan").title("新建养成计划").children(|ui| {
-                ui.column().w(520).gap(10).children(|ui| {
-                    let kind_opts = [
-                        (0usize, "角色等级与突破"),
-                        (1usize, "角色天赋等级"),
-                        (2usize, "武器等级与突破"),
-                    ];
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text("养成类型").text_sm().muted();
-                        if ui.select(&mut self.cult_kind, &kind_opts).w(180).changed() {
-                            if self.cult_kind == 2 {
-                                if meta.weapon_by_id(self.cult_target_id).is_none() {
-                                    if let Some(first) = meta.weapons().first() {
-                                        self.cult_target_id = first.id;
+            ui.dialog("cult-new-plan")
+                .title("新建养成计划")
+                .children(|ui| {
+                    ui.column().w(520).gap(10).children(|ui| {
+                        let kind_opts = [
+                            (0usize, "角色等级与突破"),
+                            (1usize, "角色天赋等级"),
+                            (2usize, "武器等级与突破"),
+                        ];
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.text("养成类型").text_sm().muted();
+                            if ui.select(&mut self.cult_kind, &kind_opts).w(180).changed() {
+                                if self.cult_kind == 2 {
+                                    if meta.weapon_by_id(self.cult_target_id).is_none() {
+                                        if let Some(first) = meta.weapons().first() {
+                                            self.cult_target_id = first.id;
+                                        }
                                     }
+                                } else if meta.avatar_by_id(self.cult_target_id).is_none() {
+                                    self.cult_target_id = 10000046;
                                 }
-                            } else if meta.avatar_by_id(self.cult_target_id).is_none() {
-                                self.cult_target_id = 10000046;
+                                let (min_l, max_l) = level_bounds(self.cult_kind);
+                                self.cult_from_level = self.cult_from_level.clamp(min_l, max_l);
+                                self.cult_to_level = self.cult_to_level.clamp(min_l, max_l);
                             }
-                            let (min_l, max_l) = level_bounds(self.cult_kind);
-                            self.cult_from_level = self.cult_from_level.clamp(min_l, max_l);
-                            self.cult_to_level = self.cult_to_level.clamp(min_l, max_l);
-                        }
-                    });
-                    let target_options: Vec<(u32, String)> = if self.cult_kind == 2 {
-                        meta.weapons()
-                            .iter()
-                            .map(|w| (w.id, format!("{} ({}★)", w.name, w.rarity)))
-                            .collect()
-                    } else {
-                        meta.avatars()
-                            .iter()
-                            .map(|a| (a.id, format!("{} ({}★)", a.name, a.rarity)))
-                            .collect()
-                    };
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text("目标").text_sm().muted();
-                        ui.select(&mut self.cult_target_id, &target_options).w(260);
-                    });
-                    let (min_l, max_l) = level_bounds(self.cult_kind);
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text("起始等级").text_sm().muted();
-                        ui.number_input(&mut self.cult_from_level, min_l..=max_l).step(1).w(110);
-                        ui.text("目标等级").text_sm().muted();
-                        ui.number_input(&mut self.cult_to_level, min_l..=max_l).step(1).w(110);
-                    });
-                    ui.text("材料缺口会自动扣除背包库存（可在背包页导入 UIIF 更新库存）。")
-                        .text_sm()
-                        .muted();
-                    ui.row().w_fill().justify_end().gap(8).mt(6).children(|ui| {
-                        if ui.button("取消").outline().clicked() {
-                            close = true;
-                        }
-                        if ui.button("保存计划").primary().clicked() {
-                            save = true;
-                        }
+                        });
+                        let target_options: Vec<(u32, String)> = if self.cult_kind == 2 {
+                            meta.weapons()
+                                .iter()
+                                .map(|w| (w.id, format!("{} ({}★)", w.name, w.rarity)))
+                                .collect()
+                        } else {
+                            meta.avatars()
+                                .iter()
+                                .map(|a| (a.id, format!("{} ({}★)", a.name, a.rarity)))
+                                .collect()
+                        };
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.text("目标").text_sm().muted();
+                            ui.select(&mut self.cult_target_id, &target_options).w(260);
+                        });
+                        let (min_l, max_l) = level_bounds(self.cult_kind);
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.text("起始等级").text_sm().muted();
+                            ui.number_input(&mut self.cult_from_level, min_l..=max_l)
+                                .step(1)
+                                .w(110);
+                            ui.text("目标等级").text_sm().muted();
+                            ui.number_input(&mut self.cult_to_level, min_l..=max_l)
+                                .step(1)
+                                .w(110);
+                        });
+                        ui.text("材料缺口会自动扣除背包库存（可在背包页导入 UIIF 更新库存）。")
+                            .text_sm()
+                            .muted();
+                        ui.row().w_fill().justify_end().gap(8).mt(6).children(|ui| {
+                            if ui.button("取消").outline().clicked() {
+                                close = true;
+                            }
+                            if ui.button("保存计划").primary().clicked() {
+                                save = true;
+                            }
+                        });
                     });
                 });
-            });
             if save {
                 let lo = self.cult_from_level.min(self.cult_to_level).max(0) as u32;
                 let hi = self.cult_from_level.max(self.cult_to_level).max(0) as u32;
@@ -426,7 +435,9 @@ impl HutaoApp {
                 };
                 match self.with_db_conn(|conn| crate::cultivation::save_plan(conn, &plan)) {
                     Ok(()) => {
-                        if let Ok(plans) = self.with_db_conn(|conn| crate::cultivation::list_plans(conn)) {
+                        if let Ok(plans) =
+                            self.with_db_conn(|conn| crate::cultivation::list_plans(conn))
+                        {
                             self.cult_plans = plans;
                             self.cult_selected_plan = self.cult_plans.len().saturating_sub(1);
                         }

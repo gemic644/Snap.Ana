@@ -120,7 +120,8 @@ impl HutaoApp {
         }
         if add_clicked {
             if self.settings.uid_input.trim().is_empty() || self.settings.cookie.trim().is_empty() {
-                ui.toast("请先点击左下角头像完成米游社登录或填写 Cookie").warning();
+                ui.toast("请先点击左下角头像完成米游社登录或填写 Cookie")
+                    .warning();
             } else {
                 self.trigger_note_refresh(ui);
             }

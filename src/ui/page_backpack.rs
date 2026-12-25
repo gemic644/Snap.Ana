@@ -35,7 +35,13 @@ fn material_in_tab(meta: &crate::metadata::MaterialMeta, tab: usize) -> bool {
                 || ty.contains("精炼")
         }
         3 => cat == "FOOD" || ty.contains("食材") || ty.contains("料理") || ty.contains("食物"),
-        4 => cat == "MATERIAL" || ty.contains("素材") || ty.contains("材料") || ty.contains("特产") || ty.contains("矿石"),
+        4 => {
+            cat == "MATERIAL"
+                || ty.contains("素材")
+                || ty.contains("材料")
+                || ty.contains("特产")
+                || ty.contains("矿石")
+        }
         5 => cat == "GADGET" || ty.contains("道具"),
         6 => cat == "QUEST" || ty.contains("任务"),
         _ => cat == "PRECIOUS" || ty.contains("贵重"),
@@ -298,7 +304,8 @@ impl HutaoApp {
                 if name.is_empty() {
                     ui.toast("请输入背包存档的名称").warning();
                 } else {
-                    self.backpack_summary_note = format!("已创建背包存档「{name}」（当前版本库存为全局共享）");
+                    self.backpack_summary_note =
+                        format!("已创建背包存档「{name}」（当前版本库存为全局共享）");
                     close = true;
                     ui.toast("背包存档已创建").success();
                 }
