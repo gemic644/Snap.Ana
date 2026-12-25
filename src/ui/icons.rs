@@ -32,37 +32,45 @@ fn global_cache() -> &'static Mutex<IconCache> {
 }
 
 /// 获取图标：命中内存缓存直接返回；命中磁盘缓存解码后返回；否则后台下载并本帧返回 None。
+/// 离线模式下仍会读取内存/磁盘缓存，只是不再发起网络下载。
 pub fn load_icon_cached(ui: &mut cpui::Ui<'_>, url: &str) -> Option<Bitmap> {
-    if OFFLINE_MODE.load(std::sync::atomic::Ordering::SeqCst)
-        || url.is_empty()
-        || !url.starts_with("http")
-    {
+    if url.is_empty() || !url.starts_with("http") {
         return None;
     }
-    {
-        let mut cache = global_cache().lock().ok()?;
+    if let Ok(cache) = global_cache().lock() {
         if let Some(v) = cache.map.get(url) {
             return v.clone();
         }
-        cache.map.insert(url.to_string(), None);
-        if cache.pending.insert(url.to_string()) {
-            cache.queue.push(url.to_string());
-        }
     }
 
-    // 尝试磁盘缓存（默认数据目录 icon_cache/）
+    // 尝试磁盘缓存（默认数据目录 icon_cache/），离线模式也允许使用缓存
     let cache_dir = default_data_dir().join("icon_cache");
     let key_hash = format!("{:x}", md5::Md5::digest(url.as_bytes()));
     let disk_path = cache_dir.join(format!("{key_hash}.png"));
     if disk_path.is_file() {
         if let Ok(bytes) = std::fs::read(&disk_path) {
-            if let Ok(bmp) = Bitmap::from_png(&bytes) {
+            let bmp = Bitmap::from_png(&bytes)
+                .ok()
+                .or_else(|| Bitmap::from_jpeg(&bytes).ok());
+            if let Some(bmp) = bmp {
                 if let Ok(mut c) = global_cache().lock() {
                     c.map.insert(url.to_string(), Some(bmp.clone()));
                     c.pending.remove(url);
                 }
                 return Some(bmp);
             }
+        }
+    }
+
+    if OFFLINE_MODE.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+
+    {
+        let mut cache = global_cache().lock().ok()?;
+        cache.map.insert(url.to_string(), None);
+        if cache.pending.insert(url.to_string()) {
+            cache.queue.push(url.to_string());
         }
     }
 

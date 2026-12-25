@@ -148,6 +148,19 @@ fn prefetch_pool_icons() {
             urls.push(w.icon_url_enka());
         }
     }
+    // 日历卡片当天可刷材料图标 + 活动奖励原石/摩拉图标
+    use chrono::Datelike;
+    let today_ids: &[u32] = match chrono::Local::now().weekday() {
+        chrono::Weekday::Mon | chrono::Weekday::Thu => ui::MON_THU_MATERIALS,
+        chrono::Weekday::Tue | chrono::Weekday::Fri => ui::TUE_FRI_MATERIALS,
+        chrono::Weekday::Wed | chrono::Weekday::Sat => ui::WED_SAT_MATERIALS,
+        chrono::Weekday::Sun => &[],
+    };
+    for id in today_ids {
+        urls.push(format!("https://enka.network/ui/UI_ItemIcon_{id}.png"));
+    }
+    urls.push("https://enka.network/ui/UI_ItemIcon_201.png".to_string());
+    urls.push("https://enka.network/ui/UI_ItemIcon_202.png".to_string());
     if let Ok(client) = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()

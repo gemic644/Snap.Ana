@@ -14,6 +14,17 @@ use snap_ana::reliquary_score::{
 
 #[test]
 fn embedded_metadata_loads_expected_counts_and_stats() {
+    // 角色生日元数据（来自 genshin-db birthdaymmdd）
+    let store = snap_ana::metadata::MetadataStore::get();
+    assert!(store
+        .avatars_with_birthday(7, 15)
+        .iter()
+        .any(|a| a.name == "胡桃"));
+    assert!(store
+        .avatars_with_birthday(12, 22)
+        .iter()
+        .any(|a| a.name == "安娜丝塔夏"));
+    assert!(store.avatars_with_birthday(7, 16).is_empty());
     let store = MetadataStore::get();
     assert!(
         store.avatars().len() >= 120,

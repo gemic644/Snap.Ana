@@ -643,6 +643,12 @@ pub struct LedgerReport {
     pub month: u32,
     pub current_primogem: i64,
     pub current_mora: i64,
+    /// 今日原石收入（来自真实接口 `day_data.current_primogems`）
+    #[serde(default)]
+    pub day_primogem: i64,
+    /// 今日摩拉收入（来自真实接口 `day_data.current_mora`）
+    #[serde(default)]
+    pub day_mora: i64,
     pub primogem_rate: String,
     pub mora_rate: String,
     pub breakdown: Vec<LedgerBreakdown>,
@@ -657,7 +663,55 @@ pub fn fetch_ledger_month(acc: &HoyolabAccount, month: u32) -> AppResult<LedgerR
     Ok(parse_ledger(&data, month))
 }
 
+/// 解析旅行者札记接口（按原版 `Ledger.cs`：`day_data` / `month_data` 嵌套结构）。
 fn parse_ledger(data: &Value, month: u32) -> LedgerReport {
+    if let Some(month_data) = data.get("month_data").filter(|v| v.is_object()) {
+        let day_data = data.get("day_data").unwrap_or(&Value::Null);
+        let current_primogem = i64_of(month_data, "current_primogems");
+        let current_mora = i64_of(month_data, "current_mora");
+        let day_primogem = i64_of(day_data, "current_primogems");
+        let day_mora = i64_of(day_data, "current_mora");
+        let rate_fmt = |key: &str| -> String {
+            let v = i64_of(month_data, key);
+            if v != 0 {
+                format!("{v}%")
+            } else {
+                String::new()
+            }
+        };
+        let mut breakdown = Vec::new();
+        if let Some(arr) = month_data.get("group_by").and_then(|v| v.as_array()) {
+            for item in arr {
+                let label = str_of(item, &["action", "name"]);
+                let num = i64_of(item, "num");
+                let percent = f64_of(item, "percent");
+                if !label.is_empty() && num != 0 {
+                    breakdown.push(LedgerBreakdown {
+                        label,
+                        num,
+                        percent,
+                    });
+                }
+            }
+        }
+        let api_month = data
+            .get("month")
+            .and_then(|v| v.as_u64())
+            .map(|m| m as u32)
+            .unwrap_or(month);
+        return LedgerReport {
+            month: if api_month == 0 { month } else { api_month },
+            current_primogem,
+            current_mora,
+            day_primogem,
+            day_mora,
+            primogem_rate: rate_fmt("primogems_rate"),
+            mora_rate: rate_fmt("mora_rate"),
+            breakdown,
+        };
+    }
+
+    // 兼容旧格式（summary / current_primogem 扁平结构）
     let sum = data
         .get("summary")
         .filter(|v| v.is_object())
@@ -705,6 +759,8 @@ fn parse_ledger(data: &Value, month: u32) -> LedgerReport {
         month,
         current_primogem,
         current_mora,
+        day_primogem: 0,
+        day_mora: 0,
         primogem_rate,
         mora_rate,
         breakdown,
@@ -714,42 +770,44 @@ fn parse_ledger(data: &Value, month: u32) -> LedgerReport {
 pub fn demo_ledger() -> LedgerReport {
     LedgerReport {
         month: 12,
-        current_primogem: 9864,
-        current_mora: 4280000,
-        primogem_rate: "12.4%".into(),
-        mora_rate: "8.2%".into(),
+        current_primogem: 6218,
+        current_mora: 5_390_348,
+        day_primogem: 0,
+        day_mora: 0,
+        primogem_rate: "12%".into(),
+        mora_rate: "8%".into(),
         breakdown: vec![
-            LedgerBreakdown {
-                label: "邮件奖励".into(),
-                num: 4200,
-                percent: 42.6,
-            },
             LedgerBreakdown {
                 label: "每日活跃".into(),
                 num: 1800,
-                percent: 18.3,
+                percent: 28.9,
             },
             LedgerBreakdown {
                 label: "游戏内任务".into(),
                 num: 1650,
-                percent: 16.7,
+                percent: 26.5,
+            },
+            LedgerBreakdown {
+                label: "邮件奖励".into(),
+                num: 1300,
+                percent: 20.9,
             },
             LedgerBreakdown {
                 label: "探索与秘境".into(),
-                num: 1420,
-                percent: 14.4,
+                num: 800,
+                percent: 12.9,
             },
             LedgerBreakdown {
                 label: "深境螺旋等玩法".into(),
-                num: 794,
-                percent: 8.0,
+                num: 668,
+                percent: 10.8,
             },
         ],
     }
 }
 
 // ============================================================================
-// 活动日历
+// 活动日历（复刻原版 ActCalendar.cs / CardPool.cs / Act.cs 等模型）
 // ============================================================================
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -761,75 +819,716 @@ pub struct CalendarActivity {
     pub desc: String,
 }
 
-pub fn fetch_act_calendar(acc: &HoyolabAccount) -> AppResult<Vec<CalendarActivity>> {
-    let data = acc.get_game_record(
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CardPoolItemView {
+    pub id: u32,
+    pub name: String,
+    pub icon: String,
+    pub rarity: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActCardPool {
+    pub pool_id: i64,
+    pub version_name: String,
+    pub pool_name: String,
+    pub pool_type: i32,
+    pub items: Vec<CardPoolItemView>,
+    pub start_timestamp: i64,
+    pub end_timestamp: i64,
+    pub countdown_seconds: i64,
+    pub pool_status: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActRewardItem {
+    pub name: String,
+    pub icon: String,
+    pub num: i32,
+    pub rarity: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActDetail {
+    pub has_detail: bool,
+    pub is_unlock: bool,
+    pub max_star: i32,
+    pub total_star: i32,
+    pub max_round_id: i32,
+    pub sub_end_timestamp: i64,
+    pub sub_x: i32,
+    pub sub_y: i32,
+    pub explore_percent: i32,
+    pub progress: i32,
+    pub total: i32,
+    pub left: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActEntry {
+    pub id: i64,
+    pub name: String,
+    pub act_type: String,
+    pub start_timestamp: i64,
+    pub end_timestamp: i64,
+    pub countdown_seconds: i64,
+    pub status: i32,
+    pub desc: String,
+    pub rewards: Vec<ActRewardItem>,
+    pub detail: ActDetail,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActCalendarData {
+    /// 拉取时刻的 Unix 秒时间戳，用于根据 `countdown_seconds` 推算剩余时间。
+    pub fetched_at: i64,
+    pub pools: Vec<ActCardPool>,
+    pub acts: Vec<ActEntry>,
+}
+
+impl ActCalendarData {
+    /// 当前剩余秒数：优先按「拉取时刻 + 接口 countdown_seconds」推算，否则按结束时间推算。
+    pub fn remaining_seconds(&self, countdown_seconds: i64, end_timestamp: i64) -> i64 {
+        let now = chrono::Utc::now().timestamp();
+        if countdown_seconds > 0 {
+            (self.fetched_at + countdown_seconds - now).max(0)
+        } else if end_timestamp > 0 {
+            (end_timestamp - now).max(0)
+        } else {
+            0
+        }
+    }
+
+    /// 转换为终局页「活动日历」表格使用的精简行数据。
+    pub fn to_activities(&self) -> Vec<CalendarActivity> {
+        self.acts
+            .iter()
+            .map(|a| CalendarActivity {
+                name: a.name.clone(),
+                activity_type: act_type_label(&a.act_type),
+                start_time: format_short_ts(a.start_timestamp),
+                end_time: format_short_ts(a.end_timestamp),
+                desc: a.desc.clone(),
+            })
+            .collect()
+    }
+}
+
+fn format_short_ts(ts: i64) -> String {
+    if ts <= 0 {
+        return String::new();
+    }
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn act_type_label(act_type: &str) -> String {
+    let t = act_type.to_lowercase();
+    if t.contains("tower") {
+        "深境螺旋".into()
+    } else if t.contains("rolecombat") {
+        "幻想真境剧诗".into()
+    } else if t.contains("hardchallenge") {
+        "幽境危战".into()
+    } else if t.contains("double") {
+        "双倍活动".into()
+    } else if t.contains("explore") {
+        "探索活动".into()
+    } else if t.contains("liben") {
+        "版本活动".into()
+    } else if t.contains("signin") {
+        "每日签到".into()
+    } else {
+        "活动".into()
+    }
+}
+
+/// 将原版 `ActType` 枚举的数字/字符串统一成字符串类型名。
+fn act_type_from_value(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) if !s.is_empty() => s.clone(),
+        Some(Value::Number(n)) => match n.as_i64().unwrap_or(0) {
+            1 => "ActTypeSignIn".into(),
+            2 => "ActTypeDouble".into(),
+            3 => "ActTypeExplore".into(),
+            4 => "ActTypeLiBen".into(),
+            5 => "ActTypeTower".into(),
+            6 => "ActTypeRoleCombat".into(),
+            10 => "ActTypeHardChallenge".into(),
+            100 => "ActTypeOther".into(),
+            other => format!("ActType{other}"),
+        },
+        _ => String::new(),
+    }
+}
+
+/// 解析 `rarity`（兼容数字 5/4/3 与 `QUALITY_ORANGE` 等字符串枚举）。
+fn parse_rarity_value(v: Option<&Value>) -> u32 {
+    match v {
+        Some(Value::Number(n)) => n.as_u64().map(|x| x as u32).unwrap_or(0),
+        Some(Value::String(s)) => {
+            if let Ok(x) = s.trim().parse::<u32>() {
+                return x;
+            }
+            let u = s.to_uppercase();
+            if u.contains("ORANGE") || u.contains("RED") || u.contains("GOLD") {
+                5
+            } else if u.contains("PURPLE") {
+                4
+            } else if u.contains("BLUE") {
+                3
+            } else if u.contains("GREEN") {
+                2
+            } else {
+                1
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn parse_pool_item(item: &Value) -> Option<CardPoolItemView> {
+    if item
+        .get("is_invisible")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let name = str_of(item, &["name"]);
+    let id = u32_of(item, "id");
+    if name.is_empty() && id == 0 {
+        return None;
+    }
+    Some(CardPoolItemView {
+        id,
+        name,
+        icon: str_of(item, &["icon"]),
+        rarity: parse_rarity_value(item.get("rarity")),
+    })
+}
+
+/// 解析原版 `ActCalendar` 响应（`avatar_card_pool_list` / `weapon_card_pool_list` /
+/// `mixed_card_pool_list` 与 `fixed_act_list` / `act_list`）。
+pub fn parse_act_calendar_data(data: &Value) -> ActCalendarData {
+    let fetched_at = chrono::Utc::now().timestamp();
+    let mut pools = Vec::new();
+    for key in [
+        "avatar_card_pool_list",
+        "weapon_card_pool_list",
+        "mixed_card_pool_list",
+    ] {
+        if let Some(arr) = data.get(key).and_then(|v| v.as_array()) {
+            for pool in arr {
+                let pool_type = i64_of(pool, "pool_type") as i32;
+                let mut items = Vec::new();
+                for subkey in ["avatars", "weapon", "weapons"] {
+                    if let Some(list) = pool.get(subkey).and_then(|v| v.as_array()) {
+                        for it in list {
+                            if let Some(view) = parse_pool_item(it) {
+                                items.push(view);
+                            }
+                        }
+                    }
+                }
+                let pool_name = str_of(pool, &["pool_name"]);
+                if pool_name.is_empty() && items.is_empty() {
+                    continue;
+                }
+                pools.push(ActCardPool {
+                    pool_id: i64_of(pool, "pool_id"),
+                    version_name: str_of(pool, &["version_name"]),
+                    pool_name,
+                    pool_type,
+                    items,
+                    start_timestamp: i64_of(pool, "start_timestamp"),
+                    end_timestamp: i64_of(pool, "end_timestamp"),
+                    countdown_seconds: i64_of(pool, "countdown_seconds"),
+                    pool_status: i64_of(pool, "pool_status") as i32,
+                });
+            }
+        }
+    }
+
+    let mut acts = Vec::new();
+    for key in ["fixed_act_list", "act_list"] {
+        if let Some(arr) = data.get(key).and_then(|v| v.as_array()) {
+            for a in arr {
+                let mut detail = ActDetail::default();
+                let mut act_type = act_type_from_value(a.get("type"));
+
+                if let Some(d) = a.get("tower_detail").filter(|v| v.is_object()) {
+                    if act_type.is_empty() {
+                        act_type = "ActTypeTower".into();
+                    }
+                    detail.has_detail = true;
+                    detail.is_unlock = d.get("is_unlock").and_then(|v| v.as_bool()).unwrap_or(true);
+                    detail.max_star = i64_of(d, "max_star") as i32;
+                    detail.total_star = i64_of(d, "total_star") as i32;
+                }
+                if let Some(d) = a.get("role_combat_detail").filter(|v| v.is_object()) {
+                    if act_type.is_empty() {
+                        act_type = "ActTypeRoleCombat".into();
+                    }
+                    detail.has_detail = true;
+                    detail.is_unlock = d.get("is_unlock").and_then(|v| v.as_bool()).unwrap_or(true);
+                    detail.max_round_id = i64_of(d, "max_round_id") as i32;
+                }
+                if let Some(d) = a.get("hard_challenge_detail").filter(|v| v.is_object()) {
+                    if act_type.is_empty() {
+                        act_type = "ActTypeHardChallenge".into();
+                    }
+                    detail.has_detail = true;
+                    detail.is_unlock = d.get("is_unlock").and_then(|v| v.as_bool()).unwrap_or(true);
+                    if let Some(sub) = d.get("sub").filter(|v| v.is_object()) {
+                        let secs = i64_of(sub, "seconds");
+                        detail.sub_end_timestamp = if secs > 0 { fetched_at + secs } else { 0 };
+                        detail.sub_x = i64_of(sub, "x") as i32;
+                        detail.sub_y = i64_of(sub, "y") as i32;
+                    }
+                }
+                if let Some(d) = a.get("double_detail").filter(|v| v.is_object()) {
+                    if act_type.is_empty() {
+                        act_type = "ActTypeDouble".into();
+                    }
+                    detail.has_detail = true;
+                    detail.left = i64_of(d, "left") as i32;
+                    detail.total = i64_of(d, "total") as i32;
+                }
+                if let Some(d) = a.get("explore_detail").filter(|v| v.is_object()) {
+                    if act_type.is_empty() {
+                        act_type = "ActTypeExplore".into();
+                    }
+                    detail.has_detail = true;
+                    detail.explore_percent = i64_of(d, "explore_percent") as i32;
+                }
+                if let Some(d) = a.get("liben_detail").filter(|v| v.is_object()) {
+                    if act_type.is_empty() {
+                        act_type = "ActTypeLiBen".into();
+                    }
+                    detail.has_detail = true;
+                    detail.progress = i64_of(d, "progress") as i32;
+                    detail.total = i64_of(d, "total") as i32;
+                }
+                if let Some(d) = a.get("sign_in_detail").filter(|v| v.is_object()) {
+                    if act_type.is_empty() {
+                        act_type = "ActTypeSignIn".into();
+                    }
+                    detail.has_detail = true;
+                    detail.progress = i64_of(d, "progress") as i32;
+                    detail.total = i64_of(d, "total") as i32;
+                }
+
+                let mut rewards = Vec::new();
+                if let Some(arr) = a.get("reward_list").and_then(|v| v.as_array()) {
+                    for r in arr {
+                        rewards.push(ActRewardItem {
+                            name: str_of(r, &["name"]),
+                            icon: str_of(r, &["icon"]),
+                            num: i64_of(r, "num") as i32,
+                            rarity: parse_rarity_value(r.get("rarity")),
+                        });
+                    }
+                }
+
+                let name = str_of(a, &["name"]);
+                if name.is_empty() {
+                    continue;
+                }
+                acts.push(ActEntry {
+                    id: i64_of(a, "id"),
+                    name,
+                    act_type,
+                    start_timestamp: i64_of(a, "start_timestamp"),
+                    end_timestamp: i64_of(a, "end_timestamp"),
+                    countdown_seconds: i64_of(a, "countdown_seconds"),
+                    status: i64_of(a, "status") as i32,
+                    desc: str_of(a, &["desc", "description"]),
+                    rewards,
+                    detail,
+                });
+            }
+        }
+    }
+
+    ActCalendarData {
+        fetched_at,
+        pools,
+        acts,
+    }
+}
+
+/// 获取完整活动日历（卡池排期 + 活动列表），与原版 `GameRecordClient.GetActCalendarAsync` 一致：
+/// POST JSON `{"role_id": uid, "server": region}` + Gen2 DS (X4)。
+pub fn fetch_act_calendar_data(acc: &HoyolabAccount) -> AppResult<ActCalendarData> {
+    let body = serde_json::json!({
+        "role_id": acc.uid,
+        "server": acc.region(),
+    });
+    let data = acc.post_game_record(
         "https://api-takumi-record.mihoyo.com/game_record/app/genshin/api/act_calendar",
         "https://bbs-api-os.hoyolab.com/game_record/app/genshin/api/act_calendar",
+        &body,
+        &[],
     )?;
-    let arr = data
-        .get("act_list")
-        .and_then(|v| v.as_array())
-        .or_else(|| data.get("list").and_then(|v| v.as_array()))
-        .cloned()
-        .unwrap_or_default();
-    let mut out = Vec::new();
-    for a in arr {
-        let name = str_of(&a, &["name"]);
-        let act_type = str_of(&a, &["type_name", "type", "act_type"]);
-        let start_ts = a
-            .get("start_timestamp_sec")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| str_of(&a, &["start_timestamp_sec"]));
-        let end_ts = a
-            .get("end_timestamp_sec")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| str_of(&a, &["end_timestamp_sec"]));
-        let fmt_ts = |raw: &str| -> String {
-            raw.parse::<i64>()
-                .ok()
-                .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
-                .map(|d| {
-                    d.with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
-                        .format("%m-%d %H:%M")
-                        .to_string()
+    Ok(parse_act_calendar_data(&data))
+}
+
+/// 兼容旧调用：仅返回活动日历表格行。
+pub fn fetch_act_calendar(acc: &HoyolabAccount) -> AppResult<Vec<CalendarActivity>> {
+    Ok(fetch_act_calendar_data(acc)?.to_activities())
+}
+
+fn demo_pool_items(names: &[&str], is_weapon: bool) -> Vec<CardPoolItemView> {
+    let store = crate::metadata::MetadataStore::get();
+    names
+        .iter()
+        .filter_map(|n| {
+            if is_weapon {
+                store.weapon_by_name(n).map(|w| CardPoolItemView {
+                    id: w.id,
+                    name: w.name.clone(),
+                    icon: format!("https://enka.network/ui/{}.png", w.icon_file),
+                    rarity: w.rarity,
                 })
-                .unwrap_or_else(|| raw.to_string())
-        };
-        out.push(CalendarActivity {
-            name,
-            activity_type: act_type,
-            start_time: fmt_ts(&start_ts),
-            end_time: fmt_ts(&end_ts),
-            desc: str_of(&a, &["description"]),
-        });
+            } else {
+                store.avatar_by_name(n).map(|a| CardPoolItemView {
+                    id: a.id,
+                    name: a.name.clone(),
+                    icon: format!("https://enka.network/ui/{}.png", a.icon_file),
+                    rarity: a.rarity,
+                })
+            }
+        })
+        .collect()
+}
+
+fn demo_reward(name: &str, item_id: u32, num: i32) -> ActRewardItem {
+    ActRewardItem {
+        name: name.into(),
+        icon: format!("https://enka.network/ui/UI_ItemIcon_{item_id}.png"),
+        num,
+        rarity: 5,
     }
-    Ok(out)
+}
+
+/// 演示用活动日历（时间基于当前时刻动态生成，卡池与活动内容对应原版截图示例）。
+pub fn demo_act_calendar() -> ActCalendarData {
+    let now = chrono::Utc::now().timestamp();
+    let day = 86_400i64;
+    let hour = 3_600i64;
+    let mk_act = |id: i64,
+                  name: &str,
+                  act_type: &str,
+                  start_offset: i64,
+                  end_offset: i64,
+                  status: i32,
+                  desc: &str,
+                  rewards: Vec<ActRewardItem>,
+                  detail: ActDetail| ActEntry {
+        id,
+        name: name.into(),
+        act_type: act_type.into(),
+        start_timestamp: now + start_offset,
+        end_timestamp: now + end_offset,
+        countdown_seconds: end_offset.max(0),
+        status,
+        desc: desc.into(),
+        rewards,
+        detail,
+    };
+
+    let pools = vec![
+        ActCardPool {
+            pool_id: 1,
+            version_name: "7.3".into(),
+            pool_name: "角色活动祈愿".into(),
+            pool_type: 1,
+            items: demo_pool_items(&["芙宁娜", "胡桃", "莱欧斯利", "砂糖"], false),
+            start_timestamp: now - 9 * day,
+            end_timestamp: now + (10 * day + 23 * hour),
+            countdown_seconds: 10 * day + 23 * hour,
+            pool_status: 2,
+        },
+        ActCardPool {
+            pool_id: 2,
+            version_name: "7.3".into(),
+            pool_name: "角色活动祈愿 - 2".into(),
+            pool_type: 1,
+            items: demo_pool_items(&["那维莱特", "芙宁娜", "莱欧斯利", "砂糖"], false),
+            start_timestamp: now - 9 * day,
+            end_timestamp: now + (10 * day + 23 * hour),
+            countdown_seconds: 10 * day + 23 * hour,
+            pool_status: 2,
+        },
+        ActCardPool {
+            pool_id: 3,
+            version_name: "7.3".into(),
+            pool_name: "武器活动祈愿".into(),
+            pool_type: 2,
+            items: demo_pool_items(
+                &[
+                    "静水流涌之辉",
+                    "护摩之杖",
+                    "祭礼剑",
+                    "匣里灭辰",
+                    "西风长枪",
+                    "流浪乐章",
+                ],
+                true,
+            ),
+            start_timestamp: now - 9 * day,
+            end_timestamp: now + (10 * day + 23 * hour),
+            countdown_seconds: 10 * day + 23 * hour,
+            pool_status: 2,
+        },
+    ];
+
+    let acts = vec![
+        mk_act(
+            101,
+            "渊月螺旋",
+            "ActTypeTower",
+            -5 * day,
+            21 * day + 9 * hour,
+            2,
+            "深境螺旋第 12 期",
+            vec![demo_reward("原石", 201, 800)],
+            ActDetail {
+                has_detail: true,
+                is_unlock: true,
+                max_star: 36,
+                total_star: 18,
+                ..Default::default()
+            },
+        ),
+        mk_act(
+            102,
+            "幻想真境剧诗",
+            "ActTypeRoleCombat",
+            -20 * day,
+            6 * day + 9 * hour,
+            2,
+            "幻想真境剧诗",
+            vec![demo_reward("原石", 201, 1000)],
+            ActDetail {
+                has_detail: true,
+                is_unlock: true,
+                max_round_id: 0,
+                ..Default::default()
+            },
+        ),
+        mk_act(
+            103,
+            "幽境危战 · 霜锋之役",
+            "ActTypeHardChallenge",
+            -2 * day,
+            30 * day,
+            2,
+            "幽境危战高难挑战",
+            vec![demo_reward("原石", 201, 450)],
+            ActDetail {
+                has_detail: true,
+                is_unlock: true,
+                sub_end_timestamp: now + 7 * day + 9 * hour,
+                sub_x: 1200,
+                sub_y: 1200,
+                ..Default::default()
+            },
+        ),
+        mk_act(
+            104,
+            "详寻殊异之理",
+            "ActTypeOther",
+            -6 * day,
+            2 * day + 9 * hour,
+            2,
+            "版本主题活动",
+            vec![demo_reward("原石", 201, 420)],
+            ActDetail::default(),
+        ),
+        mk_act(
+            105,
+            "铸境研炼 · 奕思巧战",
+            "ActTypeOther",
+            -5 * day,
+            32 * day + 12 * hour,
+            2,
+            "七圣召唤铸境研炼活动",
+            vec![demo_reward("摩拉", 202, 8000)],
+            ActDetail::default(),
+        ),
+        mk_act(
+            106,
+            "地脉移涌",
+            "ActTypeDouble",
+            -2 * day,
+            6 * day + 9 * hour,
+            2,
+            "挑战地脉衍出消耗原粹树脂享双倍奖励",
+            vec![demo_reward("原石", 201, 60)],
+            ActDetail {
+                has_detail: true,
+                left: 3,
+                total: 3,
+                ..Default::default()
+            },
+        ),
+    ];
+
+    ActCalendarData {
+        fetched_at: now,
+        pools,
+        acts,
+    }
 }
 
 pub fn demo_calendar() -> Vec<CalendarActivity> {
-    vec![
-        CalendarActivity {
-            name: "地脉移涌".into(),
-            activity_type: "双倍地脉".into(),
-            start_time: "12-25 04:00".into(),
-            end_time: "01-01 03:59".into(),
-            desc: "挑战地脉衍出消耗原粹树脂享双倍奖励".into(),
-        },
-        CalendarActivity {
-            name: "幽境危战·新一期".into(),
-            activity_type: "高难挑战".into(),
-            start_time: "12-28 10:00".into(),
-            end_time: "01-18 03:59".into(),
-            desc: "多阶段首领挑战".into(),
-        },
-        CalendarActivity {
-            name: "深境螺旋 第 12 期".into(),
-            activity_type: "深境螺旋".into(),
-            start_time: "01-01 04:00".into(),
-            end_time: "01-16 03:59".into(),
-            desc: "渊月祝福更新".into(),
-        },
-    ]
+    demo_act_calendar().to_activities()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_real_ledger_day_and_month_data_shape() {
+        let data = json!({
+            "uid": 104430566,
+            "region": "cn_gf01",
+            "month": 12,
+            "day_data": {
+                "current_primogems": 120,
+                "current_mora": 45000,
+                "last_primogems": 60,
+                "last_mora": 30000
+            },
+            "month_data": {
+                "current_primogems": 6218,
+                "current_mora": 5390348,
+                "last_primogems": 5000,
+                "last_mora": 4000000,
+                "primogems_rate": 24,
+                "mora_rate": 35,
+                "group_by": [
+                    { "action": "每日活跃", "action_id": 1, "num": 1800, "percent": 28 },
+                    { "action": "深境螺旋", "action_id": 2, "num": 800, "percent": 13 }
+                ]
+            }
+        });
+        let report = parse_ledger(&data, 1);
+        assert_eq!(report.month, 12);
+        assert_eq!(report.current_primogem, 6218);
+        assert_eq!(report.current_mora, 5_390_348);
+        assert_eq!(report.day_primogem, 120);
+        assert_eq!(report.day_mora, 45_000);
+        assert_eq!(report.primogem_rate, "24%");
+        assert_eq!(report.mora_rate, "35%");
+        assert_eq!(report.breakdown.len(), 2);
+        assert_eq!(report.breakdown[0].label, "每日活跃");
+        assert_eq!(report.breakdown[0].num, 1800);
+    }
+
+    #[test]
+    fn parses_real_act_calendar_shape_with_pools_and_acts() {
+        let data = json!({
+            "avatar_card_pool_list": [{
+                "pool_id": 101,
+                "version_name": "7.3",
+                "pool_name": "角色活动祈愿",
+                "pool_type": 1,
+                "avatars": [
+                    { "id": 10000089, "name": "芙宁娜", "icon": "https://example/furina.png", "rarity": 5, "element": "Water", "is_invisible": false },
+                    { "id": 10000046, "name": "胡桃", "icon": "https://example/hutao.png", "rarity": 5, "element": "Fire", "is_invisible": false },
+                    { "id": 99999999, "name": "隐藏角色", "icon": "", "rarity": 4, "is_invisible": true }
+                ],
+                "weapon": [],
+                "start_timestamp": 1797462000i64,
+                "end_timestamp": 1799152740i64,
+                "countdown_seconds": 942300,
+                "pool_status": 2
+            }],
+            "weapon_card_pool_list": [{
+                "pool_id": 102,
+                "version_name": "7.3",
+                "pool_name": "武器活动祈愿",
+                "pool_type": 2,
+                "avatars": [],
+                "weapon": [
+                    { "id": 11515, "name": "静水流涌之辉", "icon": "https://example/sword.png", "rarity": 5 }
+                ],
+                "start_timestamp": 1797462000i64,
+                "end_timestamp": 1799152740i64,
+                "countdown_seconds": 942300,
+                "pool_status": 2
+            }],
+            "fixed_act_list": [{
+                "id": 1,
+                "name": "渊月螺旋",
+                "type": "ActTypeTower",
+                "start_timestamp": 1797384000i64,
+                "end_timestamp": 1800000000i64,
+                "countdown_seconds": 1800000,
+                "status": 2,
+                "desc": "深境螺旋",
+                "reward_list": [{ "name": "原石", "icon": "https://example/primogem.png", "num": 800, "rarity": 5 }],
+                "tower_detail": { "is_unlock": true, "max_star": 36, "total_star": 18, "has_data": true }
+            }],
+            "act_list": [{
+                "id": 2,
+                "name": "幽境危战·霜锋之役",
+                "type": "ActTypeHardChallenge",
+                "start_timestamp": 1797991200i64,
+                "end_timestamp": 1801000000i64,
+                "countdown_seconds": 600000,
+                "status": 2,
+                "desc": "危战",
+                "reward_list": [{ "name": "原石", "icon": "https://example/primogem.png", "num": 450, "rarity": 5 }],
+                "hard_challenge_detail": { "is_unlock": true, "difficulty": 5, "second": 1, "icon": "", "sub": { "seconds": 600000, "x": 1200, "y": 1200 } }
+            }]
+        });
+        let cal = parse_act_calendar_data(&data);
+        assert_eq!(cal.pools.len(), 2);
+        assert_eq!(cal.pools[0].pool_name, "角色活动祈愿");
+        assert_eq!(cal.pools[0].version_name, "7.3");
+        assert_eq!(
+            cal.pools[0].items.len(),
+            2,
+            "invisible avatars must be skipped"
+        );
+        assert_eq!(cal.pools[0].items[0].name, "芙宁娜");
+        assert_eq!(cal.pools[0].items[0].rarity, 5);
+        assert_eq!(cal.pools[1].items.len(), 1);
+        assert_eq!(cal.acts.len(), 2);
+        let tower = &cal.acts[0];
+        assert_eq!(tower.name, "渊月螺旋");
+        assert!(tower.act_type.contains("Tower"));
+        assert_eq!(tower.detail.total_star, 18);
+        assert_eq!(tower.detail.max_star, 36);
+        let hard = &cal.acts[1];
+        assert_eq!(hard.detail.sub_x, 1200);
+        assert_eq!(hard.detail.sub_y, 1200);
+        assert!(hard.detail.sub_end_timestamp > cal.fetched_at);
+        assert_eq!(hard.rewards[0].num, 450);
+        let rows = cal.to_activities();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].activity_type, "深境螺旋");
+    }
+
+    #[test]
+    fn demo_act_calendar_is_consistent() {
+        let cal = demo_act_calendar();
+        assert_eq!(cal.pools.len(), 3);
+        assert!(cal.pools[0].items.len() >= 4);
+        assert_eq!(cal.acts.len(), 6);
+        assert_eq!(cal.acts[0].name, "渊月螺旋");
+        assert_eq!(cal.acts[0].detail.total_star, 18);
+        assert!(!cal.to_activities().is_empty());
+    }
 }

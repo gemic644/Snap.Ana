@@ -93,8 +93,10 @@ impl HutaoApp {
                         0 => self.bridge.start_fetch_abyss(ui.waker(), acc, abyss_type),
                         1 => self.bridge.start_fetch_role_combat(ui.waker(), acc),
                         2 => self.bridge.start_fetch_hard_challenge(ui.waker(), acc),
-                        3 => self.bridge.start_fetch_ledger(ui.waker(), acc, month),
-                        _ => self.bridge.start_fetch_calendar(ui.waker(), acc),
+                        3 => self
+                            .bridge
+                            .start_fetch_ledger(ui.waker(), acc, month, false),
+                        _ => self.bridge.start_fetch_calendar(ui.waker(), acc, false),
                     }
                 }
                 Err(msg) => {

@@ -45,6 +45,9 @@ pub struct AvatarMeta {
     pub icon_file: String,
     #[serde(default)]
     pub icon_enka: String,
+    /// 生日，格式 `MMDD`（如 `0715` 表示 7 月 15 日），来自 genshin-db birthdaymmdd。
+    #[serde(default)]
+    pub birthday_mmdd: String,
     #[serde(default)]
     pub costs: HashMap<String, Vec<CostEntry>>,
 }
@@ -249,6 +252,15 @@ impl MetadataStore {
 
     pub fn achievements(&self) -> &[AchievementMeta] {
         &self.achievements
+    }
+
+    /// 返回指定公历月日过生日的角色列表（`birthday_mmdd` 如 `0715`）。
+    pub fn avatars_with_birthday(&self, month: u32, day: u32) -> Vec<&AvatarMeta> {
+        let key = format!("{month:02}{day:02}");
+        self.avatars
+            .iter()
+            .filter(|a| a.birthday_mmdd == key)
+            .collect()
     }
 
     pub fn avatar_by_id(&self, id: u32) -> Option<&AvatarMeta> {

@@ -1,7 +1,6 @@
 mod icons;
 pub use icons::load_icon_cached;
 mod assets;
-mod page_account;
 mod page_achievements;
 mod page_backpack;
 mod page_characters;
@@ -10,6 +9,7 @@ mod page_endgame;
 mod page_feedback;
 mod page_gacha;
 mod page_home;
+pub use page_home::{MON_THU_MATERIALS, TUE_FRI_MATERIALS, WED_SAT_MATERIALS};
 mod page_launch;
 mod page_note;
 mod page_services;
@@ -18,6 +18,7 @@ mod page_unlocker;
 mod page_wiki;
 pub mod shots;
 
+use md5::Digest;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,7 +31,8 @@ use crate::config::{self, AppSettings};
 use crate::dailynote::DailyNote;
 use crate::gacha::{compute_all_summaries, FetchProgress, WishSummary};
 use crate::game_record::{
-    CalendarActivity, HardChallengeReport, LedgerReport, RoleCombatReport, SpiralAbyssReport,
+    ActCalendarData, CalendarActivity, HardChallengeReport, LedgerReport, RoleCombatReport,
+    SpiralAbyssReport,
 };
 use crate::injector::{InjectionStatus, UnlockerOptions};
 use crate::interchange::AchievementArchive;
@@ -54,7 +56,6 @@ pub enum Page {
     Cultivation,
     DailyNote,
     Services,
-    Account,
     Launch,
     Unlocker,
     Plugins,
@@ -71,7 +72,6 @@ pub enum GachaTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavKey {
     Home,
-    Passport,
     Feedback,
     Plugin,
     Launch,
@@ -96,7 +96,6 @@ impl NavKey {
     fn from_page(page: Page, endgame_tab: usize, wiki_tab: usize) -> Option<Self> {
         match page {
             Page::Home => Some(Self::Home),
-            Page::Account => Some(Self::Passport),
             Page::Feedback => Some(Self::Feedback),
             Page::Plugins => Some(Self::Plugin),
             Page::Launch => Some(Self::Launch),
@@ -124,7 +123,6 @@ impl NavKey {
     pub fn apply_to(self, app: &mut HutaoApp) {
         match self {
             Self::Home => app.page = Page::Home,
-            Self::Passport => app.page = Page::Account,
             Self::Feedback => app.page = Page::Feedback,
             Self::Plugin => app.page = Page::Plugins,
             Self::Launch => app.page = Page::Launch,
@@ -224,7 +222,13 @@ pub struct HutaoApp {
     pub ledger_report: Option<LedgerReport>,
     pub ledger_month: i64,
     pub calendar_items: Vec<CalendarActivity>,
+    pub act_calendar: Option<ActCalendarData>,
     pub game_record_loading: bool,
+    pub home_calendar_loading: bool,
+    pub home_ledger_loading: bool,
+    pub home_profile_loading: bool,
+    pub home_auto_loaded_for: Option<String>,
+    pub home_auto_error: Option<String>,
 
     // 角色面板与评分
     pub char_list: Vec<CharacterSummary>,
@@ -309,10 +313,14 @@ pub struct HutaoApp {
     pub sidebar_expanded: bool,
     pub selected_wiki_data_tab: usize,
     pub endgame_nav_target_tab: Option<usize>,
-    pub show_user_switcher: bool,
     pub show_bg_tasks_panel: bool,
     pub feedback_report: String,
     pub feedback_export_requested: bool,
+    // 原版反馈中心：搜索框、设备信息折叠、功能指南折叠
+    pub feedback_search: String,
+    pub feedback_device_id: String,
+    pub feedback_info_open: bool,
+    pub feedback_guide_open: bool,
     pub launch_count: i64,
     pub theme_needs_reapply: bool,
     pub nav_sel: NavKey,
@@ -326,7 +334,13 @@ pub struct HutaoApp {
 
 impl HutaoApp {
     pub fn new(db: Arc<Database>, settings: AppSettings) -> Self {
-        let note = config::load_daily_note_cache(&db);
+        let mut note = config::load_daily_note_cache(&db);
+        if let Some(n) = &note {
+            let uid = settings.uid_input.trim();
+            if !uid.is_empty() && n.uid != uid {
+                note = None;
+            }
+        }
         let unlocker_options = settings.unlocker.clone();
         let initial_playtime = db
             .with_conn(crate::launcher::extras::playtime_stats)
@@ -380,7 +394,13 @@ impl HutaoApp {
                 .parse()
                 .unwrap_or(12),
             calendar_items: Vec::new(),
+            act_calendar: None,
             game_record_loading: false,
+            home_calendar_loading: false,
+            home_ledger_loading: false,
+            home_profile_loading: false,
+            home_auto_loaded_for: None,
+            home_auto_error: None,
 
             char_list: Vec::new(),
             char_details: Vec::new(),
@@ -456,14 +476,17 @@ impl HutaoApp {
 
             home_ann_auto_loaded: false,
             home_calendar_day_offset: 0,
-            home_ann_tab: 1,
+            home_ann_tab: 0,
             sidebar_expanded: true,
             selected_wiki_data_tab: 0,
             endgame_nav_target_tab: None,
-            show_user_switcher: false,
             show_bg_tasks_panel: false,
             feedback_report: String::new(),
             feedback_export_requested: false,
+            feedback_search: String::new(),
+            feedback_device_id: String::new(),
+            feedback_info_open: true,
+            feedback_guide_open: false,
             launch_count: 1,
             theme_needs_reapply: false,
             nav_sel: NavKey::Home,
@@ -518,6 +541,75 @@ impl HutaoApp {
         }
     }
 
+    /// 当前用于首页账号卡片的 UID（优先设置中的账号 UID，其次本地祈愿档案 UID）。
+    pub fn account_uid(&self) -> Option<String> {
+        let uid = self.settings.uid_input.trim();
+        if !uid.is_empty() {
+            Some(uid.to_string())
+        } else {
+            self.uid_filter.clone().filter(|u| !u.trim().is_empty())
+        }
+    }
+
+    /// 首页账号数据自动加载键：UID + Cookie 摘要（任一变化时重新拉取）。
+    pub fn home_auto_key(&self) -> Option<String> {
+        let uid = self.settings.uid_input.trim();
+        let cookie = self.settings.cookie.trim();
+        if uid.is_empty() || cookie.is_empty() {
+            None
+        } else {
+            Some(format!("{uid}:{:x}", md5::Md5::digest(cookie.as_bytes())))
+        }
+    }
+
+    /// 触发首页真实数据后台刷新（便笺 / 活动日历 / 札记 / 签到 / 玩家概览），全部静默执行不弹 toast。
+    /// 返回 true 表示已发起请求；false 表示未满足账号凭据条件或处于离线模式。
+    pub fn trigger_home_fetch(&mut self, waker: cpui::Waker) -> bool {
+        if self.offline_mode {
+            return false;
+        }
+        let Ok(acc) = self.build_hoyolab_account() else {
+            return false;
+        };
+        let uid = self.settings.uid_input.trim().to_string();
+        let cookie = self.settings.cookie.trim().to_string();
+        if uid.is_empty() || cookie.is_empty() {
+            return false;
+        }
+        let month = if (1..=12).contains(&self.ledger_month) {
+            self.ledger_month as u32
+        } else {
+            chrono::Local::now()
+                .format("%-m")
+                .to_string()
+                .parse()
+                .unwrap_or(12)
+        };
+        self.note_loading = true;
+        self.sign_in_loading = true;
+        self.home_calendar_loading = true;
+        self.home_ledger_loading = true;
+        self.home_profile_loading = true;
+        self.game_record_loading = true;
+        self.home_auto_error = None;
+        self.bridge
+            .start_fetch_note(waker.clone(), uid, cookie, false, true);
+        self.bridge
+            .start_fetch_calendar(waker.clone(), acc.clone(), true);
+        self.bridge
+            .start_fetch_ledger(waker.clone(), acc.clone(), month, true);
+        self.bridge
+            .start_query_sign_in(waker.clone(), acc.clone(), true);
+        self.bridge.start_fetch_player_index(waker, acc, true);
+        true
+    }
+
+    fn record_home_auto_error(&mut self, e: &crate::error::AppError) {
+        if self.home_auto_error.is_none() {
+            self.home_auto_error = Some(e.to_string());
+        }
+    }
+
     pub fn save_settings(&mut self) {
         self.settings.unlocker = self.unlocker_options.clone();
         let _ = self.settings.save(&self.db);
@@ -535,9 +627,11 @@ impl HutaoApp {
         self.hard_challenge_report = Some(crate::game_record::demo_hard_challenge());
         self.ledger_report = Some(crate::game_record::demo_ledger());
         self.calendar_items = crate::game_record::demo_calendar();
+        self.act_calendar = Some(crate::game_record::demo_act_calendar());
         self.char_details = crate::account::demo_character_details();
         self.char_list = crate::account::demo_characters();
         self.player_profile = Some(crate::account::demo_profile());
+        self.home_auto_loaded_for = None;
         self.sign_in_status = Some(crate::signin::demo_sign_in());
         self.announcements = crate::announcement::demo_announcements();
         if let Some(first) = self.announcements.first() {
@@ -636,7 +730,7 @@ impl HutaoApp {
                             .duration(Duration::from_secs(8));
                     }
                 },
-                TaskEvent::NoteFetched(res) => {
+                TaskEvent::NoteFetched { res, quiet } => {
                     self.note_loading = false;
                     match res {
                         Ok(note) => {
@@ -646,13 +740,19 @@ impl HutaoApp {
                                 self.save_settings();
                             }
                             self.note = Some(note);
-                            ui.toast("实时便笺已更新").success();
+                            if !quiet {
+                                ui.toast("实时便笺已更新").success();
+                            }
                         }
                         Err(e) => {
-                            ui.toast("实时便笺获取失败")
-                                .description(e.to_string())
-                                .danger()
-                                .duration(Duration::from_secs(10));
+                            if quiet {
+                                self.record_home_auto_error(&e);
+                            } else {
+                                ui.toast("实时便笺获取失败")
+                                    .description(e.to_string())
+                                    .danger()
+                                    .duration(Duration::from_secs(10));
+                            }
                         }
                     }
                 }
@@ -744,32 +844,47 @@ impl HutaoApp {
                         }
                     }
                 }
-                TaskEvent::LedgerLoaded(res) => {
+                TaskEvent::LedgerLoaded { res, quiet } => {
                     self.game_record_loading = false;
+                    self.home_ledger_loading = false;
                     match res {
                         Ok(r) => {
                             self.ledger_report = Some(r);
-                            ui.toast("旅行者札记已更新").success();
+                            if !quiet {
+                                ui.toast("旅行者札记已更新").success();
+                            }
                         }
                         Err(e) => {
-                            ui.toast("札记查询失败")
-                                .description(e.to_string())
-                                .danger()
-                                .duration(Duration::from_secs(8));
+                            if quiet {
+                                self.record_home_auto_error(&e);
+                            } else {
+                                ui.toast("札记查询失败")
+                                    .description(e.to_string())
+                                    .danger()
+                                    .duration(Duration::from_secs(8));
+                            }
                         }
                     }
                 }
-                TaskEvent::CalendarLoaded(res) => {
+                TaskEvent::CalendarLoaded { res, quiet } => {
                     self.game_record_loading = false;
+                    self.home_calendar_loading = false;
                     match res {
-                        Ok(items) => {
-                            self.calendar_items = items;
-                            ui.toast("活动日历已更新").success();
+                        Ok(data) => {
+                            self.calendar_items = data.to_activities();
+                            self.act_calendar = Some(data);
+                            if !quiet {
+                                ui.toast("活动日历已更新").success();
+                            }
                         }
                         Err(e) => {
-                            ui.toast("活动日历查询失败")
-                                .description(e.to_string())
-                                .danger();
+                            if quiet {
+                                self.record_home_auto_error(&e);
+                            } else {
+                                ui.toast("活动日历查询失败")
+                                    .description(e.to_string())
+                                    .danger();
+                            }
                         }
                     }
                 }
@@ -785,7 +900,8 @@ impl HutaoApp {
                     self.combat_report = Some(combat);
                     self.hard_challenge_report = Some(hard);
                     self.ledger_report = Some(ledger);
-                    self.calendar_items = calendar;
+                    self.calendar_items = calendar.to_activities();
+                    self.act_calendar = Some(calendar);
                     ui.toast("已载入终局玩法演示数据").success();
                 }
 
@@ -809,18 +925,27 @@ impl HutaoApp {
                         }
                     }
                 }
-                TaskEvent::PlayerProfileLoaded(res) => match res {
-                    Ok(p) => {
-                        ui.toast(format_args!("账号 {} 信息已加载", p.nickname))
-                            .success();
-                        self.player_profile = Some(p);
+                TaskEvent::PlayerProfileLoaded { res, quiet } => {
+                    self.home_profile_loading = false;
+                    match res {
+                        Ok(p) => {
+                            if !quiet {
+                                ui.toast(format_args!("账号 {} 信息已加载", p.nickname))
+                                    .success();
+                            }
+                            self.player_profile = Some(p);
+                        }
+                        Err(e) => {
+                            if quiet {
+                                self.record_home_auto_error(&e);
+                            } else {
+                                ui.toast("账号概览查询失败")
+                                    .description(e.to_string())
+                                    .danger();
+                            }
+                        }
                     }
-                    Err(e) => {
-                        ui.toast("账号概览查询失败")
-                            .description(e.to_string())
-                            .danger();
-                    }
-                },
+                }
 
                 TaskEvent::QrCreated(res) => {
                     self.qr_loading = false;
@@ -865,6 +990,7 @@ impl HutaoApp {
                                         }
                                     }
                                     self.save_settings();
+                                    self.home_auto_loaded_for = None;
                                     self.qr_session = None;
                                 }
                             }
@@ -875,17 +1001,23 @@ impl HutaoApp {
                     }
                 }
 
-                TaskEvent::SignInQueried(res) => {
+                TaskEvent::SignInQueried { res, quiet } => {
                     self.sign_in_loading = false;
                     match res {
                         Ok(s) => {
                             self.sign_in_status = Some(s);
-                            ui.toast("签到状态已更新").success();
+                            if !quiet {
+                                ui.toast("签到状态已更新").success();
+                            }
                         }
                         Err(e) => {
-                            ui.toast("签到状态查询失败")
-                                .description(e.to_string())
-                                .danger();
+                            if quiet {
+                                self.record_home_auto_error(&e);
+                            } else {
+                                ui.toast("签到状态查询失败")
+                                    .description(e.to_string())
+                                    .danger();
+                            }
                         }
                     }
                 }
@@ -1069,6 +1201,10 @@ impl HutaoApp {
             || self.note_loading
             || self.game_record_loading
             || self.char_loading
+            || self.sign_in_loading
+            || self.home_calendar_loading
+            || self.home_ledger_loading
+            || self.home_profile_loading
         {
             ui.request_repaint_after(Duration::from_millis(300));
         }
@@ -1110,6 +1246,7 @@ impl HutaoApp {
                     self.settings.uid_input.trim().to_string(),
                     self.settings.cookie.trim().to_string(),
                     false,
+                    true,
                 );
             }
         }
@@ -1139,8 +1276,6 @@ impl HutaoApp {
                 if self.sidebar_expanded {
                     ui.sidebar_item(&mut sel, NavKey::Home, "主页")
                         .icon(assets::icon_source("nav:home"));
-                    ui.sidebar_item(&mut sel, NavKey::Passport, "胡桃通行证")
-                        .icon(assets::icon_source("nav:passport"));
                     ui.sidebar_item(&mut sel, NavKey::Feedback, "反馈中心")
                         .icon(assets::icon_source("nav:feedback"));
                     ui.sidebar_item(&mut sel, NavKey::Plugin, "插件管理")
@@ -1180,7 +1315,6 @@ impl HutaoApp {
                 } else {
                     for (k, key_s, label_s) in [
                         (NavKey::Home, "nav:home", "主页"),
-                        (NavKey::Passport, "nav:passport", "胡桃通行证"),
                         (NavKey::Launch, "nav:launch", "启动游戏"),
                         (NavKey::Gacha, "nav:gacha", "祈愿记录"),
                         (NavKey::Achievements, "nav:achievement", "成就管理"),
@@ -1239,7 +1373,13 @@ impl HutaoApp {
                         })
                         .1;
                     if user_card.clicked() {
-                        ui.open_dialog("user-switcher-dialog");
+                        ui.open_dialog("hoyolab-login");
+                        if self.qr_session.is_none() && !self.qr_loading && !self.offline_mode {
+                            self.qr_loading = true;
+                            self.qr_bitmap = None;
+                            self.qr_status_text = "正在向米哈游通行证服务器请求二维码...".into();
+                            self.bridge.start_create_qr(ui.waker(), false);
+                        }
                     }
                 }
 
@@ -1258,57 +1398,50 @@ impl HutaoApp {
 
     fn render_plugins_page(&mut self, ui: &mut Ui<'_>) {
         let root = crate::plugins::default_plugins_dir();
-        ui.scroll().fill().p(20).gap(14).children(|ui| {
-            ui.card().w_fill().children(|ui| {
-                ui.row()
-                    .w_fill()
-                    .justify_between()
-                    .items_center()
-                    .children(|ui| {
-                        ui.heading("原生 Rust 插件管理");
-                        if ui
-                            .button("重新扫描插件目录")
-                            .primary()
-                            .icon(IconName::Refresh)
-                            .clicked()
-                        {
-                            self.plugin_list = crate::plugins::scan_plugins(&root);
-                            self.plugin_scan_note = format!("已扫描 {}", root.display());
-                        }
-                    });
-                ui.text(format_args!(
-                    "插件目录：{}（支持 manifest.json / plugin.toml + 原生 .dll 动态库）",
-                    root.display()
-                ))
-                .text_sm()
-                .muted();
-                if ui
-                    .button("在文件管理器中打开插件目录")
-                    .link()
-                    .small()
-                    .clicked()
-                {
-                    let _ = std::fs::create_dir_all(&root);
-                    #[cfg(windows)]
-                    {
-                        #[cfg(windows)]
-                        {
-                            use std::os::windows::process::CommandExt;
-                            let _ = std::process::Command::new("explorer")
-                                .arg(&root)
-                                .creation_flags(0x0800_0000)
-                                .spawn();
-                        }
-                    }
-                }
-                if !self.plugin_scan_note.is_empty() {
-                    ui.text(&self.plugin_scan_note).text_sm().muted();
-                }
+        let mut do_install = false;
+        let mut do_refresh = false;
+        let mut do_open_dir = false;
 
+        ui.scroll().fill().p(16).gap(16).children(|ui| {
+            // 工具栏：安装插件 / 刷新 / 打开插件目录 / 共 N 个插件
+            ui.card().w_fill().children(|ui| {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    if ui
+                        .button("安装插件")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .clicked()
+                    {
+                        do_install = true;
+                    }
+                    if ui
+                        .button("刷新")
+                        .outline()
+                        .icon(IconName::Refresh)
+                        .clicked()
+                    {
+                        do_refresh = true;
+                    }
+                    if ui
+                        .button("打开插件目录")
+                        .outline()
+                        .icon(IconName::FolderOpen)
+                        .clicked()
+                    {
+                        do_open_dir = true;
+                    }
+                    ui.text(format_args!("共 {} 个插件", self.plugin_list.len()))
+                        .text_sm()
+                        .muted();
+                });
+            });
+
+            // 插件列表 / 空态
+            ui.card().w_fill().children(|ui| {
                 if self.plugin_list.is_empty() {
-                    ui.empty("尚未发现已安装的插件")
+                    ui.empty("暂无插件")
                         .icon(IconName::Modules)
-                        .description("将插件文件夹放入上述 plugins 目录后点击“重新扫描插件目录”");
+                        .description("点击\"安装插件\"按钮来添加你的第一个插件");
                 } else {
                     let plugins_snapshot = self.plugin_list.clone();
                     for p in plugins_snapshot {
@@ -1344,23 +1477,244 @@ impl HutaoApp {
                     }
                 }
             });
+        });
 
-            ui.card().w_fill().children(|ui| {
-                ui.heading("原生插件 ABI 与原版 C# 插件兼容性");
-                ui.text(crate::plugins::plugin_abi_help_text())
-                    .text_sm()
-                    .muted()
-                    .selectable();
-                if ui
-                    .button("在 Python/Rust 中试用示例动态库扫描")
-                    .ghost()
-                    .small()
-                    .clicked()
-                {
-                    self.plugin_list = crate::plugins::scan_plugins(&root);
+        if do_install {
+            ui.show_file_dialog(
+                "plugin-install-dir",
+                cpui::FileDialog::open_folder().title("选择插件文件夹"),
+            );
+        }
+        if let Some(paths) = ui.file_dialog_result("plugin-install-dir") {
+            if let Some(src) = paths.first() {
+                match crate::plugins::install_plugin_dir(src, &root) {
+                    Ok(name) => {
+                        self.plugin_list = crate::plugins::scan_plugins(&root);
+                        ui.toast(format_args!("插件「{name}」安装成功")).success();
+                    }
+                    Err(e) => {
+                        ui.toast("安装插件失败").description(e).danger();
+                    }
                 }
+            }
+        }
+        if do_refresh {
+            let _ = std::fs::create_dir_all(&root);
+            self.plugin_list = crate::plugins::scan_plugins(&root);
+            self.plugin_scan_note = format!("已扫描 {}", root.display());
+        }
+        if do_open_dir {
+            let _ = std::fs::create_dir_all(&root);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("explorer")
+                    .arg(&root)
+                    .creation_flags(0x0800_0000)
+                    .spawn();
+            }
+        }
+    }
+
+    /// 左下角头像点击弹出的「米游社登录」对话框：
+    /// 扫码登录（二维码 + 状态轮询）、手动填写 UID / Cookie 凭据、玩家信息概览。
+    fn render_hoyolab_login_dialog(&mut self, ui: &mut Ui<'_>) {
+        if !ui.is_dialog_open("hoyolab-login") {
+            return;
+        }
+        let mut do_create_qr = false;
+        let mut do_start_poll = false;
+        let mut do_fetch_profile = false;
+        let mut do_demo_profile = false;
+
+        // 二维码定时轮询（用 qr_poll_in_flight 防 CPUI 同帧多次 ui() 重入）
+        if self.qr_session.is_some() {
+            let status_terminal = self.qr_status_text.starts_with("登录成功")
+                || self.qr_status_text.starts_with("二维码已过期")
+                || self.qr_status_text.starts_with("已取消");
+            if !status_terminal {
+                ui.request_repaint_after(Duration::from_millis(1500));
+                if self.qr_last_poll.elapsed() >= Duration::from_millis(1800)
+                    && !self.qr_poll_in_flight
+                    && !self.qr_loading
+                {
+                    do_start_poll = true;
+                }
+            }
+        }
+
+        let mut close = false;
+        ui.dialog("hoyolab-login").title("米游社登录").children(|ui| {
+            ui.column().w(820).gap(12).children(|ui| {
+                // ── 扫码登录 ──
+                ui.row().w_fill().justify_between().items_center().children(|ui| {
+                    ui.heading("扫码登录");
+                    ui.badge("免输 Cookie").success();
+                });
+                ui.text("使用米游社 App 扫描下方二维码，确认后即可自动换取并填入 Cookie。")
+                    .text_sm()
+                    .muted();
+                let border_c = ui.theme().border;
+                let bmp = self.qr_bitmap.clone().or_else(|| {
+                    self.qr_session
+                        .as_ref()
+                        .and_then(|s| cpui::Bitmap::from_png(&s.png_bytes).ok())
+                });
+                ui.row().w_fill().gap(16).items_start().children(|ui| {
+                    ui.column()
+                        .p(8)
+                        .rounded(8)
+                        .border(1, border_c)
+                        .w(220)
+                        .h(220)
+                        .center()
+                        .children(|ui| {
+                            if let Some(bmp) = &bmp {
+                                ui.image(bmp).size(200, 200).alt("登录二维码");
+                            } else if self.qr_loading {
+                                ui.spinner();
+                            } else {
+                                ui.text("点击下方按钮\n生成二维码").muted().text_sm();
+                            }
+                        });
+                    ui.column().w_fill().gap(8).children(|ui| {
+                        if ui.button(if self.qr_loading { "正在生成..." } else { "获取扫码登录二维码" })
+                            .primary()
+                            .icon(IconName::Smartphone)
+                            .disabled(self.qr_loading)
+                            .clicked()
+                        {
+                            do_create_qr = true;
+                        }
+                        if !self.qr_status_text.is_empty() {
+                            ui.text(&self.qr_status_text).text_sm().font_medium().line_clamp(5);
+                        }
+                        ui.text("扫码登录票据约 2 分钟内有效，过期请重新点击生成。")
+                            .text_sm()
+                            .muted();
+                    });
+                });
+
+                ui.separator();
+
+                // ── 手动填写凭据 ──
+                ui.text("手动填写账号凭据").font_semibold();
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text("UID").text_sm().muted();
+                    if ui
+                        .text_input(&mut self.settings.uid_input)
+                        .placeholder("例如 123456789")
+                        .w_fill()
+                        .mono()
+                        .changed()
+                    {
+                        self.save_settings();
+                    }
+                });
+                ui.text("米游社完整 Cookie（默认仅保留在内存）").text_sm().muted();
+                if ui
+                    .text_input(&mut self.settings.cookie)
+                    .placeholder("cookie_token_v2=...; account_mid_v2=...; account_id_v2=...")
+                    .password()
+                    .revealable()
+                    .w_fill()
+                    .changed()
+                {
+                    self.save_settings();
+                }
+                ui.row().w_fill().items_center().justify_between().children(|ui| {
+                    if ui
+                        .switch(&mut self.settings.remember_cookie, "在本机保存 Cookie（写入 AppData 本地文件）")
+                        .changed()
+                    {
+                        self.save_settings();
+                    }
+                    ui.row().gap(8).children(|ui| {
+                        if ui.button("清除 Cookie").outline().danger().small().clicked() {
+                            self.settings.cookie.clear();
+                            self.settings.remember_cookie = false;
+                            self.save_settings();
+                            ui.toast("已清除 Cookie").success();
+                        }
+                        if ui
+                            .button("打开通行证登录页获取 Cookie")
+                            .link()
+                            .small()
+                            .icon(IconName::ExternalLink)
+                            .clicked()
+                        {
+                            let _ = crate::launcher::open_url("https://user.mihoyo.com/");
+                        }
+                    });
+                });
+
+                ui.separator();
+
+                // ── 玩家信息概览 ──
+                ui.row().w_fill().justify_between().items_center().children(|ui| {
+                    ui.text("玩家信息概览").font_semibold();
+                    ui.row().gap(8).children(|ui| {
+                        if ui.button("查询概览").primary().small().icon(IconName::Refresh).clicked() {
+                            do_fetch_profile = true;
+                        }
+                        if ui.button("演示数据").outline().small().clicked() {
+                            do_demo_profile = true;
+                        }
+                    });
+                });
+                if let Some(p) = self.player_profile.clone() {
+                    ui.text(format!(
+                        "{} · UID {} · 冒险等阶 {} · 世界等级 {} · 成就 {} · 深渊 {}",
+                        p.nickname, p.uid, p.level, p.world_level, p.achievement_count, p.abyss_floor
+                    ))
+                    .text_sm();
+                } else {
+                    ui.text("尚未加载玩家档案：完成扫码登录或填写 Cookie 后点击“查询概览”，也可点击“演示数据”预览。")
+                        .text_sm()
+                        .muted();
+                }
+
+                ui.row().w_fill().justify_end().mt(4).children(|ui| {
+                    if ui.button("关闭").outline().clicked() {
+                        close = true;
+                    }
+                });
             });
         });
+
+        if close || ui.dialog_dismissed("hoyolab-login") {
+            ui.close_dialog("hoyolab-login");
+        }
+
+        if do_create_qr {
+            self.qr_loading = true;
+            self.qr_bitmap = None;
+            self.qr_session = None;
+            self.qr_status_text = "正在向米哈游通行证服务器请求二维码...".into();
+            self.bridge.start_create_qr(ui.waker(), false);
+        }
+        if do_start_poll {
+            if let Some(session) = self.qr_session.clone() {
+                self.qr_poll_in_flight = true;
+                self.qr_last_poll = Instant::now();
+                self.bridge.start_poll_qr(ui.waker(), session);
+            }
+        }
+        if do_fetch_profile {
+            match self.build_hoyolab_account() {
+                Ok(acc) => {
+                    self.injection_status_text = "正在查询玩家概览...".into();
+                    self.bridge.start_fetch_player_index(ui.waker(), acc, false);
+                    ui.toast("正在查询玩家概览...").primary();
+                }
+                Err(e) => {
+                    ui.toast("请先完善 UID 与 Cookie").description(e).warning();
+                }
+            }
+        }
+        if do_demo_profile {
+            self.bridge.start_fetch_demo_player_index(ui.waker());
+        }
     }
 }
 
@@ -1562,7 +1916,6 @@ impl App for HutaoApp {
                                 Page::Services => {
                                     ("签到与公告", "每日签到、官方公告与前瞻直播兑换码")
                                 }
-                                Page::Account => ("胡桃通行证", "扫码登录、账号凭据与角色绑定"),
                                 Page::Launch => ("启动游戏", "Unity 启动参数、预设与游戏时长统计"),
                                 Page::Unlocker => {
                                     ("游戏注入解锁", "解锁帧率、FOV、去雾等画面与功能参数")
@@ -1572,7 +1925,9 @@ impl App for HutaoApp {
                                 Page::Settings => ("设置", "外观主题、主页卡片与本地数据档案"),
                                 Page::Home => ("主页", ""),
                             };
-                            if other != Page::Unlocker {
+                            let show_page_header =
+                                matches!(other, Page::Launch | Page::Services | Page::Unlocker);
+                            if show_page_header {
                                 ui.row()
                                     .w_fill()
                                     .px(20)
@@ -1594,7 +1949,6 @@ impl App for HutaoApp {
                                 Page::Cultivation => self.render_cultivation(ui),
                                 Page::DailyNote => self.render_note(ui),
                                 Page::Services => self.render_services(ui),
-                                Page::Account => self.render_account(ui),
                                 Page::Launch => self.render_launch(ui),
                                 Page::Unlocker => self.render_unlocker(ui),
                                 Page::Plugins => self.render_plugins_page(ui),
@@ -1606,49 +1960,8 @@ impl App for HutaoApp {
                     });
             });
 
-            // 用户档案切换弹窗（原版 UserView 点击弹出角色列表）
-            if ui.is_dialog_open("user-switcher-dialog") {
-                ui.dialog("user-switcher-dialog")
-                    .title("切换游戏角色 / 账号")
-                    .children(|ui| {
-                        ui.text("选择用于拉取实时便笺、深渊、角色面板的 UID：")
-                            .text_sm()
-                            .muted();
-                        let uids: Vec<String> = {
-                            let mut list: Vec<String> =
-                                self.archives.iter().map(|a| a.uid.clone()).collect();
-                            if !self.settings.uid_input.is_empty()
-                                && !list.contains(&self.settings.uid_input)
-                            {
-                                list.insert(0, self.settings.uid_input.clone());
-                            }
-                            if list.is_empty() {
-                                list.push("123456789".into());
-                            }
-                            list
-                        };
-                        for u in uids {
-                            if ui.button(&u).w_fill().clicked() {
-                                self.settings.uid_input = u.clone();
-                                self.uid_filter = Some(u);
-                                self.reload_archives_and_items();
-                                self.save_settings();
-                                self.show_user_switcher = false;
-                                ui.close_dialog("user-switcher-dialog");
-                            }
-                        }
-                        if ui
-                            .button("前往账号管理（扫码登录）")
-                            .primary()
-                            .w_fill()
-                            .clicked()
-                        {
-                            self.page = Page::Account;
-                            self.show_user_switcher = false;
-                            ui.close_dialog("user-switcher-dialog");
-                        }
-                    });
-            }
+            // 左下角头像点击弹出的米游社登录对话框（扫码登录 / Cookie 凭据 / 玩家概览）
+            self.render_hoyolab_login_dialog(ui);
 
             // 反馈页导出诊断文件对话框处理
             if self.feedback_export_requested {

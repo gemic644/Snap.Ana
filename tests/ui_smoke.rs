@@ -20,6 +20,7 @@ fn populate_demo(app: &mut HutaoApp) {
     app.hard_challenge_report = Some(snap_ana::game_record::demo_hard_challenge());
     app.ledger_report = Some(snap_ana::game_record::demo_ledger());
     app.calendar_items = snap_ana::game_record::demo_calendar();
+    app.act_calendar = Some(snap_ana::game_record::demo_act_calendar());
 
     app.char_details = snap_ana::account::demo_character_details();
     app.char_list = snap_ana::account::demo_characters();
@@ -88,7 +89,6 @@ fn all_15_pages_render_in_empty_and_populated_states() {
         Page::Cultivation,
         Page::DailyNote,
         Page::Services,
-        Page::Account,
         Page::Launch,
         Page::Unlocker,
         Page::Plugins,

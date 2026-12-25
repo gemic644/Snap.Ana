@@ -21,7 +21,10 @@ pub enum TaskEvent {
     FetchProgress(FetchProgress),
     FetchDone(AppResult<(usize, Vec<GachaItem>)>),
     UrlExtracted(AppResult<String>),
-    NoteFetched(AppResult<DailyNote>),
+    NoteFetched {
+        res: AppResult<DailyNote>,
+        quiet: bool,
+    },
     GameLaunched(AppResult<u32>),
     UigfImported(AppResult<(usize, String, usize)>),
     UigfExported(AppResult<usize>),
@@ -29,14 +32,20 @@ pub enum TaskEvent {
     AbyssLoaded(AppResult<crate::game_record::SpiralAbyssReport>),
     RoleCombatLoaded(AppResult<crate::game_record::RoleCombatReport>),
     HardChallengeLoaded(AppResult<crate::game_record::HardChallengeReport>),
-    LedgerLoaded(AppResult<crate::game_record::LedgerReport>),
-    CalendarLoaded(AppResult<Vec<crate::game_record::CalendarActivity>>),
+    LedgerLoaded {
+        res: AppResult<crate::game_record::LedgerReport>,
+        quiet: bool,
+    },
+    CalendarLoaded {
+        res: AppResult<crate::game_record::ActCalendarData>,
+        quiet: bool,
+    },
     DemoEndgameLoaded {
         abyss: crate::game_record::SpiralAbyssReport,
         combat: crate::game_record::RoleCombatReport,
         hard: crate::game_record::HardChallengeReport,
         ledger: crate::game_record::LedgerReport,
-        calendar: Vec<crate::game_record::CalendarActivity>,
+        calendar: crate::game_record::ActCalendarData,
     },
 
     CharactersLoaded(
@@ -45,12 +54,18 @@ pub enum TaskEvent {
             Vec<crate::account::CharacterDetail>,
         )>,
     ),
-    PlayerProfileLoaded(AppResult<crate::account::PlayerProfile>),
+    PlayerProfileLoaded {
+        res: AppResult<crate::account::PlayerProfile>,
+        quiet: bool,
+    },
 
     QrCreated(AppResult<crate::qrcode_login::QrSession>),
     QrPolled(AppResult<crate::qrcode_login::QrPollResult>),
 
-    SignInQueried(AppResult<crate::signin::SignInStatus>),
+    SignInQueried {
+        res: AppResult<crate::signin::SignInStatus>,
+        quiet: bool,
+    },
     SignInPerformed(AppResult<(crate::signin::SignInStatus, String)>),
     AnnouncementsLoaded(AppResult<Vec<crate::announcement::AnnouncementItem>>),
     AnnContentLoaded(AppResult<(i64, String)>),
@@ -173,7 +188,14 @@ impl TaskBridge {
         });
     }
 
-    pub fn start_fetch_note(&self, waker: Waker, uid: String, cookie: String, is_demo: bool) {
+    pub fn start_fetch_note(
+        &self,
+        waker: Waker,
+        uid: String,
+        cookie: String,
+        is_demo: bool,
+        quiet: bool,
+    ) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = if is_demo {
@@ -181,7 +203,7 @@ impl TaskBridge {
             } else {
                 crate::dailynote::DailyNoteClient::new().and_then(|c| c.fetch(&uid, &cookie))
             };
-            let _ = tx.send(TaskEvent::NoteFetched(res));
+            let _ = tx.send(TaskEvent::NoteFetched { res, quiet });
             waker.wake();
         });
     }
@@ -262,22 +284,26 @@ impl TaskBridge {
         waker: Waker,
         acc: crate::hoyolab::HoyolabAccount,
         month: u32,
+        quiet: bool,
     ) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::LedgerLoaded(
-                crate::game_record::fetch_ledger_month(&acc, month),
-            ));
+            let res = crate::game_record::fetch_ledger_month(&acc, month);
+            let _ = tx.send(TaskEvent::LedgerLoaded { res, quiet });
             waker.wake();
         });
     }
 
-    pub fn start_fetch_calendar(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
+    pub fn start_fetch_calendar(
+        &self,
+        waker: Waker,
+        acc: crate::hoyolab::HoyolabAccount,
+        quiet: bool,
+    ) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::CalendarLoaded(
-                crate::game_record::fetch_act_calendar(&acc),
-            ));
+            let res = crate::game_record::fetch_act_calendar_data(&acc);
+            let _ = tx.send(TaskEvent::CalendarLoaded { res, quiet });
             waker.wake();
         });
     }
@@ -290,7 +316,7 @@ impl TaskBridge {
                 combat: crate::game_record::demo_role_combat(),
                 hard: crate::game_record::demo_hard_challenge(),
                 ledger: crate::game_record::demo_ledger(),
-                calendar: crate::game_record::demo_calendar(),
+                calendar: crate::game_record::demo_act_calendar(),
             });
             waker.wake();
         });
@@ -332,12 +358,16 @@ impl TaskBridge {
         });
     }
 
-    pub fn start_fetch_player_index(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
+    pub fn start_fetch_player_index(
+        &self,
+        waker: Waker,
+        acc: crate::hoyolab::HoyolabAccount,
+        quiet: bool,
+    ) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::PlayerProfileLoaded(
-                crate::account::fetch_player_index(&acc),
-            ));
+            let res = crate::account::fetch_player_index(&acc);
+            let _ = tx.send(TaskEvent::PlayerProfileLoaded { res, quiet });
             waker.wake();
         });
     }
@@ -345,9 +375,10 @@ impl TaskBridge {
     pub fn start_fetch_demo_player_index(&self, waker: Waker) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::PlayerProfileLoaded(Ok(
-                crate::account::demo_profile(),
-            )));
+            let _ = tx.send(TaskEvent::PlayerProfileLoaded {
+                res: Ok(crate::account::demo_profile()),
+                quiet: false,
+            });
             waker.wake();
         });
     }
@@ -370,10 +401,16 @@ impl TaskBridge {
         });
     }
 
-    pub fn start_query_sign_in(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
+    pub fn start_query_sign_in(
+        &self,
+        waker: Waker,
+        acc: crate::hoyolab::HoyolabAccount,
+        quiet: bool,
+    ) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::SignInQueried(crate::signin::query_sign_in(&acc)));
+            let res = crate::signin::query_sign_in(&acc);
+            let _ = tx.send(TaskEvent::SignInQueried { res, quiet });
             waker.wake();
         });
     }
@@ -391,7 +428,10 @@ impl TaskBridge {
     pub fn start_load_demo_sign_in(&self, waker: Waker) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::SignInQueried(Ok(crate::signin::demo_sign_in())));
+            let _ = tx.send(TaskEvent::SignInQueried {
+                res: Ok(crate::signin::demo_sign_in()),
+                quiet: false,
+            });
             waker.wake();
         });
     }

@@ -375,3 +375,36 @@ pub fn plugin_abi_help_text() -> &'static str {
      3. snap_ana_plugin_free(ptr: *mut c_char) ：强烈建议导出（如 Rust 插件用 CString::into_raw / from_raw 成对实现），宿主在读取完响应后调用它释放内存；若不导出，宿主保守不释放以避免跨运行库堆冲突。\n\n\
      为什么原版 C# 插件不能直接加载：原版插件依赖 .NET CLR、WinUI XAML 控件实例与 WinRT 投影对象，而本程序是零 .NET 依赖的原生 Rust 进程。若需与原版插件生态交换数据（如 Paimon / uigf 工具），请使用成就 UIAF、背包 UIIF、祈愿 UIGF 标准 JSON 互导。"
 }
+
+/// 把用户选择的插件文件夹复制到插件目录（原版「安装插件」的操作逻辑），返回安装后的插件名。
+pub fn install_plugin_dir(src: &Path, root: &Path) -> AppResult<String> {
+    if !src.is_dir() {
+        return Err(AppError::InvalidInput("请选择插件文件夹".into()));
+    }
+    let name = src
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::InvalidInput("无法识别插件文件夹名称".into()))?;
+    let dest = root.join(&name);
+    if dest.exists() {
+        return Err(AppError::InvalidInput(format!("插件「{name}」已经安装")));
+    }
+    fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let path = entry.path();
+            let target = to.join(entry.file_name());
+            if path.is_dir() {
+                copy_dir(&path, &target)?;
+            } else {
+                std::fs::copy(&path, &target)?;
+            }
+        }
+        Ok(())
+    }
+    std::fs::create_dir_all(root)?;
+    copy_dir(src, &dest)?;
+    Ok(name)
+}

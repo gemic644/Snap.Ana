@@ -48,7 +48,6 @@ pub fn render_screenshots(
         (Page::Cultivation, "08-cultivation"),
         (Page::DailyNote, "09-daily-note"),
         (Page::Services, "10-services"),
-        (Page::Account, "11-account"),
         (Page::Launch, "12-launch"),
         (Page::Unlocker, "13-unlocker"),
         (Page::Plugins, "14-plugins"),

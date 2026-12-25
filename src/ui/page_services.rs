@@ -31,7 +31,7 @@ impl HutaoApp {
                 .clicked()
             {
                 match self.build_hoyolab_account() {
-                    Ok(acc) => self.bridge.start_query_sign_in(ui.waker(), acc),
+                    Ok(acc) => self.bridge.start_query_sign_in(ui.waker(), acc, false),
                     Err(e) => {
                         ui.toast("请先完善账号信息").description(e).warning();
                     }

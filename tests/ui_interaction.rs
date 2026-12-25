@@ -192,7 +192,6 @@ fn launch_page_preset_updates_config() {
 fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
     let mut h = make_harness(true);
     let targets = [
-        ("胡桃通行证", Page::Account),
         ("实时便笺", Page::DailyNote),
         ("深境螺旋", Page::Endgame),
         ("我的角色", Page::Characters),
@@ -244,4 +243,19 @@ fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
             }
         );
     }
+}
+
+#[test]
+fn avatar_click_opens_hoyolab_login_dialog() {
+    let mut h = make_harness(true);
+    let target = h
+        .find(Role::Label, "天空岛 | Lv.60")
+        .expect("sidebar user card subtitle must be exposed");
+    let (x, y) = target.center();
+    h.click_at((x, y));
+    h.settle();
+    assert!(
+        h.find(Role::Dialog, "米游社登录").is_some(),
+        "clicking bottom-left avatar must open the 米游社登录 dialog"
+    );
 }

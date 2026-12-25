@@ -171,14 +171,14 @@ pub fn demo_sign_in() -> SignInStatus {
                 name: name.to_string(),
                 count: *cnt,
                 icon: String::new(),
-                received: day <= 16,
+                received: day <= 22,
             }
         })
         .collect();
 
     SignInStatus {
         uid: "123456789".into(),
-        total_sign_day: 16,
+        total_sign_day: 22,
         today_is_sign: true,
         month: chrono::Local::now().format("%m").to_string(),
         awards,
