@@ -59,8 +59,25 @@ pub enum TaskEvent {
         quiet: bool,
     },
 
-    QrCreated(AppResult<crate::qrcode_login::QrSession>),
-    QrPolled(AppResult<crate::qrcode_login::QrPollResult>),
+    QrCreated(u64, AppResult<crate::qrcode_login::QrSession>),
+    QrPolled(u64, AppResult<crate::qrcode_login::QrPollResult>),
+    /// 扫码确认后的后台收尾：拉取绑定角色、回填 UID 并查询玩家概览。
+    QrFinalizeDone {
+        generation: u64,
+        uid: String,
+        cookie: String,
+        roles: Vec<crate::hoyolab::GameRole>,
+        profile: AppResult<crate::account::PlayerProfile>,
+    },
+    /// 手动填入 Cookie 后「校验并登录」的后台结果。
+    CookieLoginChecked {
+        attempt: u64,
+        cookie: String,
+        uid: String,
+        roles: Vec<crate::hoyolab::GameRole>,
+        profile: AppResult<crate::account::PlayerProfile>,
+        warning: Option<String>,
+    },
 
     SignInQueried {
         res: AppResult<crate::signin::SignInStatus>,
@@ -83,6 +100,11 @@ pub enum TaskEvent {
     },
     UpdateDownloadProgress(u64, Option<u64>),
     UpdateInstallFailed(String),
+}
+
+pub fn is_valid_game_uid(uid: &str) -> bool {
+    let u = uid.trim();
+    (8..=10).contains(&u.len()) && u.chars().all(|c| c.is_ascii_digit())
 }
 
 #[derive(Clone, Default)]
@@ -130,6 +152,12 @@ impl TaskBridge {
             out.push(ev);
         }
         out
+    }
+
+    /// 供集成测试直接向事件队列投递结果，走与真实后台线程一致的 `drain` 分发路径。
+    #[doc(hidden)]
+    pub fn inject_event(&self, ev: TaskEvent) {
+        let _ = self.tx.send(ev);
     }
 
     pub fn start_fetch(
@@ -383,20 +411,149 @@ impl TaskBridge {
         });
     }
 
-    pub fn start_create_qr(&self, waker: Waker, is_oversea: bool) {
+    pub fn start_create_qr(&self, waker: Waker, is_oversea: bool, generation: u64) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = crate::qrcode_login::create_qr_session(is_oversea);
-            let _ = tx.send(TaskEvent::QrCreated(res));
+            let _ = tx.send(TaskEvent::QrCreated(generation, res));
             waker.wake();
         });
     }
 
-    pub fn start_poll_qr(&self, waker: Waker, session: crate::qrcode_login::QrSession) {
+    pub fn start_poll_qr(
+        &self,
+        waker: Waker,
+        session: crate::qrcode_login::QrSession,
+        generation: u64,
+    ) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = crate::qrcode_login::poll_qr_session(&session);
-            let _ = tx.send(TaskEvent::QrPolled(res));
+            let _ = tx.send(TaskEvent::QrPolled(generation, res));
+            waker.wake();
+        });
+    }
+
+    /// 扫码确认后，在后台拉取绑定角色与玩家概览（避免阻塞 UI 主线程）。
+    pub fn start_qr_finalize(
+        &self,
+        waker: Waker,
+        generation: u64,
+        cookie: String,
+        is_oversea: bool,
+        fallback_uid: String,
+    ) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let mut uid = if is_valid_game_uid(&fallback_uid) {
+                fallback_uid.trim().to_string()
+            } else {
+                String::new()
+            };
+            let roles = crate::qrcode_login::fetch_bound_roles_with_timeout(&cookie, is_oversea, 8)
+                .unwrap_or_default();
+            if !roles.is_empty() {
+                if let Some(existing) = roles.iter().find(|r| r.game_uid == uid) {
+                    uid = existing.game_uid.clone();
+                } else {
+                    uid = roles[0].game_uid.clone();
+                }
+            }
+            let profile = if is_valid_game_uid(&uid) {
+                crate::hoyolab::HoyolabAccount::new(&uid, &cookie)
+                    .map(|mut acc| {
+                        acc.is_oversea = is_oversea;
+                        acc.timeout_secs = 8;
+                        acc
+                    })
+                    .and_then(|acc| crate::account::fetch_player_index(&acc))
+            } else {
+                Err(AppError::InvalidInput("未能自动获取游戏 UID".into()))
+            };
+            let _ = tx.send(TaskEvent::QrFinalizeDone {
+                generation,
+                uid,
+                cookie,
+                roles,
+                profile,
+            });
+            waker.wake();
+        });
+    }
+
+    /// 手动 Cookie 登录：在后台一次性拉取绑定角色列表（若用户未填 UID 则自动选择首个角色），再查询玩家概览。
+    pub fn start_cookie_roles_then_check(
+        &self,
+        waker: Waker,
+        attempt: u64,
+        uid: String,
+        cookie: String,
+    ) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let guess_oversea = if crate::models::is_oversea_uid(uid.trim())
+                && matches!(uid.trim().as_bytes().iter().nth_back(8), Some(b'6'..=b'9'))
+            {
+                true
+            } else {
+                false
+            };
+            let roles =
+                crate::qrcode_login::fetch_bound_roles_with_timeout(&cookie, guess_oversea, 8)
+                    .unwrap_or_default();
+            let is_oversea = if guess_oversea {
+                true
+            } else {
+                roles
+                    .first()
+                    .map(|r| r.region.starts_with("os_"))
+                    .unwrap_or(false)
+            };
+            let uid_clean = uid.trim().to_string();
+            let mut uid_final = String::new();
+            if is_valid_game_uid(&uid_clean)
+                && (roles.is_empty() || roles.iter().any(|r| r.game_uid == uid_clean))
+            {
+                uid_final = uid_clean;
+            } else if let Some(first) = roles.first() {
+                uid_final = first.game_uid.clone();
+            }
+
+            let has_token = crate::qrcode_login::cookie_has_session_token(&cookie);
+            let profile = if is_valid_game_uid(&uid_final) {
+                crate::hoyolab::HoyolabAccount::new(&uid_final, &cookie)
+                    .map(|mut acc| {
+                        acc.is_oversea = is_oversea;
+                        acc.timeout_secs = 8;
+                        acc
+                    })
+                    .and_then(|acc| crate::account::fetch_player_index(&acc))
+            } else {
+                Err(AppError::InvalidInput(
+                    "未能查询到该 Cookie 绑定的原神角色，且未填写有效 UID。请确认 Cookie 来自米游社（bbs.mihoyo.com）或手动填写 UID。"
+                        .into(),
+                ))
+            };
+
+            let warning = if !has_token {
+                Some(
+                    "当前 Cookie 缺少 cookie_token / cookie_token_v2，仅 stoken 无法访问部分米游社接口。"
+                        .into(),
+                )
+            } else if profile.is_err() && !uid_final.is_empty() {
+                profile.as_ref().err().map(|e| format!("{e}"))
+            } else {
+                None
+            };
+
+            let _ = tx.send(TaskEvent::CookieLoginChecked {
+                attempt,
+                cookie,
+                uid: uid_final,
+                roles,
+                profile,
+                warning,
+            });
             waker.wake();
         });
     }

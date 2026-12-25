@@ -53,6 +53,7 @@ pub struct HoyolabAccount {
     pub cookie: String,
     pub is_oversea: bool,
     pub device_id: String,
+    pub timeout_secs: u64,
 }
 
 impl HoyolabAccount {
@@ -69,6 +70,7 @@ impl HoyolabAccount {
             cookie: cookie.into().trim().to_string(),
             is_oversea,
             device_id: format!("{:032x}", rand::thread_rng().gen::<u128>()),
+            timeout_secs: 25,
         })
     }
 
@@ -90,7 +92,7 @@ impl HoyolabAccount {
 
     pub fn client(&self) -> AppResult<reqwest::blocking::Client> {
         reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(25))
+            .timeout(Duration::from_secs(self.timeout_secs.max(1)))
             .build()
             .map_err(AppError::from)
     }
@@ -307,9 +309,33 @@ impl HoyolabAccount {
         Self::check_retcode(json)
     }
 
-    /// 获取绑定的游戏角色列表（支持导入 Cookie 后自动带出 UID 与昵称）
+    /// 获取绑定的游戏角色列表（支持导入 Cookie 后自动带出 UID 与昵称）。
+    /// 国服 Cookie 含 stoken 时优先走米游社 App 的 stoken 接口（与原版 BindingClient2 一致），
+    /// 其余情况回退到 getUserGameRolesByCookie。
     pub fn get_game_roles(&self) -> AppResult<Vec<GameRole>> {
         let client = self.client()?;
+        if !self.is_oversea {
+            if let Some(st_cookie) = build_stoken_cookie(&self.cookie) {
+                let url = "https://api-takumi.miyoushe.com/binding/api/getUserGameRolesByStoken";
+                let t = Utc::now().timestamp();
+                let r = random_ds_r_chars();
+                let ds = compute_ds_v1("24cf11fb14a84f0683e7cadf7c788ba2", t, &r);
+                let resp = self
+                    .base_request(&client, reqwest::Method::GET, url)
+                    .header("Cookie", st_cookie)
+                    .header("DS", ds)
+                    .header("x-rpc-client_type", "2")
+                    .header("Referer", "https://app.mihoyo.com")
+                    .send()?;
+                let json: Value = resp.json()?;
+                if let Ok(roles) = Self::parse_game_roles(json, Some("hk4e_cn")) {
+                    if !roles.is_empty() {
+                        return Ok(roles);
+                    }
+                }
+            }
+        }
+
         let url = if self.is_oversea {
             "https://api-os-takumi.hoyoverse.com/binding/api/getUserGameRolesByCookie?game_biz=hk4e_global"
         } else {
@@ -319,6 +345,10 @@ impl HoyolabAccount {
             .base_request(&client, reqwest::Method::GET, url)
             .send()?;
         let json: Value = resp.json()?;
+        Self::parse_game_roles(json, None)
+    }
+
+    fn parse_game_roles(json: Value, game_biz_filter: Option<&str>) -> AppResult<Vec<GameRole>> {
         let data = Self::check_retcode(json)?;
         let arr = data
             .get("list")
@@ -327,6 +357,12 @@ impl HoyolabAccount {
             .unwrap_or_default();
         Ok(arr
             .into_iter()
+            .filter(
+                |r| match (game_biz_filter, r.get("game_biz").and_then(|v| v.as_str())) {
+                    (Some(expected), Some(biz)) => biz.eq_ignore_ascii_case(expected),
+                    _ => true,
+                },
+            )
             .map(|r| GameRole {
                 game_uid: r
                     .get("game_uid")
@@ -353,6 +389,45 @@ impl HoyolabAccount {
             .filter(|r| !r.game_uid.is_empty())
             .collect())
     }
+}
+
+/// 从 Cookie 字符串中提取 key=value（支持 `;` 或换行分隔，保留 value 中的 `=` 填充与首尾 trim）。
+pub fn parse_cookie_kv(cookie: &str) -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
+    for item in cookie.split([';', '\r', '\n']) {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let (k, v) = item.split_once('=').unwrap_or((item, ""));
+        let k = k.trim();
+        if !k.is_empty() {
+            map.entry(k.to_string())
+                .or_insert_with(|| v.trim().to_string());
+        }
+    }
+    map
+}
+
+/// 组装 stoken 请求 Cookie：`stuid` 兼容别名，保留原串中的 `=` 填充。
+pub fn build_stoken_cookie(cookie: &str) -> Option<String> {
+    let map = parse_cookie_kv(cookie);
+    let pick = |keys: &[&str]| -> Option<&str> {
+        keys.iter()
+            .find_map(|k| map.get(*k).map(|s| s.trim()).filter(|s| !s.is_empty()))
+    };
+    let aid = pick(&["stuid", "account_id_v2", "account_id", "ltuid_v2", "ltuid"])?;
+    let mid = pick(&["mid", "account_mid_v2", "ltmid_v2", "account_mid"])?;
+    let stoken = pick(&["stoken"])?;
+    Some(format!("stuid={aid}; mid={mid}; stoken={stoken}"))
+}
+
+/// Cookie 是否包含可用于游戏数据查询的 cookie_token / cookie_token_v2。
+pub fn has_cookie_token(cookie: &str) -> bool {
+    let map = parse_cookie_kv(cookie);
+    ["cookie_token_v2", "cookie_token"]
+        .iter()
+        .any(|k| map.get(*k).is_some_and(|v| !v.trim().is_empty()))
 }
 
 fn extract_cookie_tokens(cookie: &str) -> String {
@@ -423,4 +498,41 @@ fn extract_single(cookie: &str, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_cookie_kv_preserves_base64_padding_and_newline_separators() {
+        let raw = "stoken = abcdef==\r\nltmid_v2=test-mid; account_id_v2= 123456 ; cookie_token_v2=v2token=";
+        let map = parse_cookie_kv(raw);
+        assert_eq!(map.get("stoken").map(|s| s.as_str()), Some("abcdef=="));
+        assert_eq!(map.get("ltmid_v2").map(|s| s.as_str()), Some("test-mid"));
+        assert_eq!(map.get("account_id_v2").map(|s| s.as_str()), Some("123456"));
+        assert_eq!(
+            map.get("cookie_token_v2").map(|s| s.as_str()),
+            Some("v2token=")
+        );
+    }
+
+    #[test]
+    fn build_stoken_cookie_resolves_v2_aliases() {
+        let raw = "account_id_v2=10001; account_mid_v2=mid999; stoken=STOKEN_WITH_EQUALS==";
+        let st = build_stoken_cookie(raw).expect("stoken cookie built from v2 aliases");
+        assert!(st.contains("stuid=10001"));
+        assert!(st.contains("mid=mid999"));
+        assert!(st.contains("stoken=STOKEN_WITH_EQUALS=="));
+        assert!(build_stoken_cookie("cookie_token_v2=only").is_none());
+    }
+
+    #[test]
+    fn has_cookie_token_distinguishes_full_cookie_from_stoken_only() {
+        assert!(has_cookie_token(
+            "cookie_token_v2=abc; account_mid_v2=m; account_id_v2=1"
+        ));
+        assert!(has_cookie_token("cookie_token=abc"));
+        assert!(!has_cookie_token("stoken=xyz; stuid=123"));
+    }
 }

@@ -165,7 +165,7 @@ python scripts/generate_update_manifest.py --version <版本> --repo gemic644/Sn
 
 ### 米游社扫码登录
 
-点击左下角用户头像弹出「米游社登录」→ 点击「获取扫码登录二维码」→ 用手机**米游社 App 扫码并确认**，程序会自动把 stoken 兑换为 `cookie_token`，填入 Cookie 并获取绑定角色的 UID，全程无需手动复制字符串。
+点击左下角用户头像弹出「米游社登录」（未登录时自动弹出二维码）→ 用手机**米游社 App 扫码并确认**，程序会自动把 stoken 兑换为 `cookie_token`（带 Gen2 DS 签名）、填入 Cookie 并在后台获取绑定角色的 UID 与玩家概览，全程无需手动复制字符串。过期二维码自动停止轮询，点击二维码或「刷新二维码」即可重新生成；也可切换到「手动填写 Cookie」粘贴凭据（UID 留空会自动带出绑定角色，支持多角色下拉切换）。勾选「在本机记住登录」后凭据写入 `%LOCALAPPDATA%\SnapAna\cookie.local` 供下次启动自动恢复，默认仅保留在内存。
 
 ### 数据导入导出格式兼容性
 

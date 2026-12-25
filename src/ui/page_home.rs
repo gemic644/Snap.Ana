@@ -72,14 +72,18 @@ impl HutaoApp {
             || self.home_ledger_loading
             || self.home_profile_loading;
 
-        let profile_line = self.player_profile.as_ref().map(|p| {
-            format!(
-                "{} · {} | Lv.{}",
-                p.nickname,
-                server_display_name(&p.uid),
-                p.level
-            )
-        });
+        let profile_line = self
+            .player_profile
+            .as_ref()
+            .filter(|_| logged_in || self.offline_mode)
+            .map(|p| {
+                format!(
+                    "{} · {} | Lv.{}",
+                    p.nickname,
+                    server_display_name(&p.uid),
+                    p.level
+                )
+            });
         let banner_status: String = if let Some(err) = &self.home_auto_error {
             format!("部分数据同步失败：{err}")
         } else if syncing && profile_line.is_none() {
@@ -496,16 +500,21 @@ impl HutaoApp {
         logged_in: bool,
     ) {
         let mut do_launch = false;
-        let profile = self.player_profile.clone();
+        // 未登录（无 UID/Cookie）时不展示缓存资料；离线/演示模式保留已载入的演示档案
+        let profile = self
+            .player_profile
+            .as_ref()
+            .filter(|p| !p.nickname.is_empty() && (logged_in || self.offline_mode));
+        let show_profile = profile.is_some();
         let loading = self.home_profile_loading;
-        let (nickname, desc) = match (&profile, logged_in) {
-            (Some(p), _) if !p.nickname.is_empty() => (
+        let (nickname, desc) = match profile {
+            Some(p) => (
                 p.nickname.clone(),
                 format!("{} | Lv.{}", server_display_name(&p.uid), p.level),
             ),
-            (_, true) if loading => ("正在获取角色信息…".to_string(), "同步中".to_string()),
-            (_, true) => ("暂无角色信息".to_string(), "点击刷新主页重试".to_string()),
-            _ => (
+            None if logged_in && loading => ("正在获取角色信息…".to_string(), "同步中".to_string()),
+            None if logged_in => ("暂无角色信息".to_string(), "点击刷新主页重试".to_string()),
+            None => (
                 "未登录米游社账号".to_string(),
                 "点击左下角头像完成米游社登录".to_string(),
             ),
@@ -539,15 +548,25 @@ impl HutaoApp {
                     .rounded(6)
                     .bg(muted_c)
                     .children(|ui| {
+                        let avatar_bg = if show_profile {
+                            Color::hex(0xdab79b)
+                        } else {
+                            ui.theme().surface
+                        };
                         ui.column()
                             .w(32)
                             .h(32)
                             .center()
                             .rounded(16)
-                            .bg(Color::hex(0xdab79b))
+                            .bg(avatar_bg)
                             .children(|ui| {
-                                if let Some(b) = super::assets::bitmap("brand:logo") {
-                                    ui.image(&b).size(28, 28);
+                                if show_profile {
+                                    if let Some(b) = super::assets::bitmap("brand:logo") {
+                                        ui.image(&b).size(28, 28);
+                                    }
+                                } else {
+                                    let fg = ui.theme().muted_foreground;
+                                    ui.icon(IconName::User).size(18).text_color(fg);
                                 }
                             });
                         ui.column().w_fill().min_w(0).gap(2).children(|ui| {
@@ -1535,7 +1554,7 @@ fn parse_month_number(raw: &str) -> Option<u32> {
     digits.parse::<u32>().ok().filter(|m| (1..=12).contains(m))
 }
 
-fn server_display_name(uid: &str) -> &'static str {
+pub(super) fn server_display_name(uid: &str) -> &'static str {
     match uid.trim().chars().next() {
         Some('5') => "世界树",
         Some('6') => "美服",

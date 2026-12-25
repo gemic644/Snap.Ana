@@ -62,6 +62,25 @@ pub enum Page {
     Settings,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QrStage {
+    /// 尚未生成二维码（或已重置）
+    #[default]
+    Idle,
+    /// 正在向服务器申请二维码
+    Creating,
+    /// 等待扫码 / 已扫码待确认
+    Waiting,
+    /// 已确认，正在兑换与后台初始化账号数据
+    Finalizing,
+    /// 登录成功（已写入 settings）
+    Succeeded,
+    /// 二维码过期或手机端取消（可一键刷新）
+    Expired,
+    /// 失败或部分成功（需用户处理）
+    Failed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GachaTab {
     Overview,
@@ -284,12 +303,25 @@ pub struct HutaoApp {
     pub achievement_import_mode: usize,
 
     // 扫码登录与账号
+    pub login_tab: usize,
     pub qr_session: Option<QrSession>,
     pub qr_bitmap: Option<cpui::Bitmap>,
     pub qr_status_text: String,
     pub qr_loading: bool,
     pub qr_poll_in_flight: bool,
     pub qr_last_poll: Instant,
+    pub qr_stage: QrStage,
+    pub qr_generation: u64,
+    pub qr_poll_failures: u8,
+    pub qr_account_name: String,
+    pub cookie_login_loading: bool,
+    pub login_attempt_id: u64,
+    pub manual_cookie_input: String,
+    pub manual_uid_input: String,
+    pub manual_hint: String,
+    pub login_uid_options: Vec<crate::hoyolab::GameRole>,
+    pub login_dialog_was_open: bool,
+    pub login_manual_dirty: bool,
     pub player_profile: Option<crate::account::PlayerProfile>,
 
     // 签到、公告与兑换码
@@ -360,6 +392,8 @@ impl HutaoApp {
             }
         }
         let unlocker_options = settings.unlocker.clone();
+        let initial_manual_cookie = settings.cookie.clone();
+        let initial_manual_uid = settings.uid_input.clone();
         let initial_playtime = db
             .with_conn(crate::launcher::extras::playtime_stats)
             .unwrap_or((0, 0));
@@ -472,12 +506,25 @@ impl HutaoApp {
             achievement_only_daily: false,
             achievement_import_mode: 0,
 
+            login_tab: 0,
             qr_session: None,
             qr_bitmap: None,
             qr_status_text: String::new(),
             qr_loading: false,
             qr_poll_in_flight: false,
             qr_last_poll: Instant::now(),
+            qr_stage: QrStage::Idle,
+            qr_generation: 0,
+            qr_poll_failures: 0,
+            qr_account_name: String::new(),
+            cookie_login_loading: false,
+            login_attempt_id: 0,
+            manual_cookie_input: initial_manual_cookie,
+            manual_uid_input: initial_manual_uid,
+            manual_hint: String::new(),
+            login_uid_options: Vec::new(),
+            login_dialog_was_open: false,
+            login_manual_dirty: false,
             player_profile: None,
 
             services_tab: 0,
@@ -980,17 +1027,25 @@ impl HutaoApp {
                     }
                 }
 
-                TaskEvent::QrCreated(res) => {
+                TaskEvent::QrCreated(gen, res) => {
+                    if gen != self.qr_generation {
+                        continue;
+                    }
                     self.qr_loading = false;
                     match res {
                         Ok(s) => {
                             self.qr_bitmap = cpui::Bitmap::from_png(&s.png_bytes).ok();
                             self.qr_session = Some(s);
+                            self.qr_stage = QrStage::Waiting;
                             self.qr_status_text = "请使用米游社 App 扫描二维码".into();
                             self.qr_last_poll = Instant::now();
                             self.qr_poll_in_flight = false;
+                            self.qr_poll_failures = 0;
                         }
                         Err(e) => {
+                            self.qr_stage = QrStage::Failed;
+                            self.qr_session = None;
+                            self.qr_bitmap = None;
                             self.qr_status_text = format!("获取二维码失败：{e}");
                             ui.toast("扫码登录初始化失败")
                                 .description(e.to_string())
@@ -998,38 +1053,232 @@ impl HutaoApp {
                         }
                     }
                 }
-                TaskEvent::QrPolled(res) => {
+                TaskEvent::QrPolled(gen, res) => {
+                    if gen != self.qr_generation {
+                        continue;
+                    }
                     self.qr_poll_in_flight = false;
+                    if self.qr_stage != QrStage::Waiting {
+                        continue;
+                    }
                     match res {
-                        Ok(poll) => {
-                            self.qr_status_text = match poll.status {
-                                QrStatus::Init => "等待扫码...".into(),
-                                QrStatus::Scanned => "已扫码，请在手机上点击确认".into(),
-                                QrStatus::Confirmed => {
-                                    format!("登录成功：{}，Cookie 已填入并保存", poll.message)
+                        Ok(poll) => match poll.status {
+                            QrStatus::Init => {
+                                self.qr_poll_failures = 0;
+                                if !self.qr_status_text.contains("已扫码") {
+                                    self.qr_status_text = poll.message;
                                 }
-                                QrStatus::Expired => "二维码已过期，请重新生成".into(),
-                                QrStatus::Cancelled => "已取消登录".into(),
-                            };
-                            if poll.status == QrStatus::Confirmed {
-                                if let Some(acc) = poll.account {
-                                    self.settings.cookie = acc.cookie;
-                                    if let Ok(roles) = crate::qrcode_login::fetch_bound_roles(
-                                        &self.settings.cookie,
-                                        false,
-                                    ) {
-                                        if let Some(first) = roles.first() {
-                                            self.settings.uid_input = first.game_uid.clone();
-                                        }
+                            }
+                            QrStatus::Scanned => {
+                                self.qr_poll_failures = 0;
+                                self.qr_status_text = "已扫码，请在手机上点击「确认登录」".into();
+                            }
+                            QrStatus::Expired | QrStatus::Cancelled => {
+                                self.qr_stage = QrStage::Expired;
+                                self.qr_session = None;
+                                self.qr_status_text = match poll.status {
+                                    QrStatus::Cancelled => {
+                                        "已在手机上取消登录，点击二维码或右侧按钮重新生成".into()
                                     }
-                                    self.save_settings();
-                                    self.home_auto_loaded_for = None;
+                                    _ => "二维码已过期，点击二维码或右侧按钮刷新".into(),
+                                };
+                            }
+                            QrStatus::Confirmed | QrStatus::Failed => {
+                                let is_oversea =
+                                    self.qr_session.as_ref().map_or(false, |s| s.is_oversea);
+                                if let Some(acc) = poll.account {
+                                    self.qr_account_name = if acc.account_name.trim().is_empty() {
+                                        format!("通行证 {}", acc.aid)
+                                    } else {
+                                        acc.account_name.clone()
+                                    };
                                     self.qr_session = None;
+                                    if acc.has_cookie_token {
+                                        self.qr_stage = QrStage::Finalizing;
+                                        self.qr_status_text =
+                                            "扫码确认成功，正在同步绑定角色与玩家信息…".into();
+                                        self.manual_cookie_input = acc.cookie.clone();
+                                        self.settings.cookie = acc.cookie.clone();
+                                        self.save_settings();
+                                        self.bridge.start_qr_finalize(
+                                            ui.waker(),
+                                            self.qr_generation,
+                                            acc.cookie,
+                                            is_oversea,
+                                            self.settings.uid_input.clone(),
+                                        );
+                                    } else {
+                                        // 仅拿到 stoken，未兑换到 cookie_token：明确告警，不伪装成成功
+                                        self.qr_stage = QrStage::Failed;
+                                        self.qr_status_text = poll.message.clone();
+                                        self.manual_cookie_input = acc.cookie;
+                                        ui.toast("未获取到完整 Cookie")
+                                            .description(poll.message)
+                                            .warning()
+                                            .duration(Duration::from_secs(8));
+                                    }
+                                } else {
+                                    self.qr_stage = QrStage::Failed;
+                                    self.qr_status_text = poll.message;
                                 }
+                            }
+                        },
+                        Err(e) => {
+                            // 网络抖动不中断二维码，连续失败 4 次才暂停轮询并提示
+                            self.qr_poll_failures = self.qr_poll_failures.saturating_add(1);
+                            if self.qr_poll_failures >= 4 {
+                                self.qr_stage = QrStage::Failed;
+                                self.qr_session = None;
+                                self.qr_status_text =
+                                    format!("网络连接异常，已暂停扫码状态检查：{e}");
+                            }
+                        }
+                    }
+                }
+                TaskEvent::QrFinalizeDone {
+                    generation,
+                    uid,
+                    cookie,
+                    roles,
+                    profile,
+                } => {
+                    if generation != self.qr_generation || self.qr_stage != QrStage::Finalizing {
+                        continue;
+                    }
+                    if !roles.is_empty() {
+                        self.login_uid_options = roles.clone();
+                    }
+                    if !uid.is_empty() {
+                        self.settings.uid_input = uid.clone();
+                        self.manual_uid_input = uid.clone();
+                    }
+                    self.manual_cookie_input = cookie.clone();
+                    self.settings.cookie = cookie;
+                    self.login_manual_dirty = false;
+
+                    match profile {
+                        Ok(p) => {
+                            self.player_profile = Some(p.clone());
+                            self.qr_stage = QrStage::Succeeded;
+                            self.qr_status_text = format!(
+                                "登录成功！已填入 {} 的账号凭据{}。",
+                                p.nickname,
+                                if self.settings.remember_cookie {
+                                    "并保存到本机"
+                                } else {
+                                    "（仅本次运行有效，未勾选本机保存）"
+                                }
+                            );
+                            self.home_auto_loaded_for = None;
+                            self.home_auto_error = None;
+                            self.save_settings();
+                            ui.toast(format_args!("欢迎，{}", p.nickname)).success();
+                        }
+                        Err(e) => {
+                            self.save_settings();
+                            self.qr_stage = if uid.is_empty() {
+                                QrStage::Failed
+                            } else {
+                                QrStage::Succeeded
+                            };
+                            self.qr_status_text = if uid.is_empty() {
+                                format!(
+                                    "已取得 Cookie，但自动获取游戏 UID 失败（{e}）。请在「手动填写」中填入 UID 后点击「登录并保存」。"
+                                )
+                            } else {
+                                format!(
+                                    "凭据已获取并填入（UID {uid}），但玩家概览查询失败：{e}。可稍后在概览区重试。"
+                                )
+                            };
+                            if !uid.is_empty() {
+                                self.home_auto_loaded_for = None;
+                                self.home_auto_error = None;
+                            }
+                            if uid.is_empty() {
+                                self.login_tab = 1;
+                                self.manual_hint = self.qr_status_text.clone();
+                            }
+                            ui.toast("账号初始化未完全成功")
+                                .description(self.qr_status_text.clone())
+                                .warning()
+                                .duration(Duration::from_secs(8));
+                        }
+                    }
+                }
+                TaskEvent::CookieLoginChecked {
+                    attempt,
+                    cookie,
+                    uid,
+                    roles,
+                    profile,
+                    warning,
+                } => {
+                    if attempt != self.login_attempt_id {
+                        continue;
+                    }
+                    self.cookie_login_loading = false;
+                    let has_session_token = crate::qrcode_login::cookie_has_session_token(&cookie);
+                    let cookie_accepted = profile.is_ok() || has_session_token;
+
+                    if cookie_accepted {
+                        if !roles.is_empty() {
+                            self.login_uid_options = roles;
+                        }
+                        self.settings.cookie = cookie.clone();
+                        if !uid.is_empty() {
+                            self.settings.uid_input = uid.clone();
+                            self.manual_uid_input = uid.clone();
+                        }
+                        self.login_manual_dirty = false;
+                        self.home_auto_loaded_for = None;
+                        self.home_auto_error = None;
+                        self.save_settings();
+                    } else {
+                        // 校验失败：不覆盖当前已生效的 settings.cookie（不打断正在使用的账号）
+                        self.manual_uid_input = self.settings.uid_input.clone();
+                    }
+
+                    match profile {
+                        Ok(p) => {
+                            self.player_profile = Some(p.clone());
+                            if let Some(w) = warning {
+                                self.manual_hint = format!(
+                                    "账号 {}（UID {}）已登录，但提示：{}",
+                                    p.nickname, p.uid, w
+                                );
+                                ui.toast("凭据已保存，部分数据查询受限")
+                                    .description(w)
+                                    .warning()
+                                    .duration(Duration::from_secs(8));
+                            } else {
+                                self.manual_hint = format!(
+                                    "登录成功！已加载 {}（UID {}）的账号数据。",
+                                    p.nickname, p.uid
+                                );
+                                ui.toast(format_args!("登录成功：{}", p.nickname)).success();
                             }
                         }
                         Err(e) => {
-                            self.qr_status_text = format!("轮询失败：{e}");
+                            if cookie_accepted {
+                                self.manual_hint = format!(
+                                    "Cookie 已保存，但暂未加载到玩家档案（{e}）。若为角色展柜未公开或刚登录权限延迟，可稍后点「刷新资料」。"
+                                );
+                                if !self.settings.cookie.trim().is_empty() {
+                                    self.home_auto_loaded_for = None;
+                                    self.home_auto_error = None;
+                                }
+                                ui.toast("Cookie 已保存，档案暂未加载")
+                                    .description(e.to_string())
+                                    .warning()
+                                    .duration(Duration::from_secs(8));
+                            } else {
+                                self.manual_hint =
+                                    format!("Cookie 校验未通过，已保留原登录状态：{e}");
+                                ui.toast("Cookie 校验未通过")
+                                    .description(e.to_string())
+                                    .danger()
+                                    .duration(Duration::from_secs(8));
+                            }
                         }
                     }
                 }
@@ -1365,18 +1614,30 @@ impl HutaoApp {
 
                 // 原版 PaneFooter：当前用户卡片 + 设置入口
                 if self.sidebar_expanded {
-                    let nickname = self
-                        .player_profile
-                        .as_ref()
-                        .map(|p| p.nickname.clone())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "安娜丝塔夏".to_string());
-                    let level = self
-                        .player_profile
-                        .as_ref()
-                        .map(|p| p.level)
-                        .filter(|l| *l > 0)
-                        .unwrap_or(60);
+                    let has_credentials = self.home_auto_key().is_some();
+                    // 未登录（无 UID/Cookie）时不展示缓存资料；离线/演示模式保留已载入的演示档案
+                    let profile = self.player_profile.as_ref().filter(|p| {
+                        !p.nickname.is_empty() && (has_credentials || self.offline_mode)
+                    });
+                    let show_profile = profile.is_some();
+                    let (nickname, subtitle) = match profile {
+                        Some(p) => (
+                            p.nickname.clone(),
+                            format!(
+                                "{} | Lv.{}",
+                                page_home::server_display_name(&p.uid),
+                                p.level
+                            ),
+                        ),
+                        None if has_credentials => {
+                            if self.home_profile_loading {
+                                ("正在加载…".to_string(), "同步中".to_string())
+                            } else {
+                                ("已登录".to_string(), "点击查看账号信息".to_string())
+                            }
+                        }
+                        None => ("未登录".to_string(), "点击登录米游社".to_string()),
+                    };
                     let user_card = ui
                         .row()
                         .w_fill()
@@ -1385,34 +1646,36 @@ impl HutaoApp {
                         .gap(8)
                         .items_center()
                         .children_with_response(|ui| {
+                            let avatar_bg = if show_profile {
+                                Color::hex(0xdab79b)
+                            } else {
+                                ui.theme().muted
+                            };
                             ui.column()
                                 .w(32)
                                 .h(32)
                                 .center()
                                 .rounded(16)
-                                .bg(Color::hex(0xdab79b))
+                                .bg(avatar_bg)
                                 .children(|ui| {
-                                    if let Some(b) = assets::bitmap("brand:logo") {
-                                        ui.image(&b).size(28, 28);
+                                    if show_profile {
+                                        if let Some(b) = assets::bitmap("brand:logo") {
+                                            ui.image(&b).size(28, 28);
+                                        }
+                                    } else {
+                                        let fg = ui.theme().muted_foreground;
+                                        ui.icon(IconName::User).size(18).text_color(fg);
                                     }
                                 });
                             ui.column().w_fill().gap(1).children(|ui| {
                                 ui.text(nickname).text_sm().font_medium().truncate();
-                                ui.text(format_args!("天空岛 | Lv.{level}"))
-                                    .text_size(11.0)
-                                    .muted();
+                                ui.text(subtitle).text_size(11.0).muted();
                             });
                             ui.text("›").text_sm().muted();
                         })
                         .1;
                     if user_card.clicked() {
                         ui.open_dialog("hoyolab-login");
-                        if self.qr_session.is_none() && !self.qr_loading && !self.offline_mode {
-                            self.qr_loading = true;
-                            self.qr_bitmap = None;
-                            self.qr_status_text = "正在向米哈游通行证服务器请求二维码...".into();
-                            self.bridge.start_create_qr(ui.waker(), false);
-                        }
                     }
                 }
 
@@ -1549,205 +1812,741 @@ impl HutaoApp {
         }
     }
 
-    /// 左下角头像点击弹出的「米游社登录」对话框：
-    /// 扫码登录（二维码 + 状态轮询）、手动填写 UID / Cookie 凭据、玩家信息概览。
+    /// 发起新的扫码会话：递增 generation 使旧轮询/创建结果自动失效，避免竞态覆盖。
+    pub fn start_qr_session(&mut self, waker: cpui::Waker, is_oversea: bool) {
+        self.qr_generation = self.qr_generation.wrapping_add(1);
+        self.login_attempt_id = self.login_attempt_id.wrapping_add(1);
+        self.cookie_login_loading = false;
+        self.qr_session = None;
+        self.qr_bitmap = None;
+        self.qr_loading = true;
+        self.qr_poll_in_flight = false;
+        self.qr_poll_failures = 0;
+        self.qr_account_name.clear();
+        self.qr_stage = QrStage::Creating;
+        self.qr_status_text = "正在向米游社服务器申请二维码…".into();
+        self.qr_last_poll = Instant::now();
+        self.bridge
+            .start_create_qr(waker, is_oversea, self.qr_generation);
+    }
+
+    /// 停止二维码轮询并使尚未返回的扫码请求失效。
+    /// 注意：处于 Finalizing 时若已确认扫码，由 `keep_finalize` 决定是否保留收尾任务。
+    pub fn stop_qr_session(&mut self) {
+        self.qr_generation = self.qr_generation.wrapping_add(1);
+        self.qr_session = None;
+        self.qr_bitmap = None;
+        self.qr_loading = false;
+        self.qr_poll_in_flight = false;
+    }
+
+    fn stop_qr_polling_only(&mut self) {
+        self.qr_session = None;
+        self.qr_loading = false;
+        self.qr_poll_in_flight = false;
+    }
+
+    fn clear_login_credentials(&mut self) {
+        self.stop_qr_session();
+        self.login_attempt_id = self.login_attempt_id.wrapping_add(1);
+        self.cookie_login_loading = false;
+        self.settings.cookie.clear();
+        self.settings.remember_cookie = false;
+        self.manual_cookie_input.clear();
+        self.manual_uid_input.clear();
+        self.settings.uid_input.clear();
+        self.manual_hint = "已清除 Cookie 与绑定 UID，可重新登录。".into();
+        self.login_uid_options.clear();
+        self.qr_account_name.clear();
+        self.player_profile = None;
+        self.qr_stage = QrStage::Idle;
+        self.qr_status_text = "凭据已清除，可重新扫码登录。".into();
+        self.save_settings();
+        self.home_auto_loaded_for = None;
+        self.home_auto_error = None;
+        self.note = None;
+    }
+
+    fn apply_manual_credentials(&mut self, remember: bool) {
+        self.manual_cookie_input = self.manual_cookie_input.trim().to_string();
+        self.settings.cookie = self.manual_cookie_input.clone();
+        self.settings.remember_cookie = remember;
+        self.settings.uid_input = self.manual_uid_input.trim().to_string();
+        self.save_settings();
+        self.home_auto_loaded_for = None;
+        self.home_auto_error = None;
+    }
+
+    /// 左下角头像点击弹出的「米游社登录」对话框（CPUI 弹窗内容宽约 448px，内部全部使用 w_fill 自适应）。
     fn render_hoyolab_login_dialog(&mut self, ui: &mut Ui<'_>) {
         if !ui.is_dialog_open("hoyolab-login") {
+            if self.login_dialog_was_open {
+                self.login_dialog_was_open = false;
+                // 关闭弹窗即停止扫码轮询；已确认登录的后台收尾（Finalizing）允许继续完成
+                if self.qr_stage == QrStage::Waiting || self.qr_stage == QrStage::Creating {
+                    self.stop_qr_session();
+                    self.qr_stage = QrStage::Idle;
+                    self.qr_status_text.clear();
+                }
+            }
             return;
         }
-        let mut do_create_qr = false;
-        let mut do_start_poll = false;
-        let mut do_fetch_profile = false;
-        let mut do_demo_profile = false;
 
-        // 二维码定时轮询（用 qr_poll_in_flight 防 CPUI 同帧多次 ui() 重入）
-        if self.qr_session.is_some() {
-            let status_terminal = self.qr_status_text.starts_with("登录成功")
-                || self.qr_status_text.starts_with("二维码已过期")
-                || self.qr_status_text.starts_with("已取消");
-            if !status_terminal {
-                ui.request_repaint_after(Duration::from_millis(1500));
-                if self.qr_last_poll.elapsed() >= Duration::from_millis(1800)
-                    && !self.qr_poll_in_flight
-                    && !self.qr_loading
+        if !self.login_dialog_was_open {
+            self.login_dialog_was_open = true;
+            if !self.login_manual_dirty {
+                self.manual_cookie_input = self.settings.cookie.clone();
+                self.manual_uid_input = self.settings.uid_input.clone();
+            }
+            // 未登录：默认展示扫码页并自动申请二维码，省去手动点击「获取二维码」这一步
+            if self.settings.cookie.trim().is_empty() {
+                self.login_tab = 0;
+                if !self.offline_mode
+                    && self.qr_session.is_none()
+                    && self.qr_stage != QrStage::Finalizing
                 {
-                    do_start_poll = true;
+                    self.start_qr_session(ui.waker(), false);
+                } else if self.offline_mode {
+                    self.qr_stage = QrStage::Idle;
+                    self.qr_status_text = "当前处于离线模式，不会请求网络二维码。可切换到「手动填写 Cookie」查看演示。".into();
+                }
+            } else if self.player_profile.is_none() && !self.offline_mode {
+                if let Ok(acc) = self.build_hoyolab_account() {
+                    self.home_profile_loading = true;
+                    self.bridge.start_fetch_player_index(ui.waker(), acc, true);
                 }
             }
         }
 
+        let mut do_create_qr = false;
+        let mut do_start_poll = false;
+        let mut do_fetch_profile = false;
+        let mut do_demo_profile = false;
+        let mut do_manual_login = false;
+        let mut do_clear = false;
         let mut close = false;
-        ui.dialog("hoyolab-login").title("米游社登录").children(|ui| {
-            ui.column().w(820).gap(12).children(|ui| {
-                // ── 扫码登录 ──
-                ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.heading("扫码登录");
-                    ui.badge("免输 Cookie").success();
-                });
-                ui.text("使用米游社 App 扫描下方二维码，确认后即可自动换取并填入 Cookie。")
-                    .text_sm()
-                    .muted();
-                let border_c = ui.theme().border;
-                let bmp = self.qr_bitmap.clone().or_else(|| {
-                    self.qr_session
-                        .as_ref()
-                        .and_then(|s| cpui::Bitmap::from_png(&s.png_bytes).ok())
-                });
-                ui.row().w_fill().gap(16).items_start().children(|ui| {
-                    ui.column()
-                        .p(8)
-                        .rounded(8)
-                        .border(1, border_c)
-                        .w(220)
-                        .h(220)
-                        .center()
+        let mut switch_to_manual_for_stoken = false;
+
+        if !self.offline_mode && self.qr_stage == QrStage::Waiting && self.qr_session.is_some() {
+            ui.request_repaint_after(Duration::from_millis(1000));
+            if self.qr_last_poll.elapsed() >= Duration::from_millis(2000)
+                && !self.qr_poll_in_flight
+                && !self.qr_loading
+            {
+                do_start_poll = true;
+            }
+        }
+
+        let theme = ui.theme();
+        let border_c = theme.border;
+        let muted_bg = theme.muted;
+        let fg_muted = theme.muted_foreground;
+        let success_c = theme.success;
+        let warn_c = theme.warning;
+        let danger_c = theme.danger;
+        let accent_c = theme.accent;
+        let manual_busy = self.cookie_login_loading || self.qr_stage == QrStage::Finalizing;
+
+        ui.dialog("hoyolab-login")
+            .title("米游社登录")
+            .children(|ui| {
+                ui.column().w_fill().gap(12).children(|ui| {
+                    ui.column().w_fill().gap(6).children(|ui| {
+                        ui.tabs(
+                            &mut self.login_tab,
+                            &[(0usize, "扫码登录"), (1usize, "手动填写 Cookie")],
+                        )
+                        .line();
+                        ui.text(match self.login_tab {
+                            0 => "使用米游社 App 扫码并确认，自动获取完整 Cookie 与绑定 UID。",
+                            _ => "粘贴米游社网页 Cookie，支持自动识别账号并带出绑定角色。",
+                        })
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                    });
+
+                    if self.login_tab == 0 {
+                        self.render_login_qr_tab(
+                            ui,
+                            border_c,
+                            fg_muted,
+                            success_c,
+                            warn_c,
+                            danger_c,
+                            accent_c,
+                            &mut do_create_qr,
+                            &mut switch_to_manual_for_stoken,
+                            &mut do_fetch_profile,
+                            &mut do_clear,
+                        );
+                    } else {
+                        self.render_login_manual_tab(
+                            ui,
+                            muted_bg,
+                            fg_muted,
+                            danger_c,
+                            &mut do_manual_login,
+                            &mut do_fetch_profile,
+                            &mut do_demo_profile,
+                            &mut do_clear,
+                        );
+                    }
+
+                    ui.separator();
+
+                    // 本机保存开关放在底部公共区，扫码与手动两种方式都生效
+                    ui.row()
+                        .w_fill()
+                        .justify_between()
+                        .items_center()
                         .children(|ui| {
-                            if let Some(bmp) = &bmp {
-                                ui.image(bmp).size(200, 200).alt("登录二维码");
-                            } else if self.qr_loading {
-                                ui.spinner();
-                            } else {
-                                ui.text("点击下方按钮\n生成二维码").muted().text_sm();
+                            if ui
+                                .switch(
+                                    &mut self.settings.remember_cookie,
+                                    "在本机记住登录（重启后免登）",
+                                )
+                                .changed()
+                            {
+                                self.apply_manual_credentials(self.settings.remember_cookie);
                             }
                         });
-                    ui.column().w_fill().gap(8).children(|ui| {
-                        if ui.button(if self.qr_loading { "正在生成..." } else { "获取扫码登录二维码" })
-                            .primary()
-                            .icon(IconName::Smartphone)
-                            .disabled(self.qr_loading)
-                            .clicked()
-                        {
-                            do_create_qr = true;
-                        }
-                        if !self.qr_status_text.is_empty() {
-                            ui.text(&self.qr_status_text).text_sm().font_medium().line_clamp(5);
-                        }
-                        ui.text("扫码登录票据约 2 分钟内有效，过期请重新点击生成。")
-                            .text_sm()
-                            .muted();
-                    });
-                });
 
-                ui.separator();
-
-                // ── 手动填写凭据 ──
-                ui.text("手动填写账号凭据").font_semibold();
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text("UID").text_sm().muted();
-                    if ui
-                        .text_input(&mut self.settings.uid_input)
-                        .placeholder("例如 123456789")
+                    ui.row()
                         .w_fill()
-                        .mono()
-                        .changed()
-                    {
-                        self.save_settings();
-                    }
-                });
-                ui.text("米游社完整 Cookie（默认仅保留在内存）").text_sm().muted();
-                if ui
-                    .text_input(&mut self.settings.cookie)
-                    .placeholder("cookie_token_v2=...; account_mid_v2=...; account_id_v2=...")
-                    .password()
-                    .revealable()
-                    .w_fill()
-                    .changed()
-                {
-                    self.save_settings();
-                }
-                ui.row().w_fill().items_center().justify_between().children(|ui| {
-                    if ui
-                        .switch(&mut self.settings.remember_cookie, "在本机保存 Cookie（写入 AppData 本地文件）")
-                        .changed()
-                    {
-                        self.save_settings();
-                    }
-                    ui.row().gap(8).children(|ui| {
-                        if ui.button("清除 Cookie").outline().danger().small().clicked() {
-                            self.settings.cookie.clear();
-                            self.settings.remember_cookie = false;
-                            self.save_settings();
-                            ui.toast("已清除 Cookie").success();
-                        }
-                        if ui
-                            .button("打开通行证登录页获取 Cookie")
-                            .link()
-                            .small()
-                            .icon(IconName::ExternalLink)
-                            .clicked()
-                        {
-                            let _ = crate::launcher::open_url("https://user.mihoyo.com/");
-                        }
-                    });
-                });
-
-                ui.separator();
-
-                // ── 玩家信息概览 ──
-                ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.text("玩家信息概览").font_semibold();
-                    ui.row().gap(8).children(|ui| {
-                        if ui.button("查询概览").primary().small().icon(IconName::Refresh).clicked() {
-                            do_fetch_profile = true;
-                        }
-                        if ui.button("演示数据").outline().small().clicked() {
-                            do_demo_profile = true;
-                        }
-                    });
-                });
-                if let Some(p) = self.player_profile.clone() {
-                    ui.text(format!(
-                        "{} · UID {} · 冒险等阶 {} · 世界等级 {} · 成就 {} · 深渊 {}",
-                        p.nickname, p.uid, p.level, p.world_level, p.achievement_count, p.abyss_floor
-                    ))
-                    .text_sm();
-                } else {
-                    ui.text("尚未加载玩家档案：完成扫码登录或填写 Cookie 后点击“查询概览”，也可点击“演示数据”预览。")
-                        .text_sm()
-                        .muted();
-                }
-
-                ui.row().w_fill().justify_end().mt(4).children(|ui| {
-                    if ui.button("关闭").outline().clicked() {
-                        close = true;
-                    }
+                        .justify_between()
+                        .items_center()
+                        .children(|ui| {
+                            if !self.settings.cookie.trim().is_empty() && self.login_tab == 0 {
+                                ui.text(format!(
+                                    "当前已登录：UID {}",
+                                    if self.settings.uid_input.trim().is_empty() {
+                                        "待同步"
+                                    } else {
+                                        self.settings.uid_input.trim()
+                                    }
+                                ))
+                                .text_sm()
+                                .muted();
+                            } else {
+                                ui.text("Cookie 属于敏感凭据，请勿分享给他人")
+                                    .text_size(11.0)
+                                    .muted();
+                            }
+                            ui.row().gap(8).children(|ui| {
+                                if self.login_tab == 1 {
+                                    if ui
+                                        .button(if self.cookie_login_loading {
+                                            "校验中…"
+                                        } else {
+                                            "登录并保存"
+                                        })
+                                        .primary()
+                                        .icon(IconName::Check)
+                                        .disabled(
+                                            self.manual_cookie_input.trim().is_empty()
+                                                || manual_busy,
+                                        )
+                                        .clicked()
+                                    {
+                                        do_manual_login = true;
+                                    }
+                                }
+                                if ui.button("完成").outline().clicked() {
+                                    close = true;
+                                }
+                            });
+                        });
                 });
             });
-        });
 
         if close || ui.dialog_dismissed("hoyolab-login") {
             ui.close_dialog("hoyolab-login");
+            if self.qr_stage == QrStage::Waiting || self.qr_stage == QrStage::Creating {
+                self.stop_qr_session();
+                self.qr_stage = QrStage::Idle;
+            }
+            self.login_dialog_was_open = false;
         }
 
+        if switch_to_manual_for_stoken {
+            self.login_tab = 1;
+            self.manual_hint = self.qr_status_text.clone();
+        }
         if do_create_qr {
-            self.qr_loading = true;
-            self.qr_bitmap = None;
-            self.qr_session = None;
-            self.qr_status_text = "正在向米哈游通行证服务器请求二维码...".into();
-            self.bridge.start_create_qr(ui.waker(), false);
+            if self.offline_mode {
+                ui.toast("离线模式下无法请求二维码，请切换到手动填写 Cookie")
+                    .warning();
+                self.login_tab = 1;
+            } else {
+                self.start_qr_session(ui.waker(), false);
+            }
         }
         if do_start_poll {
             if let Some(session) = self.qr_session.clone() {
                 self.qr_poll_in_flight = true;
                 self.qr_last_poll = Instant::now();
-                self.bridge.start_poll_qr(ui.waker(), session);
+                self.bridge
+                    .start_poll_qr(ui.waker(), session, self.qr_generation);
+            }
+        }
+        if do_manual_login {
+            self.manual_hint.clear();
+            let cookie = self.manual_cookie_input.trim().to_string();
+            let map = crate::hoyolab::parse_cookie_kv(&cookie);
+            if cookie.is_empty() {
+                self.manual_hint = "请先粘贴米游社 Cookie。".into();
+            } else if map.is_empty() || !map.keys().any(|k| k.contains("token")) {
+                self.manual_hint =
+                    "未识别到有效 Cookie 字段（应包含 cookie_token_v2、cookie_token 或 stoken 等 key=value）。"
+                        .into();
+            }
+            if !self.manual_hint.is_empty() {
+                ui.toast("Cookie 格式不正确")
+                    .description(self.manual_hint.clone())
+                    .warning();
+            } else {
+                self.stop_qr_polling_only();
+                self.save_settings();
+                self.cookie_login_loading = true;
+                self.login_attempt_id = self.login_attempt_id.wrapping_add(1);
+                let attempt = self.login_attempt_id;
+                let uid_c = self.manual_uid_input.trim().to_string();
+                self.bridge
+                    .start_cookie_roles_then_check(ui.waker(), attempt, uid_c, cookie);
             }
         }
         if do_fetch_profile {
-            match self.build_hoyolab_account() {
+            let (uid_use, cookie_use) = if self.login_tab == 1 {
+                (
+                    self.manual_uid_input.trim().to_string(),
+                    self.manual_cookie_input.trim().to_string(),
+                )
+            } else {
+                (
+                    self.settings.uid_input.trim().to_string(),
+                    self.settings.cookie.trim().to_string(),
+                )
+            };
+            match crate::hoyolab::HoyolabAccount::new(&uid_use, &cookie_use) {
                 Ok(acc) => {
-                    self.injection_status_text = "正在查询玩家概览...".into();
+                    self.home_profile_loading = true;
                     self.bridge.start_fetch_player_index(ui.waker(), acc, false);
-                    ui.toast("正在查询玩家概览...").primary();
+                    ui.toast("正在查询玩家概览…").primary();
                 }
                 Err(e) => {
-                    ui.toast("请先完善 UID 与 Cookie").description(e).warning();
+                    self.manual_hint = format!("请完善凭据：{e}");
+                    ui.toast("无法查询概览").description(e).warning();
                 }
             }
         }
         if do_demo_profile {
             self.bridge.start_fetch_demo_player_index(ui.waker());
         }
+        if do_clear {
+            self.clear_login_credentials();
+            ui.toast("已退出登录并清除 Cookie").success();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_login_qr_tab(
+        &mut self,
+        ui: &mut Ui<'_>,
+        border_c: Color,
+        fg_muted: Color,
+        success_c: Color,
+        warn_c: Color,
+        danger_c: Color,
+        accent_c: Color,
+        do_create_qr: &mut bool,
+        switch_to_manual: &mut bool,
+        do_fetch_profile: &mut bool,
+        do_clear: &mut bool,
+    ) {
+        ui.column().w_fill().gap(10).children(|ui| {
+            let status_color = match self.qr_stage {
+                QrStage::Succeeded => success_c,
+                QrStage::Expired => warn_c,
+                QrStage::Failed => danger_c,
+                QrStage::Creating | QrStage::Finalizing | QrStage::Waiting => accent_c,
+                QrStage::Idle => fg_muted,
+            };
+
+            let mut qr_card_clicked = false;
+            ui.row().w_fill().gap(14).items_start().children(|ui| {
+                let qr_refreshable = matches!(self.qr_stage, QrStage::Expired | QrStage::Failed);
+                let card_hint = match self.qr_stage {
+                    QrStage::Expired => "二维码已过期\n点击刷新二维码",
+                    QrStage::Succeeded => "登录成功",
+                    QrStage::Failed => "生成失败\n点击重新生成",
+                    _ => "点击下方按钮\n生成二维码",
+                };
+                qr_card_clicked = ui
+                    .column()
+                    .w(196)
+                    .h(196)
+                    .p(10)
+                    .rounded(10)
+                    .bg(Color::hex(0xffffff))
+                    .border(1, border_c)
+                    .center()
+                    .children_with_response(|ui| {
+                        let bmp = if self.qr_stage == QrStage::Succeeded {
+                            None
+                        } else {
+                            self.qr_bitmap.clone()
+                        };
+                        if let Some(bmp) = &bmp {
+                            ui.image(bmp).size(172, 172).alt("登录二维码");
+                        } else if self.qr_loading {
+                            ui.spinner();
+                        } else {
+                            ui.text(card_hint)
+                                .text_sm()
+                                .text_color(if qr_refreshable {
+                                    accent_c
+                                } else {
+                                    Color::hex(0x555555)
+                                })
+                                .w_fill();
+                        }
+                    })
+                    .1
+                    .clicked();
+
+                ui.column().w_fill().gap(8).children(|ui| {
+                    let (badge_text, badge_tone) = match self.qr_stage {
+                        QrStage::Idle => ("待开始", cpui::Tone::Neutral),
+                        QrStage::Creating => ("正在生成", cpui::Tone::Accent),
+                        QrStage::Waiting if self.qr_status_text.contains("已扫码") => {
+                            ("已扫码待确认", cpui::Tone::Accent)
+                        }
+                        QrStage::Waiting => ("等待扫码", cpui::Tone::Accent),
+                        QrStage::Finalizing => ("正在登录", cpui::Tone::Accent),
+                        QrStage::Succeeded => ("已登录", cpui::Tone::Success),
+                        QrStage::Expired => ("已失效", cpui::Tone::Warning),
+                        QrStage::Failed => ("需处理", cpui::Tone::Danger),
+                    };
+                    ui.row()
+                        .w_fill()
+                        .justify_between()
+                        .items_center()
+                        .children(|ui| {
+                            ui.text("扫码状态").text_sm().font_medium();
+                            ui.badge(badge_text).tone(badge_tone);
+                        });
+
+                    if !self.qr_status_text.is_empty() {
+                        ui.text(&self.qr_status_text)
+                            .text_sm()
+                            .font_medium()
+                            .text_color(status_color)
+                            .line_clamp(4)
+                            .w_fill();
+                    }
+
+                    let primary_label = match self.qr_stage {
+                        QrStage::Creating => "正在生成二维码…",
+                        QrStage::Expired => "刷新二维码",
+                        QrStage::Failed => "重新生成二维码",
+                        QrStage::Waiting => "刷新二维码",
+                        QrStage::Succeeded | QrStage::Finalizing => "重新扫码（切换账号）",
+                        QrStage::Idle => "获取扫码登录二维码",
+                    };
+                    if ui
+                        .button(primary_label)
+                        .primary()
+                        .small()
+                        .icon(IconName::Refresh)
+                        .disabled(self.qr_loading)
+                        .w_fill()
+                        .clicked()
+                    {
+                        *do_create_qr = true;
+                    }
+
+                    match self.qr_stage {
+                        QrStage::Idle => {
+                            ui.text("二维码约 2 分钟内有效，过期后自动停止轮询。")
+                                .text_size(11.0)
+                                .text_color(fg_muted)
+                                .w_fill();
+                        }
+                        QrStage::Waiting if !self.qr_status_text.contains("已扫码") => {
+                            ui.text("请打开手机上的「米游社」App → 右上角扫一扫。")
+                                .text_size(11.0)
+                                .text_color(fg_muted)
+                                .w_fill();
+                        }
+                        QrStage::Failed | QrStage::Expired => {
+                            if ui
+                                .button("改用手动填写 Cookie")
+                                .outline()
+                                .small()
+                                .w_fill()
+                                .clicked()
+                            {
+                                *switch_to_manual = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+            });
+
+            if qr_card_clicked
+                && matches!(
+                    self.qr_stage,
+                    QrStage::Expired | QrStage::Failed | QrStage::Idle
+                )
+            {
+                *do_create_qr = true;
+            }
+
+            self.render_active_credential_block(ui, border_c, fg_muted, do_fetch_profile, do_clear);
+        });
+    }
+
+    fn render_login_manual_tab(
+        &mut self,
+        ui: &mut Ui<'_>,
+        muted_bg: Color,
+        fg_muted: Color,
+        danger_c: Color,
+        do_manual_login: &mut bool,
+        do_fetch_profile: &mut bool,
+        do_demo_profile: &mut bool,
+        do_clear: &mut bool,
+    ) {
+        ui.column().w_fill().gap(8).children(|ui| {
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                ui.text("米游社 Cookie").text_sm().font_semibold();
+                ui.row().gap(8).children(|ui| {
+                    if ui
+                        .button("粘贴")
+                        .outline()
+                        .small()
+                        .icon(IconName::Clipboard)
+                        .tooltip("从剪贴板粘贴 Cookie")
+                        .clicked()
+                    {
+                        if let Some(text) = ui.clipboard_text() {
+                            self.manual_cookie_input = text.trim().trim_matches('"').to_string();
+                            self.login_manual_dirty = true;
+                            self.manual_hint.clear();
+                        } else {
+                            ui.toast("剪贴板中没有文本").warning();
+                        }
+                    }
+                    if ui
+                        .button("获取方法")
+                        .link()
+                        .small()
+                        .icon(IconName::ExternalLink)
+                        .tooltip("打开米游社通行证网页，登录后按 F12 在 Network 中复制请求 Cookie")
+                        .clicked()
+                    {
+                        let _ = crate::launcher::open_url("https://user.mihoyo.com/");
+                    }
+                });
+            });
+
+            let input_resp = ui
+                .text_input(&mut self.manual_cookie_input)
+                .placeholder("粘贴 Cookie：cookie_token_v2=...; account_mid_v2=...; account_id_v2=...")
+                .password()
+                .revealable()
+                .w_fill()
+                .response();
+            if input_resp.changed() {
+                self.login_manual_dirty = true;
+                self.manual_hint.clear();
+            }
+            if input_resp.submitted() && !self.manual_cookie_input.trim().is_empty() {
+                *do_manual_login = true;
+            }
+
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text("UID").text_sm().muted();
+                if self.login_uid_options.is_empty() {
+                    ui.text_input(&mut self.manual_uid_input)
+                        .placeholder("可留空，自动获取绑定角色")
+                        .mono()
+                        .w_fill();
+                } else {
+                    let mut opts: Vec<(String, String)> = self
+                        .login_uid_options
+                        .iter()
+                        .map(|r| {
+                            (
+                                r.game_uid.clone(),
+                                format!("{}（{} · Lv.{}）", r.game_uid, r.nickname, r.level),
+                            )
+                        })
+                        .collect();
+                    let cur_uid = self.manual_uid_input.trim().to_string();
+                    if !cur_uid.is_empty() && !opts.iter().any(|(v, _)| v == &cur_uid) {
+                        opts.insert(0, (cur_uid.clone(), format!("{cur_uid}（手动填写）")));
+                    }
+                    let mut sel = cur_uid;
+                    if ui.select(&mut sel, &opts).w_fill().changed() {
+                        self.manual_uid_input = sel.clone();
+                        self.settings.uid_input = sel;
+                        self.home_auto_loaded_for = None;
+                        self.save_settings();
+                        *do_fetch_profile = true;
+                    }
+                }
+            });
+            ui.text("提示：UID 可留空，登录时会自动查询账号绑定的原神角色并回填；多个角色可在上方下拉切换。")
+                .text_size(11.0)
+                .muted()
+                .w_fill();
+
+            if !self.manual_hint.is_empty() {
+                let is_err = self.manual_hint.starts_with("校验未通过")
+                    || self.manual_hint.starts_with("未识别到")
+                    || self.manual_hint.starts_with("请先")
+                    || self.manual_hint.starts_with("已清除");
+                let hint_c = if is_err { danger_c } else { fg_muted };
+                ui.row().w_fill().p(8).rounded(6).bg(muted_bg).children(|ui| {
+                    ui.text(&self.manual_hint).text_sm().text_color(hint_c).w_fill();
+                });
+            }
+
+            ui.row().w_fill().justify_end().gap(8).children(|ui| {
+                if ui
+                    .button("演示预览")
+                    .outline()
+                    .small()
+                    .tooltip("加载内置演示数据预览界面，不请求真实账号")
+                    .clicked()
+                {
+                    *do_demo_profile = true;
+                }
+                if ui.button("查询概览").outline().small().icon(IconName::Refresh).clicked() {
+                    *do_fetch_profile = true;
+                }
+            });
+
+            self.render_active_credential_block(ui, muted_bg, fg_muted, do_fetch_profile, do_clear);
+        });
+    }
+
+    fn render_active_credential_block(
+        &mut self,
+        ui: &mut Ui<'_>,
+        border_c: Color,
+        fg_muted: Color,
+        do_fetch_profile: &mut bool,
+        do_clear: &mut bool,
+    ) {
+        let has_cookie = !self.settings.cookie.trim().is_empty();
+        let summary: Option<String> = self.player_profile.as_ref().map(|p| {
+            format!(
+                "{} · UID {} · 冒险等阶 {} · 成就 {}",
+                p.nickname, p.uid, p.level, p.achievement_count
+            )
+        });
+        let cred_line = if has_cookie {
+            let save_note = if self.settings.remember_cookie {
+                "已保存到本机"
+            } else {
+                "仅保存在内存"
+            };
+            format!(
+                "UID {} · {save_note}",
+                if self.settings.uid_input.trim().is_empty() {
+                    "待同步"
+                } else {
+                    self.settings.uid_input.trim()
+                }
+            )
+        } else {
+            "尚未登录米游社账号".to_string()
+        };
+
+        ui.column()
+            .w_fill()
+            .p(10)
+            .rounded(8)
+            .border(1, border_c)
+            .gap(6)
+            .children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .justify_between()
+                    .items_center()
+                    .children(|ui| {
+                        ui.text("当前账号").text_sm().font_semibold();
+                        if has_cookie {
+                            ui.badge(if self.settings.remember_cookie {
+                                "已保存到本机"
+                            } else {
+                                "仅内存"
+                            })
+                            .tone(if self.settings.remember_cookie {
+                                cpui::Tone::Success
+                            } else {
+                                cpui::Tone::Neutral
+                            });
+                        } else {
+                            ui.badge("未登录").tone(cpui::Tone::Neutral);
+                        }
+                    });
+
+                ui.text(cred_line)
+                    .text_size(11.0)
+                    .text_color(fg_muted)
+                    .w_fill();
+                if let Some(s) = summary {
+                    ui.text(s).text_sm().w_fill();
+                } else {
+                    ui.text("登录成功后将自动加载昵称、冒险等阶与成就等玩家档案信息。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                }
+
+                if has_cookie {
+                    ui.row().w_fill().justify_end().gap(6).children(|ui| {
+                        if ui
+                            .button("复制 Cookie")
+                            .ghost()
+                            .small()
+                            .tooltip("复制当前已生效的 Cookie 到剪贴板")
+                            .clicked()
+                        {
+                            ui.copy_text(self.settings.cookie.trim());
+                            ui.toast("已复制当前 Cookie").success();
+                        }
+                        if ui
+                            .button(if self.home_profile_loading {
+                                "查询中…"
+                            } else {
+                                "刷新资料"
+                            })
+                            .outline()
+                            .small()
+                            .icon(IconName::Refresh)
+                            .disabled(self.home_profile_loading)
+                            .clicked()
+                        {
+                            *do_fetch_profile = true;
+                        }
+                        if ui
+                            .button("退出登录")
+                            .outline()
+                            .small()
+                            .icon(IconName::LogOut)
+                            .clicked()
+                        {
+                            *do_clear = true;
+                        }
+                    });
+                }
+            });
     }
 }
 

@@ -184,14 +184,119 @@ fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
 #[test]
 fn avatar_click_opens_hoyolab_login_dialog() {
     let mut h = make_harness(true);
+    assert!(
+        h.find(Role::Label, "未登录").is_some(),
+        "logged-out sidebar user card must show 未登录"
+    );
+    assert!(
+        h.find(Role::Label, "安娜丝塔夏").is_none(),
+        "logged-out sidebar user card must not show fallback nickname 安娜丝塔夏"
+    );
     let target = h
-        .find(Role::Label, "天空岛 | Lv.60")
-        .expect("sidebar user card subtitle must be exposed");
+        .find(Role::Label, "未登录")
+        .expect("sidebar user card must be exposed");
     let (x, y) = target.center();
     h.click_at((x, y));
     h.settle();
     assert!(
         h.find(Role::Dialog, "米游社登录").is_some(),
         "clicking bottom-left avatar must open the 米游社登录 dialog"
+    );
+}
+
+#[test]
+fn sidebar_user_card_shows_profile_only_when_logged_in_or_offline_demo() {
+    fn sidebar_has_label(h: &Harness<HutaoApp>, label: &str) -> bool {
+        // 限定在左侧展开导航栏宽度（206px）内，避免命中主页卡片上的同名文本
+        h.all(Role::Label)
+            .into_iter()
+            .any(|el| el.rect().x < 206.0 && el.name() == Some(label))
+    }
+
+    fn avatar_has_brand_bg(h: &Harness<HutaoApp>, center: (f32, f32)) -> bool {
+        // 品牌圆底为 0xdab79b（CPUI Snapshot 像素为 0x00RRGGBB）
+        let snap = h.snapshot();
+        let w = snap.width as i32;
+        for dy in -10..=10 {
+            for dx in -10..=10 {
+                if dx * dx + dy * dy > 100 {
+                    continue;
+                }
+                let x = center.0 as i32 + dx;
+                let y = center.1 as i32 + dy;
+                if x >= 0
+                    && y >= 0
+                    && x < w
+                    && (y as usize) * (w as usize) + (x as usize) < snap.pixels.len()
+                {
+                    let px = snap.pixels[y as usize * w as usize + x as usize] & 0x00ff_ffff;
+                    if px == 0x00da_b79b {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    let mut h = make_harness(true);
+    h.app.offline_mode = false;
+    h.app.player_profile = Some(snap_ana::account::demo_profile());
+    h.settle();
+
+    // 有缓存的玩家资料但 Cookie 为空：侧栏与主页卡片均视为未登录
+    assert!(sidebar_has_label(&h, "未登录"));
+    assert!(h.find(Role::Label, "点击登录米游社").is_some());
+    assert!(h.find(Role::Label, "未登录米游社账号").is_some());
+    assert!(!sidebar_has_label(&h, "胡桃本桃"));
+    assert!(
+        !h.find(Role::Label, "胡桃本桃")
+            .is_some_and(|el| el.rect().y > 100.0 && el.rect().y < 400.0),
+        "home launch card must not show cached nickname when logged out"
+    );
+
+    // 离线演示模式：保留演示资料展示
+    h.app.offline_mode = true;
+    h.settle();
+    assert!(sidebar_has_label(&h, "胡桃本桃"));
+    assert!(sidebar_has_label(&h, "天空岛 | Lv.60"));
+    assert!(h.find(Role::Label, "点击登录米游社").is_none());
+
+    // 退出离线且补齐 UID + Cookie：显示已登录玩家资料
+    h.app.offline_mode = false;
+    h.app.settings.cookie = "cookie_token_v2=test".into();
+    h.settle();
+    assert!(sidebar_has_label(&h, "胡桃本桃"));
+    assert!(!sidebar_has_label(&h, "未登录"));
+
+    assert!(
+        h.all(Role::Label)
+            .into_iter()
+            .any(|el| el.rect().x >= 206.0 && el.name() == Some("胡桃本桃")),
+        "home launch card must show profile nickname when logged in"
+    );
+    // 找到侧栏用户卡片昵称位置（头像位于昵称左侧），验证登录态为品牌圆底、登出后换为默认头像
+    let nick = h
+        .all(Role::Label)
+        .into_iter()
+        .find(|el| el.rect().x < 206.0 && el.name() == Some("胡桃本桃"))
+        .expect("sidebar profile nickname")
+        .rect();
+    let avatar_center = (nick.x - 12.0, nick.y + nick.h / 2.0);
+    assert!(
+        avatar_has_brand_bg(&h, avatar_center),
+        "logged-in sidebar avatar must keep brand circle"
+    );
+
+    // 清除 Cookie 后立即回到未登录状态，头像不再使用品牌圆底
+    h.app.settings.cookie.clear();
+    h.settle();
+    assert!(sidebar_has_label(&h, "未登录"));
+    assert!(!sidebar_has_label(&h, "胡桃本桃"));
+    let unauth_nick = h.find(Role::Label, "未登录").unwrap().rect();
+    let unauth_avatar_center = (unauth_nick.x - 12.0, unauth_nick.y + unauth_nick.h / 2.0);
+    assert!(
+        !avatar_has_brand_bg(&h, unauth_avatar_center),
+        "logged-out sidebar avatar must use guest icon circle instead of brand logo"
     );
 }
