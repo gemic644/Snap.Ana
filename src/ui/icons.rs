@@ -33,7 +33,10 @@ fn global_cache() -> &'static Mutex<IconCache> {
 
 /// 获取图标：命中内存缓存直接返回；命中磁盘缓存解码后返回；否则后台下载并本帧返回 None。
 pub fn load_icon_cached(ui: &mut cpui::Ui<'_>, url: &str) -> Option<Bitmap> {
-    if OFFLINE_MODE.load(std::sync::atomic::Ordering::SeqCst) || url.is_empty() || !url.starts_with("http") {
+    if OFFLINE_MODE.load(std::sync::atomic::Ordering::SeqCst)
+        || url.is_empty()
+        || !url.starts_with("http")
+    {
         return None;
     }
     {
