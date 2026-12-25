@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icon.png" width="128" alt="Snap Hutao Rust Icon"/>
+  <img src="assets/icon.png" width="128" alt="Snap.Ana Icon"/>
 </p>
 
 <h1 align="center">Snap.Ana · 安娜斯塔夏工具箱</h1>
@@ -15,9 +15,9 @@
 
 ## 项目说明
 
-**产品命名与图标**：自 v0.4.0 起，产品正式更名为 **Snap.Ana**，以《原神》角色「安娜丝塔夏」（Anastasya，称号「霜冕昭苏」）为主题，应用图标采用安娜丝塔夏主题头像（`assets/icon.png` / `assets/icon.ico`）。本地 Git 仓库目录与 GitHub 仓库均已同步更名为 `Snap.Ana`。内核由 **Snap.Hutao.Remastered**（胡桃工具箱重制版，`Snap.Hutao.Remastered-Archive-main.zip` 对应版本）的 **Rust + CPUI** 原生桌面重写，基于原项目的 **MIT License** 发布并保留原版权声明（见 [`LICENSE`](LICENSE) 与 [`LICENSE.upstream-mit`](LICENSE.upstream-mit)）。
+**产品命名与图标**：自 v0.4.0 起，产品正式更名为 **Snap.Ana**，以《原神》角色「安娜丝塔夏」（Anastasya，称号「霜冕昭苏」）为主题，应用图标采用安娜丝塔夏主题头像（`assets/icon.png` / `assets/icon.ico`）。本地 Git 仓库目录与 GitHub 仓库均已同步更名为 `Snap.Ana`。内核采用 **Rust + CPUI** 原生桌面实现，基于 **MIT License** 发布（见 [`LICENSE`](LICENSE) 与 [`LICENSE.upstream-mit`](LICENSE.upstream-mit)）。
 
-v0.2.0 起补齐了游戏内解锁器注入功能：解锁器 DLL 本体采用与原版同 ABI、MIT 开源许可的 **`Snap.Hutao.Remastered.UnlockerIsland`**（源码 vendored 于 `native/unlocker-island/`），配合自编译的 **MinHook**（`native/minhook/`）在构建时一起编译成 `UnlockerIsland.dll`。主程序通过 Win32 API 完成挂起启动、远程线程注入、共享内存实时参数同步，**与原版 `GameIslandInterop` 的机制一致**。
+v0.2.0 起补齐了游戏内解锁器注入功能：解锁器 DLL 本体采用 MIT 开源许可的 **`UnlockerIsland`**（源码 vendored 于 `native/unlocker-island/`），配合自编译的 **MinHook**（`native/minhook/`）在构建时一起编译成 `UnlockerIsland.dll`。主程序通过 Win32 API 完成挂起启动、远程线程注入、共享内存实时参数同步（机制与 `GameIslandInterop` 一致）。
 
 > **安全与合规警告**：注入解锁器会 Hook 游戏客户端进程内函数，可能违反米哈游用户协议并被反作弊系统检测导致**账号封禁**。本工具仅供学习研究使用，请自行评估并承担风险。注入功能默认关闭，使用前请确保工具以**管理员权限**运行。
 
@@ -61,7 +61,7 @@ v0.2.0 起补齐了游戏内解锁器注入功能：解锁器 DLL 本体采用�
 
 侧边栏完全按原版顺序与文案排列：
 
-- 顶部：`主页`（即原版启动默认页 `AnnouncementPage` 仪表盘）、`反馈中心`、`插件管理`（已移除原版「胡桃通行证」页）
+- 顶部：`主页`（即启动默认页 `AnnouncementPage` 仪表盘）、`反馈中心`、`插件管理`
 - `工具`：`启动游戏`、`祈愿记录`、`成就管理`、`实时便笺`、`我的角色`、`背包物品`、`养成计划`
 - `周期`：`深境螺旋`、`幻想真境剧诗`、`幽境危战`（点击进入对应周期页签）
 - `数据`：`角色资料`、`武器资料`、`怪物资料`（对应原版 `WikiAvatarPage` / `WikiWeaponPage` / `WikiMonsterPage`）
@@ -182,7 +182,7 @@ python scripts/generate_update_manifest.py --version <版本> --repo gemic644/Sn
 | 深渊 / 剧诗 / 危战 / 札记 | **完整实现** | 米游社 GameRecord 接口（Gen2 签名），解析相关层数/轮次/收入数据；若米哈游风控返回 `1034` 需先在浏览器登录米游社过验证码。 |
 | 图鉴百科与养成计算 | **完整实现（本地内嵌）** | 角色/武器/圣遗物/材料/怪物抗性数据内嵌自 `theBowja/genshin-db`（MIT），无需下载原版私有 `Snap.Metadata` 包；版本更新可在源码更新 JSON 后重编译。 |
 | 成就与背包抓取（Yae） | **管道协议兼容，依赖客户端组件** | 已完整实现 `Yae` 命名管道服务端（`YaeAchievementPipe`）与原版 Protobuf 字段推断/背包解析。但要让游戏主动向该管道推送数据，仍需游戏进程内运行原版的 `Yae` 抓包模块（原版的 `Snap.ContentDelivery` 私有分发仓库目前匿名访问返回 401/404，故我们未在包内打包闭源 `Yae.dll`）。不使用抓包时，可直接导入第三方 Yae 工具生成的 `UIAF`/`UIIF` 文件，功能完全一致。 |
-| 插件系统 | **原生 Rust 插件 + 目录管理** | 原版 `Snap.Hutao.Plugin.SDK` 插件依赖 .NET 与 WinUI 3 XAML 控件树，无法在纯 Rust 进程中直接加载执行；本版提供原生 Rust 动态库插件 ABI（`info`/`invoke`）与启用管理。 |
+| 插件系统 | **原生 Rust 插件 + 目录管理** | 上游原版插件依赖 .NET 与 WinUI 3 XAML 控件树，无法在纯 Rust 进程中直接加载执行；本版提供原生 Rust 动态库插件 ABI（`info`/`invoke`）与启用管理。 |
 | 账号密码登录与 Geetest 自动过码 | **未实现（安全考虑）** | 密码登录与自动验证码需要过米哈游风控加密与 Geetest 挑战，原版也是回退到 WebView2 浏览器让用户人工过验证码；本版提供**扫码登录**与系统浏览器登录指引替代，更安全稳定。 |
 | 游戏包服务器转换（国服↔国际服文件转包） | **未实现** | 涉及数 GB 的 Sophon 资源块差异下载与替换官方启动器 SDK，操作失误易损坏游戏本体，不建议在重写初期提供。 |
 
@@ -237,8 +237,8 @@ native/
 ## 许可证与致谢
 
 - 主程序与原生桥接代码：[MIT License](LICENSE)。
-- 原项目 [Snap.Hutao.Remastered](https://github.com/SnapHutaoRemasteringProject/Snap.Hutao.Remastered) / DGP Studio：MIT，保留于 `LICENSE` 与 `LICENSE.upstream-mit`。
-- 解锁器 DLL 源码：基于开源 `UnlockerIsland` 实现（MIT，`native/unlocker-island/LICENSE.txt`）；Hook 库 [MinHook](https://github.com/TsudaKageyu/minhook)：BSD 2-Clause（`native/minhook/LICENSE.txt`）。
+- 上游原项目 [Snap.Hutao.Remastered](https://github.com/SnapHutaoRemasteringProject/Snap.Hutao.Remastered)（胡桃工具箱重制版，DGP Studio，`Snap.Hutao.Remastered-Archive-main.zip` 对应版本）：本工具内核由其以 Rust + CPUI 原生桌面重写而来，基于 MIT License 发布，原版权声明保留于 `LICENSE` 与 `LICENSE.upstream-mit`。
+- 解锁器 DLL 源码：基于上游 `Snap.Hutao.Remastered.UnlockerIsland` 实现（MIT，`native/unlocker-island/LICENSE.txt`）；Hook 库 [MinHook](https://github.com/TsudaKageyu/minhook)：BSD 2-Clause（`native/minhook/LICENSE.txt`）。
 - 图鉴元数据：基于 [theBowja/genshin-db](https://github.com/theBowja/genshin-db)（MIT）精简整理。
 - UI 框架：[CPUI](https://github.com/DEEIX-AI/cpui)（Apache-2.0）。
 
