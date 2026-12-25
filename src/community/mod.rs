@@ -38,7 +38,7 @@ pub struct TeamRankItem {
 fn get_homa_json(path: &str) -> AppResult<Value> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
-        .user_agent(format!("Snap Hutao Rust/{}", crate::VERSION))
+        .user_agent(format!("Snap.Ana/{}", crate::VERSION))
         .build()?;
     for root in [HOMA_PRIMARY, HOMA_BACKUP] {
         let url = format!("{root}{path}");

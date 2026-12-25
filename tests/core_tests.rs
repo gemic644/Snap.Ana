@@ -1,10 +1,10 @@
 use chrono::{FixedOffset, TimeZone};
-use snap_hutao::dailynote::{compute_ds_v2, parse_daily_note};
-use snap_hutao::gacha::{extract_url_from_webcache, find_url_in_bytes, GachaQuery};
-use snap_hutao::launcher::{build_arguments, format_preview, LaunchConfig};
-use snap_hutao::models::{server_region, server_tz_offset_hours, GachaItem, Quality};
-use snap_hutao::storage::Database;
-use snap_hutao::uigf::{export_uigf_json, import_uigf_bytes, import_uigf_file};
+use snap_ana::dailynote::{compute_ds_v2, parse_daily_note};
+use snap_ana::gacha::{extract_url_from_webcache, find_url_in_bytes, GachaQuery};
+use snap_ana::launcher::{build_arguments, format_preview, LaunchConfig};
+use snap_ana::models::{server_region, server_tz_offset_hours, GachaItem, Quality};
+use snap_ana::storage::Database;
+use snap_ana::uigf::{export_uigf_json, import_uigf_bytes, import_uigf_file};
 
 fn sample_item(
     id: i64,
@@ -354,8 +354,8 @@ fn daily_note_parses_api_payload() {
 
 #[test]
 fn demo_stats_and_prediction_are_consistent() {
-    use snap_hutao::gacha::{compute_all_summaries, predict_pulls};
-    let items = snap_hutao::demo::sample_gacha_items("123456789");
+    use snap_ana::gacha::{compute_all_summaries, predict_pulls};
+    let items = snap_ana::demo::sample_gacha_items("123456789");
     assert!(items.len() > 1000);
     let summaries = compute_all_summaries(&items);
     let s = &summaries[0];

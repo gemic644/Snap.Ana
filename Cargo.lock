@@ -2765,8 +2765,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "snap-hutao-rs"
-version = "0.3.0"
+name = "snap-ana"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "cpui",

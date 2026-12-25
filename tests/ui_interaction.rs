@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use cpui::accesskit::Role;
 use cpui_test::{Harness, Setup};
-use snap_hutao::config::AppSettings;
-use snap_hutao::storage::Database;
-use snap_hutao::ui::{GachaTab, HutaoApp, Page};
+use snap_ana::config::AppSettings;
+use snap_ana::storage::Database;
+use snap_ana::ui::{GachaTab, HutaoApp, Page};
 
 fn make_harness(empty_db: bool) -> Harness<HutaoApp> {
     let dir = tempfile::tempdir().unwrap();

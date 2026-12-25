@@ -29,30 +29,30 @@ jobs:
         run: cargo test --all-targets
 
       - name: Build release binary
-        run: cargo build --release --bin snap-hutao
+        run: cargo build --release --bin snap-ana
 
       - name: Package zip archive
         shell: pwsh
         run: |
-          $pkgDir = "snap-hutao-windows-x64"
+          $pkgDir = "snap-ana-windows-x64"
           New-Item -ItemType Directory -Force -Path "$pkgDir\native" | Out-Null
-          Copy-Item "target/release/snap-hutao.exe" "$pkgDir/"
+          Copy-Item "target/release/snap-ana.exe" "$pkgDir/"
           Copy-Item "native/prebuilt/UnlockerIsland.dll" "$pkgDir/native/"
           Copy-Item "README.md" "$pkgDir/"
           Copy-Item "LICENSE" "$pkgDir/"
           Copy-Item "native/unlocker-island/LICENSE.txt" "$pkgDir/native/UNLOCKER-LICENSE.txt"
-          Compress-Archive -Path "$pkgDir" -DestinationPath "snap-hutao-windows-x64.zip" -Force
-          Write-Host "Packaged snap-hutao-windows-x64.zip (with native/UnlockerIsland.dll)"
+          Compress-Archive -Path "$pkgDir" -DestinationPath "snap-ana-windows-x64.zip" -Force
+          Write-Host "Packaged snap-ana-windows-x64.zip (with native/UnlockerIsland.dll)"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: snap-hutao-windows-x64
-          path: snap-hutao-windows-x64.zip
+          name: snap-ana-windows-x64
+          path: snap-ana-windows-x64.zip
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: snap-hutao-windows-x64.zip
+          files: snap-ana-windows-x64.zip
           generate_release_notes: false

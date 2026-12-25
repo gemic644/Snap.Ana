@@ -118,7 +118,7 @@ pub fn build_uigf_v4(items: &[GachaItem], app_name: &str) -> UigfDocument {
 }
 
 pub fn export_uigf_json(items: &[GachaItem], path: &Path) -> AppResult<usize> {
-    let doc = build_uigf_v4(items, &format!("Snap Hutao Rust {}", VERSION));
+    let doc = build_uigf_v4(items, &format!("Snap.Ana {}", VERSION));
     let json = serde_json::to_string_pretty(&doc)?;
     std::fs::write(path, json)?;
     Ok(doc.hk4e.iter().map(|e| e.list.len()).sum())

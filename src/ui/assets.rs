@@ -141,7 +141,7 @@ fn assets() -> &'static Assets {
                 include_bytes!("../../assets/nav/UI_QUALITY_WHITE.png"),
             ),
             (
-                "brand:hutao",
+                "brand:anastasya",
                 include_bytes!("../../assets/brand/hutao_avatar.png"),
             ),
             ("brand:logo", include_bytes!("../../assets/icon.png")),

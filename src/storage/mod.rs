@@ -14,11 +14,22 @@ pub fn default_data_dir() -> PathBuf {
     }
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("SnapHutaoRust")
+        .join("SnapAna")
 }
 
 pub fn default_db_path() -> PathBuf {
-    default_data_dir().join("gacha.sqlite")
+    let new_path = default_data_dir().join("gacha.sqlite");
+    // 从旧版本目录 SnapHutaoRust 平滑迁移已有数据库与图标缓存，避免改名后用户历史丢失
+    if !new_path.exists() {
+        if let Some(old_dir) = dirs::data_local_dir().map(|d| d.join("SnapHutaoRust")) {
+            let old_db = old_dir.join("gacha.sqlite");
+            if old_db.is_file() {
+                let _ = std::fs::create_dir_all(default_data_dir());
+                let _ = std::fs::copy(&old_db, &new_path);
+            }
+        }
+    }
+    new_path
 }
 
 pub struct Database {

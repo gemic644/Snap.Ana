@@ -549,7 +549,7 @@ impl HutaoApp {
                             .rounded(16)
                             .bg(Color::hex(0xdab79b))
                             .children(|ui| {
-                                if let Some(b) = super::assets::bitmap("brand:hutao") {
+                                if let Some(b) = super::assets::bitmap("brand:logo") {
                                     ui.image(&b).size(28, 28);
                                 }
                             });
@@ -558,7 +558,7 @@ impl HutaoApp {
                             .as_ref()
                             .map(|p| p.nickname.as_str())
                             .filter(|s| !s.is_empty())
-                            .unwrap_or("人不吃饭会饿死");
+                            .unwrap_or("安娜丝塔夏");
                         let level = self
                             .player_profile
                             .as_ref()

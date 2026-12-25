@@ -143,7 +143,7 @@ pub fn export_uiaf(items: &[AchievementRecord]) -> String {
         .collect();
     let doc = json!({
         "info": {
-            "export_app": "Snap Hutao Rust",
+            "export_app": "Snap.Ana",
             "export_app_version": crate::VERSION,
             "export_timestamp": Utc::now().timestamp(),
             "uiaf_version": UIAF_VERSION,
@@ -457,7 +457,7 @@ pub fn export_uiif_from_inventory(conn: &Connection) -> AppResult<String> {
     }
     let doc = json!({
         "info": {
-            "export_app": "Snap Hutao Rust",
+            "export_app": "Snap.Ana",
             "export_app_version": crate::VERSION,
             "export_timestamp": Utc::now().timestamp(),
             "uiif_version": UIIF_VERSION,

@@ -88,7 +88,7 @@ impl HutaoApp {
                 Err(e) => format!("未就绪（{e}）"),
             };
         self.feedback_report = format!(
-            "Snap.Hutao.Rust 诊断报告\n时间: {local_now}\n版本: {}\n管理员权限: {}\n本地数据库: {} (存在: {})\n祈愿记录总数: {}\n游戏路径: {} (有效: {})\n解锁器 DLL: {}\nCookie 是否已填: {} (记住 Cookie: {})\n当前 UID: {}\n系统: Windows x64 / CPUI 0.4 纯 CPU 渲染",
+            "Snap.Ana 诊断报告\n时间: {local_now}\n版本: {}\n管理员权限: {}\n本地数据库: {} (存在: {})\n祈愿记录总数: {}\n游戏路径: {} (有效: {})\n解锁器 DLL: {}\nCookie 是否已填: {} (记住 Cookie: {})\n当前 UID: {}\n系统: Windows x64 / CPUI 0.4 纯 CPU 渲染",
             crate::VERSION,
             if elevated { "是" } else { "否" },
             db_path.display(),

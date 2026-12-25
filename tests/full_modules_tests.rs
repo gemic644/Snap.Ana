@@ -1,13 +1,13 @@
 //! 新增功能模块综合测试：元数据图鉴、圣遗物评分公式、UIAF/UIIF 交换格式、Yae Protobuf 解析与字段推断、原生插件 ABI 加载。
 
 use rusqlite::Connection;
-use snap_hutao::interchange::{
+use snap_ana::interchange::{
     export_uiaf, export_uiif_from_inventory, import_uiaf, import_uiif, list_achievement_archives,
     merge_achievement_items, save_achievement_archive, save_material_counts, AchievementArchive,
     AchievementRecord,
 };
-use snap_hutao::metadata::MetadataStore;
-use snap_hutao::reliquary_score::{
+use snap_ana::metadata::MetadataStore;
+use snap_ana::reliquary_score::{
     parse_prop_name, parse_value_text, score_recommended, score_with_weights, ReliquaryProp,
     ReliquaryScoreConfig,
 };
@@ -132,7 +132,7 @@ fn uiaf_roundtrip_and_merge_and_archive_persistence() {
     let json = export_uiaf(&items);
     assert!(json.contains("\"uiaf_version\": \"v1.1\""));
     let (back, app) = import_uiaf(json.as_bytes()).unwrap();
-    assert_eq!(app, "Snap Hutao Rust");
+    assert_eq!(app, "Snap.Ana");
     assert_eq!(back.len(), 2);
     assert_eq!(back[0].id, 80001);
     assert_eq!(back[0].status, 3);
@@ -183,7 +183,7 @@ fn uiif_material_import_updates_inventory_and_roundtrips() {
     assert_eq!(summary.material_kinds, 2);
     assert_eq!(summary.weapons, 1);
 
-    let owned = snap_hutao::cultivation::get_owned_counts(&conn).unwrap();
+    let owned = snap_ana::cultivation::get_owned_counts(&conn).unwrap();
     assert_eq!(owned.get(&104003).copied(), Some(120));
     assert_eq!(owned.get(&202).copied(), Some(500_000));
 
@@ -191,7 +191,7 @@ fn uiif_material_import_updates_inventory_and_roundtrips() {
     let exported = export_uiif_from_inventory(&conn).unwrap();
     import_uiif(&conn, exported.as_bytes()).unwrap();
     assert_eq!(
-        snap_hutao::cultivation::get_owned_counts(&conn)
+        snap_ana::cultivation::get_owned_counts(&conn)
             .unwrap()
             .get(&104003)
             .copied(),
@@ -200,7 +200,7 @@ fn uiif_material_import_updates_inventory_and_roundtrips() {
 
     save_material_counts(&conn, &[(104003, 200)]).unwrap();
     assert_eq!(
-        snap_hutao::cultivation::get_owned_counts(&conn)
+        snap_ana::cultivation::get_owned_counts(&conn)
             .unwrap()
             .get(&104003)
             .copied(),
@@ -253,7 +253,7 @@ fn yae_achievement_parser_infers_obfuscated_fields_correctly() {
         packet.extend_from_slice(&sub_msg(1, &entry));
     }
 
-    let parsed = snap_hutao::yae::parser::parse_achievement_packet(&packet, None);
+    let parsed = snap_ana::yae::parser::parse_achievement_packet(&packet, None);
     assert_eq!(parsed.len(), 60, "should parse all 60 achievement entries");
     assert_eq!(parsed[0].0, 80000);
     assert_eq!(parsed[0].2, 3);
@@ -262,7 +262,7 @@ fn yae_achievement_parser_infers_obfuscated_fields_correctly() {
     assert_eq!(parsed[1].2, 1);
     assert_eq!(parsed[1].1, 6);
 
-    let json_str = snap_hutao::yae::parser::build_uiaf_json(&parsed);
+    let json_str = snap_ana::yae::parser::build_uiaf_json(&parsed);
     let (re_imported, _) = import_uiaf(json_str.as_bytes()).unwrap();
     assert_eq!(re_imported.len(), 60);
 }
@@ -314,7 +314,7 @@ fn yae_store_parser_reads_weapons_and_reliquaries_with_packed_lists() {
     item_r.extend_from_slice(&sub_msg(6, &eq_r));
     packet.extend_from_slice(&sub_msg(1, &item_r));
 
-    let parsed = snap_hutao::yae::parser::parse_store_items(&packet);
+    let parsed = snap_ana::yae::parser::parse_store_items(&packet);
     assert_eq!(
         parsed.len(),
         2,
@@ -325,7 +325,7 @@ fn yae_store_parser_reads_weapons_and_reliquaries_with_packed_lists() {
         .find(|p| p.item_id == 13501)
         .expect("weapon parsed");
     match &w.kind {
-        snap_hutao::yae::parser::ItemKind::Weapon {
+        snap_ana::yae::parser::ItemKind::Weapon {
             level,
             promote_level,
             affix_level,
@@ -339,7 +339,7 @@ fn yae_store_parser_reads_weapons_and_reliquaries_with_packed_lists() {
         .find(|p| p.item_id == 11501)
         .expect("reliquary parsed");
     match &r.kind {
-        snap_hutao::yae::parser::ItemKind::Reliquary {
+        snap_ana::yae::parser::ItemKind::Reliquary {
             level,
             main_prop_id,
             append_prop_ids,
@@ -363,12 +363,12 @@ fn native_plugin_directory_scan_and_state_toggle() {
     )
     .unwrap();
 
-    let plugins = snap_hutao::plugins::scan_plugins(dir.path());
+    let plugins = snap_ana::plugins::scan_plugins(dir.path());
     assert_eq!(plugins.len(), 1);
     assert_eq!(plugins[0].manifest.name, "示例插件");
 
-    snap_hutao::plugins::set_plugin_enabled(dir.path(), "hello", false).unwrap();
-    let plugins2 = snap_hutao::plugins::scan_plugins(dir.path());
+    snap_ana::plugins::set_plugin_enabled(dir.path(), "hello", false).unwrap();
+    let plugins2 = snap_ana::plugins::scan_plugins(dir.path());
     assert!(
         !plugins2[0].enabled,
         "disabled state must persist to .states.json"

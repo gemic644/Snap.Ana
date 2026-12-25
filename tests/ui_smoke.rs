@@ -4,40 +4,40 @@
 use std::sync::Arc;
 
 use cpui::{Context, Offscreen};
-use snap_hutao::config::AppSettings;
-use snap_hutao::storage::Database;
-use snap_hutao::ui::{GachaTab, HutaoApp, Page};
+use snap_ana::config::AppSettings;
+use snap_ana::storage::Database;
+use snap_ana::ui::{GachaTab, HutaoApp, Page};
 
 fn populate_demo(app: &mut HutaoApp) {
-    let items = snap_hutao::demo::sample_gacha_items("123456789");
+    let items = snap_ana::demo::sample_gacha_items("123456789");
     app.db.upsert_items(&items).unwrap();
     app.uid_filter = Some("123456789".into());
     app.reload_archives_and_items();
-    app.note = Some(snap_hutao::demo::sample_daily_note("123456789"));
+    app.note = Some(snap_ana::demo::sample_daily_note("123456789"));
 
-    app.abyss_report = Some(snap_hutao::game_record::demo_abyss());
-    app.combat_report = Some(snap_hutao::game_record::demo_role_combat());
-    app.hard_challenge_report = Some(snap_hutao::game_record::demo_hard_challenge());
-    app.ledger_report = Some(snap_hutao::game_record::demo_ledger());
-    app.calendar_items = snap_hutao::game_record::demo_calendar();
+    app.abyss_report = Some(snap_ana::game_record::demo_abyss());
+    app.combat_report = Some(snap_ana::game_record::demo_role_combat());
+    app.hard_challenge_report = Some(snap_ana::game_record::demo_hard_challenge());
+    app.ledger_report = Some(snap_ana::game_record::demo_ledger());
+    app.calendar_items = snap_ana::game_record::demo_calendar();
 
-    app.char_details = snap_hutao::account::demo_character_details();
-    app.char_list = snap_hutao::account::demo_characters();
-    app.player_profile = Some(snap_hutao::account::demo_profile());
+    app.char_details = snap_ana::account::demo_character_details();
+    app.char_list = snap_ana::account::demo_characters();
+    app.player_profile = Some(snap_ana::account::demo_profile());
 
-    app.sign_in_status = Some(snap_hutao::signin::demo_sign_in());
-    app.announcements = snap_hutao::announcement::demo_announcements();
+    app.sign_in_status = Some(snap_ana::signin::demo_sign_in());
+    app.announcements = snap_ana::announcement::demo_announcements();
     if let Some(first) = app.announcements.first() {
         app.selected_ann_id = first.id;
         app.selected_ann_content = format!("{}：版本更新内容示例。", first.title);
     }
 
     let conn_db = app.db.clone();
-    let demo_ach = snap_hutao::interchange::demo_achievements();
+    let demo_ach = snap_ana::interchange::demo_achievements();
     app.with_db_conn(|c| {
-        snap_hutao::interchange::save_achievement_archive(
+        snap_ana::interchange::save_achievement_archive(
             c,
-            &snap_hutao::interchange::AchievementArchive {
+            &snap_ana::interchange::AchievementArchive {
                 name: "演示成就".into(),
                 items: demo_ach,
                 updated_at: "2026-12-25 00:00:00".into(),
@@ -46,21 +46,21 @@ fn populate_demo(app: &mut HutaoApp) {
     })
     .unwrap();
     app.achievement_archives = app
-        .with_db_conn(snap_hutao::interchange::list_achievement_archives)
+        .with_db_conn(snap_ana::interchange::list_achievement_archives)
         .unwrap();
     app.achievement_archive_sel = "演示成就".into();
 
     app.with_db_conn(|c| {
-        snap_hutao::interchange::save_material_counts(
+        snap_ana::interchange::save_material_counts(
             c,
-            &snap_hutao::interchange::demo_material_counts(),
+            &snap_ana::interchange::demo_material_counts(),
         )
     })
     .unwrap();
     app.backpack_summary_note = "已导入演示背包库存（125 种材料）".into();
     let _ = conn_db;
 
-    app.community_rates = snap_hutao::community::demo_rates();
+    app.community_rates = snap_ana::community::demo_rates();
 }
 
 fn set_launch_path(app: &mut HutaoApp) {

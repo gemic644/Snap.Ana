@@ -2,7 +2,9 @@
   <img src="assets/icon.png" width="128" alt="Snap Hutao Rust Icon"/>
 </p>
 
-<h1 align="center">Snap.Hutao.Rust · 胡桃工具箱 Rust 重写版</h1>
+<h1 align="center">Snap.Ana · 安娜斯塔夏工具箱</h1>
+
+<p align="center">以原神角色「安娜丝塔夏」（Anastasya，霜冕昭苏）命名与形象打造的 Rust + CPUI 原神桌面工具箱</p>
 
 <p align="center">
   基于 <b>Rust</b> + <b>CPUI</b>（纯 CPU 即时模式渲染）重写的原神桌面工具箱<br/>
@@ -13,7 +15,7 @@
 
 ## 项目说明
 
-本项目是对 **Snap.Hutao.Remastered**（胡桃工具箱重制版，`Snap.Hutao.Remastered-Archive-main.zip` 对应版本）的 **Rust + CPUI** 原生桌面重写，基于原项目的 **MIT License** 发布并保留原版权声明（见 [`LICENSE`](LICENSE) 与 [`LICENSE.upstream-mit`](LICENSE.upstream-mit)）。
+**产品命名与图标**：自 v0.4.0 起，产品正式更名为 **Snap.Ana**，以《原神》角色「安娜丝塔夏」（Anastasya，称号「霜冕昭苏」）为主题，应用图标采用安娜丝塔夏主题头像（`assets/icon.png` / `assets/icon.ico`）。本地 Git 仓库目录与 GitHub 仓库均已同步更名为 `Snap.Ana`。内核由 **Snap.Hutao.Remastered**（胡桃工具箱重制版，`Snap.Hutao.Remastered-Archive-main.zip` 对应版本）的 **Rust + CPUI** 原生桌面重写，基于原项目的 **MIT License** 发布并保留原版权声明（见 [`LICENSE`](LICENSE) 与 [`LICENSE.upstream-mit`](LICENSE.upstream-mit)）。
 
 v0.2.0 起补齐了游戏内解锁器注入功能：解锁器 DLL 本体采用与原版同 ABI、MIT 开源许可的 **`Snap.Hutao.Remastered.UnlockerIsland`**（源码 vendored 于 `native/unlocker-island/`），配合自编译的 **MinHook**（`native/minhook/`）在构建时一起编译成 `UnlockerIsland.dll`。主程序通过 Win32 API 完成挂起启动、远程线程注入、共享内存实时参数同步，**与原版 `GameIslandInterop` 的机制一致**。
 
@@ -71,7 +73,7 @@ v0.2.0 起补齐了游戏内解锁器注入功能：解锁器 DLL 本体采用�
 
 ### 方式一：从 Releases 下载（Windows 10/11 x64）
 
-前往 [Releases](https://github.com/gemic644/Snap.Hutao.Rust/releases) 下载 `snap-hutao-windows-x64.zip`，解压后运行 `snap-hutao.exe`。
+前往 [Releases](https://github.com/gemic644/Snap.Ana/releases) 下载 `snap-ana-windows-x64.zip`，解压后运行 `snap-ana.exe`。
 
 - 解锁器 DLL **已经内嵌在 exe 里**，首次使用注入功能时会自动释放到数据目录，单 exe 也可运行；压缩包同时附带 `native/UnlockerIsland.dll` 方便直接查看与替换。
 - 运行普通功能无需管理员权限；使用**注入解锁**时请右键以管理员身份运行（或点击页面上的“以管理员身份重启本工具”）。
@@ -81,8 +83,8 @@ v0.2.0 起补齐了游戏内解锁器注入功能：解锁器 DLL 本体采用�
 前置要求：**Rust 1.89+ (x86_64-pc-windows-msvc)**、**Visual Studio 2022 或更新（含 MSVC C++ 工具链与 Windows SDK）**。
 
 ```bash
-git clone https://github.com/gemic644/Snap.Hutao.Rust.git
-cd Snap.Hutao.Rust
+git clone https://github.com/gemic644/Snap.Ana.git
+cd Snap.Ana
 
 # 1. 编译原生解锁器 DLL（同时编译测试用子进程与桩 DLL 到 target/native-build）
 scripts\build-native.bat

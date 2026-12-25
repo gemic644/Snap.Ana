@@ -1128,7 +1128,7 @@ impl HutaoApp {
                         .as_ref()
                         .map(|p| p.nickname.clone())
                         .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "德丽啥啥啥".to_string());
+                        .unwrap_or_else(|| "安娜丝塔夏".to_string());
                     let level = self
                         .player_profile
                         .as_ref()
@@ -1150,7 +1150,7 @@ impl HutaoApp {
                                 .rounded(16)
                                 .bg(Color::hex(0xdab79b))
                                 .children(|ui| {
-                                    if let Some(b) = assets::bitmap("brand:hutao") {
+                                    if let Some(b) = assets::bitmap("brand:logo") {
                                         ui.image(&b).size(28, 28);
                                     }
                                 });
@@ -1318,14 +1318,11 @@ impl App for HutaoApp {
             // 44px 原版标题栏（对应原版 MainView.xaml 的 TitleBar：高 44）
             // ═══════════════════════════════════════════════
             let elevated = crate::injector::is_process_elevated();
-            let version_title = format!(
-                "胡桃 2.0.2.0{}",
-                if elevated {
-                    " [管理员]"
-                } else {
-                    " [管理员]"
-                }
-            );
+            let version_title = if elevated {
+                "Snap.Ana 0.4.0 [管理员]".to_string()
+            } else {
+                "Snap.Ana 0.4.0".to_string()
+            };
             let maximized = ui.window_maximized();
 
             ui.row()
@@ -1622,7 +1619,7 @@ pub fn run_desktop(db: Arc<Database>, settings: AppSettings) -> Result<(), cpui:
         cpui::Appearance::Light
     };
     let icon = cpui::Bitmap::from_png(include_bytes!("../../assets/icon.png")).ok();
-    let mut options = Options::new("胡桃工具箱 · Snap Hutao Rust")
+    let mut options = Options::new("Snap.Ana · 安娜斯塔夏工具箱")
         .size(1600, 956)
         .min_size(1240, 780)
         .decorations(false)

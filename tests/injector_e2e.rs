@@ -13,14 +13,14 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use snap_hutao::injector::{
+use snap_ana::injector::{
     win32, IslandEnvironment, IslandState, UnlockerOptions, ISLAND_ENV_STRUCT_SIZE,
 };
 
 fn ensure_child_exe() -> PathBuf {
     // 预编译的 64 位子进程以字节形式内嵌在测试中（由 native/test_target/child_sleep.c 编译而来），
     // 不依赖测试机安装 Visual Studio 或现场执行 cl，保证 CI 与本地行为一致。
-    let dir = std::env::temp_dir().join(format!("snap_hutao_inj_test_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("snap_ana_inj_test_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("child_sleep.exe");
     std::fs::write(&exe, include_bytes!("fixtures/child_sleep_bin.bin")).unwrap();
@@ -28,7 +28,7 @@ fn ensure_child_exe() -> PathBuf {
 }
 
 fn extract_mock_dll() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("snap_hutao_inj_test_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("snap_ana_inj_test_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let dll = dir.join("test_island_mock.dll");
     std::fs::write(&dll, include_bytes!("fixtures/test_island_mock.dll")).unwrap();
@@ -78,13 +78,13 @@ fn real_remote_thread_injection_applies_live_fov_and_fps() {
         let guard = ChildGuard(pi.h_process);
         // 测试开始时清空共享内存前 320 字节（不依赖旧状态）
         let cleanup_mapping =
-            win32::SharedMapping::open_named(snap_hutao::injector::ISLAND_ENV_NAME).unwrap();
+            win32::SharedMapping::open_named(snap_ana::injector::ISLAND_ENV_NAME).unwrap();
         cleanup_mapping.zero_all();
         drop(cleanup_mapping);
 
         // 2. 创建共享内存并写入初始解锁配置
         let mapping =
-            win32::SharedMapping::open_named(snap_hutao::injector::ISLAND_ENV_NAME).unwrap();
+            win32::SharedMapping::open_named(snap_ana::injector::ISLAND_ENV_NAME).unwrap();
         let mut opts = UnlockerOptions::default();
         opts.target_fov = 66.5;
         opts.target_fps = 144;
@@ -170,12 +170,12 @@ fn real_remote_thread_injection_applies_live_fov_and_fps() {
 
         // 7. 验证前台/后台帧率切换选择逻辑
         assert_eq!(
-            snap_hutao::injector::select_target_fps(true, 144, true, 30, 100, 200),
+            snap_ana::injector::select_target_fps(true, 144, true, 30, 100, 200),
             30,
             "when game (pid 100) is not foreground (pid 200), should use background fps 30"
         );
         assert_eq!(
-            snap_hutao::injector::select_target_fps(true, 144, true, 30, 100, 100),
+            snap_ana::injector::select_target_fps(true, 144, true, 30, 100, 100),
             144
         );
 

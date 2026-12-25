@@ -1,9 +1,9 @@
 use md5::Digest;
 use std::sync::Arc;
 
-use snap_hutao::config::AppSettings;
-use snap_hutao::storage::Database;
-use snap_hutao::ui::{self, HutaoApp};
+use snap_ana::config::AppSettings;
+use snap_ana::storage::Database;
+use snap_ana::ui::{self, HutaoApp};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -15,10 +15,10 @@ fn main() {
             let tmp = std::env::temp_dir().join(format!("snap-hutao-demo-{}", std::process::id()));
             std::fs::create_dir_all(&tmp).expect("create temp demo dir");
             let db = Arc::new(Database::open(&tmp.join("demo.sqlite")).expect("open demo db"));
-            let items = snap_hutao::demo::sample_gacha_items("123456789");
+            let items = snap_ana::demo::sample_gacha_items("123456789");
             db.upsert_items(&items).expect("seed demo items");
-            let note = snap_hutao::demo::sample_daily_note("123456789");
-            let _ = snap_hutao::config::save_daily_note_cache(&db, &note);
+            let note = snap_ana::demo::sample_daily_note("123456789");
+            let _ = snap_ana::config::save_daily_note_cache(&db, &note);
             let mut settings = AppSettings::default();
             settings.uid_input = "123456789".to_string();
             settings.launch.game_exe_path =
@@ -49,12 +49,12 @@ fn main() {
                 std::env::temp_dir().join(format!("hutao-shots-{}", std::process::id())),
             );
             let db = Arc::new(
-                Database::open(&snap_hutao::storage::default_db_path()).expect("open shots db"),
+                Database::open(&snap_ana::storage::default_db_path()).expect("open shots db"),
             );
-            let items = snap_hutao::demo::sample_gacha_items("123456789");
+            let items = snap_ana::demo::sample_gacha_items("123456789");
             db.upsert_items(&items).expect("seed shots items");
-            let note = snap_hutao::demo::sample_daily_note("123456789");
-            let _ = snap_hutao::config::save_daily_note_cache(&db, &note);
+            let note = snap_ana::demo::sample_daily_note("123456789");
+            let _ = snap_ana::config::save_daily_note_cache(&db, &note);
 
             let mut settings = AppSettings::default();
             settings.uid_input = "123456789".to_string();
@@ -83,7 +83,7 @@ fn main() {
         }
         "--help" | "-h" => {
             println!(
-                "胡桃工具箱 Rust 版 (Snap Hutao Rust)\n\n\
+                "胡桃工具箱 Rust 版 (Snap.Ana)\n\n\
                  用法:\n  \
                  snap-hutao               正常启动桌面应用（数据保存在系统本地 AppData）\n  \
                  snap-hutao --demo        使用临时演示数据启动桌面应用（不影响真实数据）\n  \
@@ -108,7 +108,7 @@ fn main() {
 }
 
 fn prefetch_pool_icons() {
-    let store = snap_hutao::metadata::MetadataStore::get();
+    let store = snap_ana::metadata::MetadataStore::get();
     let char_names = ["芙宁娜", "胡桃", "莱欧斯利", "砂糖", "那维莱特"];
     let w_names = [
         "静水流涌之辉",
@@ -133,7 +133,7 @@ fn prefetch_pool_icons() {
         .timeout(std::time::Duration::from_secs(10))
         .build()
     {
-        let dir = snap_hutao::storage::default_data_dir().join("icon_cache");
+        let dir = snap_ana::storage::default_data_dir().join("icon_cache");
         let _ = std::fs::create_dir_all(&dir);
         for u in urls {
             let key_h = format!("{:x}", md5::Md5::digest(u.as_bytes()));

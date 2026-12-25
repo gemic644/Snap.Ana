@@ -17,7 +17,7 @@ pub fn default_plugins_dir() -> PathBuf {
     let base = dirs::data_local_dir()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(std::env::temp_dir);
-    base.join("SnapHutaoRust").join("plugins")
+    base.join("SnapAna").join("plugins")
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -297,10 +297,10 @@ impl LoadedPlugin {
             .map_err(|_| AppError::InvalidInput("插件锁中毒".into()))?;
         #[cfg(windows)]
         unsafe {
-            let sym = self.symbol("snap_hutao_plugin_info");
+            let sym = self.symbol("snap_ana_plugin_info");
             if sym.is_null() {
                 return Ok(format!(
-                    "{{\"path\":\"{}\",\"note\":\"未导出 snap_hutao_plugin_info\"}}",
+                    "{{\"path\":\"{}\",\"note\":\"未导出 snap_ana_plugin_info\"}}",
                     self.path.display()
                 ));
             }
@@ -308,7 +308,7 @@ impl LoadedPlugin {
             let ptr = f();
             if ptr.is_null() {
                 return Err(AppError::InvalidInput(
-                    "snap_hutao_plugin_info 返回 NULL".into(),
+                    "snap_ana_plugin_info 返回 NULL".into(),
                 ));
             }
             Ok(CStr::from_ptr(ptr).to_string_lossy().into_owned())
@@ -326,10 +326,10 @@ impl LoadedPlugin {
             .map_err(|_| AppError::InvalidInput("插件锁中毒".into()))?;
         #[cfg(windows)]
         unsafe {
-            let sym = self.symbol("snap_hutao_plugin_invoke");
+            let sym = self.symbol("snap_ana_plugin_invoke");
             if sym.is_null() {
                 return Err(AppError::InvalidInput(
-                    "插件未导出 snap_hutao_plugin_invoke 接口".into(),
+                    "插件未导出 snap_ana_plugin_invoke 接口".into(),
                 ));
             }
             let f: unsafe extern "C" fn(*const std::ffi::c_char) -> *mut std::ffi::c_char =
@@ -341,7 +341,7 @@ impl LoadedPlugin {
                 return Err(AppError::InvalidInput("插件返回 NULL".into()));
             }
             let s = CStr::from_ptr(ret).to_string_lossy().into_owned();
-            let free_sym = self.symbol("snap_hutao_plugin_free");
+            let free_sym = self.symbol("snap_ana_plugin_free");
             if !free_sym.is_null() {
                 let free_fn: unsafe extern "C" fn(*mut std::ffi::c_char) =
                     std::mem::transmute(free_sym);
@@ -370,8 +370,8 @@ impl Drop for LoadedPlugin {
 
 pub fn plugin_abi_help_text() -> &'static str {
     "原生 Rust 插件使用标准 C ABI 导出函数（x64 Windows DLL）：\n\
-     1. snap_hutao_plugin_info() -> *const c_char ：可选，返回静态 UTF-8 JSON 描述插件元数据；\n\
-     2. snap_hutao_plugin_invoke(req: *const c_char) -> *mut c_char ：必选，接收 UTF-8 JSON 请求，返回堆分配的 UTF-8 JSON 响应；\n\
-     3. snap_hutao_plugin_free(ptr: *mut c_char) ：强烈建议导出（如 Rust 插件用 CString::into_raw / from_raw 成对实现），宿主在读取完响应后调用它释放内存；若不导出，宿主保守不释放以避免跨运行库堆冲突。\n\n\
+     1. snap_ana_plugin_info() -> *const c_char ：可选，返回静态 UTF-8 JSON 描述插件元数据；\n\
+     2. snap_ana_plugin_invoke(req: *const c_char) -> *mut c_char ：必选，接收 UTF-8 JSON 请求，返回堆分配的 UTF-8 JSON 响应；\n\
+     3. snap_ana_plugin_free(ptr: *mut c_char) ：强烈建议导出（如 Rust 插件用 CString::into_raw / from_raw 成对实现），宿主在读取完响应后调用它释放内存；若不导出，宿主保守不释放以避免跨运行库堆冲突。\n\n\
      为什么原版 C# 插件不能直接加载：原版插件依赖 .NET CLR、WinUI XAML 控件实例与 WinRT 投影对象，而本程序是零 .NET 依赖的原生 Rust 进程。若需与原版插件生态交换数据（如 Paimon / uigf 工具），请使用成就 UIAF、背包 UIIF、祈愿 UIGF 标准 JSON 互导。"
 }

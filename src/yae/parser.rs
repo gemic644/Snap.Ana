@@ -437,7 +437,7 @@ pub fn build_uiaf_json(items: &[(u32, u32, i32, i64)]) -> String {
         .collect();
     serde_json::to_string_pretty(&serde_json::json!({
         "info": {
-            "export_app": "Embedded Yae (Snap.Hutao.Rust)",
+            "export_app": "Embedded Yae (Snap.Ana)",
             "export_app_version": crate::VERSION,
             "export_timestamp": ts,
             "uiaf_version": "v1.1"

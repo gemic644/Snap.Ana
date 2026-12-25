@@ -1,4 +1,4 @@
-//! Snap.Hutao.Rust — 胡桃工具箱的 Rust + CPUI 完整重写。
+//! Snap.Ana — 胡桃工具箱的 Rust + CPUI 完整重写。
 //!
 //! 覆盖 Snap.Hutao.Remastered 的核心游戏工具箱能力，包括：
 //! 祈愿记录与 UIGF、深渊 / 幻想真境剧诗 / 幽境危战 / 札记、角色面板与圣遗物评分、
@@ -32,5 +32,5 @@ pub mod uigf;
 pub mod yae;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const APP_NAME: &str = "Snap Hutao · 胡桃工具箱 (Rust)";
-pub const EXPORT_APP: &str = "Snap Hutao Rust";
+pub const APP_NAME: &str = "Snap.Ana · 安娜斯塔夏工具箱";
+pub const EXPORT_APP: &str = "Snap.Ana";

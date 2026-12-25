@@ -109,7 +109,7 @@ impl HutaoApp {
                 });
 
                 ui.card().w_fill().children(|ui| {
-                    ui.heading("关于 Snap.Hutao.Rust");
+                    ui.heading("关于 Snap.Ana");
                     ui.row().gap(8).items_center().children(|ui| {
                         ui.badge(format!("v{}", crate::VERSION)).primary();
                         ui.badge("MIT License").success();
