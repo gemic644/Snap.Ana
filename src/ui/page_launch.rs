@@ -52,7 +52,7 @@ fn settings_row<R>(
     control: impl FnOnce(&mut Ui<'_>) -> R,
 ) -> R {
     let (out, _) = ui
-        .row()
+        .flow()
         .w_fill()
         .items_center()
         .gap(12)
@@ -270,7 +270,8 @@ fn grid_number<N: cpui::Num>(
         .items_start()
         .children(|ui| {
             ui.text(title).font_medium();
-            ui.container(Style::row().w(380.0))
+            // 三列网格单列宽度随窗口变化（最小约 250px），步进框必须跟随网格列宽而非写死 380
+            ui.container(Style::row().w_fill().max_w(380.0))
                 .disabled(!enabled)
                 .children(|ui| {
                     changed =
@@ -421,11 +422,9 @@ impl HutaoApp {
             ui.container(Style::default().w_fill().px(16).pt(12).pb(4))
                 .children(|ui| {
                     ui.card().w_fill().px(16).py(8).children(|ui| {
-                        ui.row().w_fill().items_center().gap(12).children(|ui| {
-                            ui.container(Style::row().w(280.0)).children(|ui| {
-                                ui.tabs(&mut self.launch_tab, &tab_options).line();
-                            });
-                            ui.spacer();
+                        // 使用 flow 自适应折行，避免固定宽度在窗口变窄或系统文本放大时裁切标签与按钮
+                        ui.flow().w_fill().items_center().gap(10).children(|ui| {
+                            ui.tabs(&mut self.launch_tab, &tab_options).line();
                             let mut preset_idx = self.selected_preset_index.unwrap_or(usize::MAX);
                             let opts: Vec<(usize, String)> =
                                 std::iter::once((usize::MAX, "启动预设".to_string()))
@@ -533,7 +532,12 @@ impl HutaoApp {
         ui.scroll().fill().px(16).pt(14).pb(20).gap(12).children(|ui| {
             // ── 第一行：本地版本卡 + 服务器 / 登录 / 快捷方式 ──
             ui.row().w_fill().items_start().gap(14).children(|ui| {
-                ui.card().w(320.0).gap(10).children(|ui| {
+                ui.card()
+                    .w(Sizing::Grow(1.0))
+                    .min_w(260.0)
+                    .max_w(360.0)
+                    .gap(10)
+                    .children(|ui| {
                     ui.row().gap(12).items_center().children(|ui| {
                         if let Some(bmp) = super::assets::bitmap("icon:logo").or_else(|| super::assets::bitmap("nav:launch")) {
                             ui.image(&bmp).size(44.0, 44.0);
@@ -711,7 +715,7 @@ impl HutaoApp {
 
     fn render_arguments_expander(&mut self, ui: &mut Ui<'_>, _act: &mut LaunchActions) {
         ui.card().w_fill().p(0).gap(0).children(|ui| {
-            ui.row()
+            ui.flow()
                 .w_fill()
                 .items_center()
                 .gap(12)
@@ -1632,12 +1636,14 @@ impl HutaoApp {
             ui.dialog("launch-presets-manager")
                 .title("启动参数预设与命令行")
                 .children(|ui| {
-                    ui.column().w(520.0).gap(10).children(|ui| {
+                    // 面板自身宽度固定 512 逻辑像素，内层必须用 w_fill 跟随面板可用宽度，不能写死 520
+                    ui.column().w_fill().min_w(0).gap(10).children(|ui| {
                         ui.text("已保存的预设").font_medium();
                         if self.launch_presets.is_empty() {
                             ui.text("暂无已保存的预设。在下方输入名称并点击「保存预设」。")
                                 .text_sm()
-                                .muted();
+                                .muted()
+                                .w_fill();
                         } else {
                             let opts: Vec<(usize, String)> = self
                                 .launch_presets
@@ -1646,7 +1652,7 @@ impl HutaoApp {
                                 .map(|(i, p)| (i, p.name.clone()))
                                 .collect();
                             let mut cur = self.selected_preset_index.unwrap_or(usize::MAX);
-                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.flow().w_fill().gap(8).items_center().children(|ui| {
                                 ui.select(&mut cur, &opts).w_fill().aria_label("已保存预设");
                                 if cur < self.launch_presets.len() {
                                     preset_selected = Some(cur);
@@ -1665,7 +1671,7 @@ impl HutaoApp {
                             }
                             preset_selected = preset_selected.or(Some(sel));
                         }
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.flow().w_fill().gap(8).items_center().children(|ui| {
                             ui.text_input(&mut self.new_preset_name)
                                 .placeholder("新预设名称，如：1080p 无边框")
                                 .w_fill();
@@ -1674,10 +1680,11 @@ impl HutaoApp {
                             }
                         });
                         divider(ui);
-                        ui.row()
+                        ui.flow()
                             .w_fill()
                             .justify_between()
                             .items_center()
+                            .gap(8)
                             .children(|ui| {
                                 ui.text("命令行预览").font_medium();
                                 if ui
@@ -1731,7 +1738,7 @@ impl HutaoApp {
             ui.dialog("identify-monitors")
                 .title("显示器编号")
                 .children(|ui| {
-                    ui.column().w(380.0).gap(8).children(|ui| {
+                    ui.column().w_fill().min_w(0).gap(8).children(|ui| {
                         let n = crate::launcher::monitor_count();
                         ui.text(format!(
                             "当前系统共检测到 {n} 台显示器。Unity -monitor 参数从 1 开始编号："
@@ -1758,7 +1765,7 @@ impl HutaoApp {
             ui.dialog("launch-detect-account")
                 .title("检测账号")
                 .children(|ui| {
-                    ui.column().w(420.0).gap(10).children(|ui| {
+                    ui.column().w_fill().min_w(0).gap(10).children(|ui| {
                         ui.text("正在读取本机已登录的游戏账号与注册表信息…").text_sm().muted();
                         let scheme = self.settings.launch.scheme;
                         ui.text(format!(
@@ -1767,7 +1774,8 @@ impl HutaoApp {
                         ));
                         ui.text("提示：通过「使用 米游社 / HoYoLAB 用户登录」可在启动时自动换取登录票据并免登入进入游戏。")
                             .text_sm()
-                            .muted();
+                            .muted()
+                            .w_fill();
                         if ui.button("关闭").primary().clicked() {
                             close = true;
                         }
@@ -1785,16 +1793,21 @@ impl HutaoApp {
             ui.dialog("fast-skip-talk-confirm")
                 .title("移除对话跳过冷却")
                 .children(|ui| {
-                    ui.column().w(400.0).gap(10).children(|ui| {
+                    ui.column().w_fill().min_w(0).gap(10).children(|ui| {
                         ui.alert("这个功能极易导致封号 谨慎使用").danger();
-                        ui.row().w_fill().justify_end().gap(8).mt(4).children(|ui| {
-                            if ui.button("取消").outline().clicked() {
-                                cancel = true;
-                            }
-                            if ui.button("我知道我在做什么！").danger().clicked() {
-                                confirm = true;
-                            }
-                        });
+                        ui.flow()
+                            .w_fill()
+                            .justify_end()
+                            .gap(8)
+                            .mt(4)
+                            .children(|ui| {
+                                if ui.button("取消").outline().clicked() {
+                                    cancel = true;
+                                }
+                                if ui.button("我知道我在做什么！").danger().clicked() {
+                                    confirm = true;
+                                }
+                            });
                     });
                 });
             if confirm {
@@ -1816,16 +1829,22 @@ impl HutaoApp {
             ui.dialog("resin-all-disabled-confirm")
                 .title("树脂物品选项已全部关闭")
                 .children(|ui| {
-                    ui.column().w(420.0).gap(10).children(|ui| {
-                        ui.text("关闭全部树脂物品选项后，将无法在秘境中领取奖励。是否确认关闭？");
-                        ui.row().w_fill().justify_end().gap(8).mt(4).children(|ui| {
-                            if ui.button("取消").outline().clicked() {
-                                cancel = true;
-                            }
-                            if ui.button("确认关闭").danger().clicked() {
-                                confirm = true;
-                            }
-                        });
+                    ui.column().w_fill().min_w(0).gap(10).children(|ui| {
+                        ui.text("关闭全部树脂物品选项后，将无法在秘境中领取奖励。是否确认关闭？")
+                            .w_fill();
+                        ui.flow()
+                            .w_fill()
+                            .justify_end()
+                            .gap(8)
+                            .mt(4)
+                            .children(|ui| {
+                                if ui.button("取消").outline().clicked() {
+                                    cancel = true;
+                                }
+                                if ui.button("确认关闭").danger().clicked() {
+                                    confirm = true;
+                                }
+                            });
                     });
                 });
             if confirm {

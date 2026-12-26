@@ -67,7 +67,7 @@ impl HutaoApp {
         ui.scroll().fill().p(16).gap(12).children(|ui| {
             // ── 顶栏：UID 下拉 + 标签 + 刷新 / 颂愿 / 胡桃云 / … ────
             ui.card().w_fill().children(|ui| {
-                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                ui.flow().w_fill().items_center().gap(10).children(|ui| {
                     let mut options: Vec<(Option<String>, String)> =
                         vec![(None, "全部 UID".to_string())];
                     for a in &self.archives {
@@ -83,21 +83,18 @@ impl HutaoApp {
                     {
                         self.reload_archives_and_items();
                     }
-                    ui.container(cpui::Style::row().w(520.0)).children(|ui| {
-                        ui.tabs(
-                            &mut self.gacha_tab,
-                            &[
-                                (GachaTab::Overview, "总览"),
-                                (GachaTab::History, "历史"),
-                                (GachaTab::Characters, "角色"),
-                                (GachaTab::Weapons, "武器"),
-                                (GachaTab::Timer, "计时"),
-                                (GachaTab::Global, "全球祈愿统计"),
-                            ],
-                        )
-                        .line();
-                    });
-                    ui.spacer();
+                    ui.tabs(
+                        &mut self.gacha_tab,
+                        &[
+                            (GachaTab::Overview, "总览"),
+                            (GachaTab::History, "历史"),
+                            (GachaTab::Characters, "角色"),
+                            (GachaTab::Weapons, "武器"),
+                            (GachaTab::Timer, "计时"),
+                            (GachaTab::Global, "全球祈愿统计"),
+                        ],
+                    )
+                    .line();
                     if ui.button("刷新").outline().small().icon(IconName::Refresh).clicked() {
                         self.gacha_fetch_open = !self.gacha_fetch_open;
                     }

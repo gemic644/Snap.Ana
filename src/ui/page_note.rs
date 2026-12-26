@@ -69,7 +69,7 @@ impl HutaoApp {
             let mut close = false;
             let mut open_login = false;
             ui.dialog("note-settings").title("通知设置").children(|ui| {
-                ui.column().w(460).gap(10).children(|ui| {
+                ui.column().w_fill().min_w(0).gap(10).children(|ui| {
                     ui.text("自动定时刷新").font_medium();
                     if ui.switch(&mut self.settings.auto_refresh_note, "按固定间隔自动刷新实时便笺").changed() {
                         self.save_settings();

@@ -324,7 +324,19 @@ impl HutaoApp {
                     .children(|ui| {
                         ui.text("设备 ID").text_sm().muted();
                         ui.spacer();
-                        ui.text(self.feedback_device_id.clone()).text_sm().mono();
+                        ui.container(
+                            cpui::Style::row()
+                                .w(cpui::Sizing::Grow(1.0))
+                                .max_w(260)
+                                .justify_end(),
+                        )
+                        .children(|ui| {
+                            ui.text(self.feedback_device_id.clone())
+                                .text_sm()
+                                .mono()
+                                .w_fill()
+                                .truncate();
+                        });
                         if ui
                             .button("复制")
                             .ghost()
@@ -581,7 +593,8 @@ impl HutaoApp {
                             .w_fill();
                     } else if p.prefill_has_all_logs {
                         ui.text("浏览器已打开预填页面，正文已包含客户端信息、诊断报告与全部日志。")
-                            .text_sm();
+                            .text_sm()
+                            .w_fill();
                     } else {
                         ui.text(
                             "为避免 URL 过长被 GitHub 拒绝：浏览器已预填客户端信息与最新部分日志；包含全部日志的完整报告已复制到剪贴板（可在网页正文 Ctrl+V 粘贴），也可直接拖入下方附件文件。",
@@ -597,7 +610,7 @@ impl HutaoApp {
                     ui.text(p.log_file.display().to_string()).text_sm().mono().w_fill();
 
                     ui.separator();
-                    ui.row().w_fill().gap(8).children(|ui| {
+                    ui.flow().w_fill().gap(8).children(|ui| {
                         if ui.button("复制完整报告").primary().small().icon(IconName::Copy).clicked() {
                             ui.copy_text(p.full_markdown.clone());
                             ui.toast("完整报告已复制到剪贴板").success();

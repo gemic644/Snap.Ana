@@ -35,12 +35,9 @@ impl HutaoApp {
         ui.scroll().fill().p(16).gap(12).children(|ui| {
             // ── 第一行：标签 + 计划工具 ────────────────────────────
             ui.card().w_fill().children(|ui| {
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.container(cpui::Style::row().w(300.0)).children(|ui| {
-                        ui.tabs(&mut self.cult_tab, &[(0usize, "材料清单"), (1usize, "背包物品")])
-                            .line();
-                    });
-                    ui.spacer();
+                ui.flow().w_fill().items_center().gap(8).children(|ui| {
+                    ui.tabs(&mut self.cult_tab, &[(0usize, "材料清单"), (1usize, "背包物品")])
+                        .line();
                     if !self.cult_plans.is_empty() {
                         let opts: Vec<(usize, String)> = self
                             .cult_plans
@@ -76,12 +73,9 @@ impl HutaoApp {
             if self.cult_tab == 0 {
                 // ── 第二行：子标签 + 筛选 + 树脂预估 ───────────────
                 ui.card().w_fill().children(|ui| {
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.container(cpui::Style::row().w(220.0)).children(|ui| {
-                            ui.tabs(&mut self.cult_sub_tab, &[(0usize, "养成物品"), (1usize, "材料统计")])
-                                .line();
-                        });
-                        ui.spacer();
+                    ui.flow().w_fill().items_center().gap(8).children(|ui| {
+                        ui.tabs(&mut self.cult_sub_tab, &[(0usize, "养成物品"), (1usize, "材料统计")])
+                            .line();
                         ui.text_input(&mut self.cult_search)
                             .placeholder("筛选养成物品")
                             .w(260)
@@ -330,13 +324,14 @@ impl HutaoApp {
             ui.dialog("cult-new-plan")
                 .title("新建养成计划")
                 .children(|ui| {
-                    ui.column().w(520).gap(10).children(|ui| {
+                    // 跟随面板可用宽度（512 面板内边距后约 472），避免固定 520 溢出
+                    ui.column().w_fill().min_w(0).gap(10).children(|ui| {
                         let kind_opts = [
                             (0usize, "角色等级与突破"),
                             (1usize, "角色天赋等级"),
                             (2usize, "武器等级与突破"),
                         ];
-                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        ui.flow().w_fill().items_center().gap(8).children(|ui| {
                             ui.text("养成类型").text_sm().muted();
                             if ui.select(&mut self.cult_kind, &kind_opts).w(180).changed() {
                                 if self.cult_kind == 2 {
@@ -364,12 +359,12 @@ impl HutaoApp {
                                 .map(|a| (a.id, format!("{} ({}★)", a.name, a.rarity)))
                                 .collect()
                         };
-                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        ui.flow().w_fill().items_center().gap(8).children(|ui| {
                             ui.text("目标").text_sm().muted();
                             ui.select(&mut self.cult_target_id, &target_options).w(260);
                         });
                         let (min_l, max_l) = level_bounds(self.cult_kind);
-                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        ui.flow().w_fill().items_center().gap(8).children(|ui| {
                             ui.text("起始等级").text_sm().muted();
                             ui.number_input(&mut self.cult_from_level, min_l..=max_l)
                                 .step(1)
@@ -381,7 +376,8 @@ impl HutaoApp {
                         });
                         ui.text("材料缺口会自动扣除背包库存（可在背包页导入 UIIF 更新库存）。")
                             .text_sm()
-                            .muted();
+                            .muted()
+                            .w_fill();
                         ui.row().w_fill().justify_end().gap(8).mt(6).children(|ui| {
                             if ui.button("取消").outline().clicked() {
                                 close = true;

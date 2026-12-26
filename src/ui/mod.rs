@@ -381,7 +381,6 @@ pub struct HutaoApp {
     pub sidebar_expanded: bool,
     pub selected_wiki_data_tab: usize,
     pub endgame_nav_target_tab: Option<usize>,
-    pub show_bg_tasks_panel: bool,
     pub feedback_report: String,
     pub feedback_export_requested: bool,
     // 反馈中心：FAQ 搜索、客户端信息折叠、功能指南折叠与 Issue 提交表单
@@ -597,7 +596,6 @@ impl HutaoApp {
             sidebar_expanded: true,
             selected_wiki_data_tab: 0,
             endgame_nav_target_tab: None,
-            show_bg_tasks_panel: false,
             feedback_report: String::new(),
             feedback_export_requested: false,
             feedback_search: String::new(),
@@ -1633,62 +1631,64 @@ impl HutaoApp {
                 // 将 sidebar_item 的 V 临时绑定到局部 nav_sel，点击后再应用回 self.page/endgame_tab/wiki_tab
                 let mut sel = self.nav_sel;
 
-                if self.sidebar_expanded {
-                    ui.sidebar_item(&mut sel, NavKey::Home, "主页")
-                        .icon(assets::icon_source("nav:home"));
-                    ui.sidebar_item(&mut sel, NavKey::Feedback, "反馈中心")
-                        .icon(assets::icon_source("nav:feedback"));
-                    ui.sidebar_item(&mut sel, NavKey::Plugin, "插件管理")
-                        .icon(assets::icon_source("nav:plugin"));
+                // 导航项区域可纵向滚动并占满剩余高度；底部用户卡片与「设置」固定在窗口内，
+                // 避免窗口变矮或系统文本放大时底部入口被推出可视区域。
+                ui.scroll().w_fill().h_fill().gap(2).children(|ui| {
+                    if self.sidebar_expanded {
+                        ui.sidebar_item(&mut sel, NavKey::Home, "主页")
+                            .icon(assets::icon_source("nav:home"));
+                        ui.sidebar_item(&mut sel, NavKey::Feedback, "反馈中心")
+                            .icon(assets::icon_source("nav:feedback"));
+                        ui.sidebar_item(&mut sel, NavKey::Plugin, "插件管理")
+                            .icon(assets::icon_source("nav:plugin"));
 
-                    ui.sidebar_label("工具");
-                    ui.sidebar_item(&mut sel, NavKey::Launch, "启动游戏")
-                        .icon(assets::icon_source("nav:launch"));
-                    ui.sidebar_item(&mut sel, NavKey::Gacha, "祈愿记录")
-                        .icon(assets::icon_source("nav:gacha"));
-                    ui.sidebar_item(&mut sel, NavKey::Achievements, "成就管理")
-                        .icon(assets::icon_source("nav:achievement"));
-                    ui.sidebar_item(&mut sel, NavKey::DailyNote, "实时便笺")
-                        .icon(assets::icon_source("nav:dailynote"));
-                    ui.sidebar_item(&mut sel, NavKey::Avatars, "我的角色")
-                        .icon(assets::icon_source("nav:avatar"));
-                    ui.sidebar_item(&mut sel, NavKey::Backpack, "背包物品")
-                        .icon(assets::icon_source("nav:backpack"));
-                    ui.sidebar_item(&mut sel, NavKey::Cultivation, "养成计划")
-                        .icon(assets::icon_source("nav:cultivation"));
+                        ui.sidebar_label("工具");
+                        ui.sidebar_item(&mut sel, NavKey::Launch, "启动游戏")
+                            .icon(assets::icon_source("nav:launch"));
+                        ui.sidebar_item(&mut sel, NavKey::Gacha, "祈愿记录")
+                            .icon(assets::icon_source("nav:gacha"));
+                        ui.sidebar_item(&mut sel, NavKey::Achievements, "成就管理")
+                            .icon(assets::icon_source("nav:achievement"));
+                        ui.sidebar_item(&mut sel, NavKey::DailyNote, "实时便笺")
+                            .icon(assets::icon_source("nav:dailynote"));
+                        ui.sidebar_item(&mut sel, NavKey::Avatars, "我的角色")
+                            .icon(assets::icon_source("nav:avatar"));
+                        ui.sidebar_item(&mut sel, NavKey::Backpack, "背包物品")
+                            .icon(assets::icon_source("nav:backpack"));
+                        ui.sidebar_item(&mut sel, NavKey::Cultivation, "养成计划")
+                            .icon(assets::icon_source("nav:cultivation"));
 
-                    ui.sidebar_label("周期");
-                    ui.sidebar_item(&mut sel, NavKey::Abyss, "深境螺旋")
-                        .icon(assets::icon_source("nav:abyss"));
-                    ui.sidebar_item(&mut sel, NavKey::RoleCombat, "幻想真境剧诗")
-                        .icon(assets::icon_source("nav:role_combat"));
-                    ui.sidebar_item(&mut sel, NavKey::HardChallenge, "幽境危战")
-                        .icon(assets::icon_source("nav:hard_challenge"));
+                        ui.sidebar_label("周期");
+                        ui.sidebar_item(&mut sel, NavKey::Abyss, "深境螺旋")
+                            .icon(assets::icon_source("nav:abyss"));
+                        ui.sidebar_item(&mut sel, NavKey::RoleCombat, "幻想真境剧诗")
+                            .icon(assets::icon_source("nav:role_combat"));
+                        ui.sidebar_item(&mut sel, NavKey::HardChallenge, "幽境危战")
+                            .icon(assets::icon_source("nav:hard_challenge"));
 
-                    ui.sidebar_label("数据");
-                    ui.sidebar_item(&mut sel, NavKey::WikiAvatar, "角色资料")
-                        .icon(assets::icon_source("nav:wiki_avatar"));
-                    ui.sidebar_item(&mut sel, NavKey::WikiWeapon, "武器资料")
-                        .icon(assets::icon_source("nav:wiki_weapon"));
-                    ui.sidebar_item(&mut sel, NavKey::WikiMonster, "怪物资料")
-                        .icon(assets::icon_source("nav:wiki_monster"));
-                } else {
-                    for (k, key_s, label_s) in [
-                        (NavKey::Home, "nav:home", "主页"),
-                        (NavKey::Launch, "nav:launch", "启动游戏"),
-                        (NavKey::Gacha, "nav:gacha", "祈愿记录"),
-                        (NavKey::Achievements, "nav:achievement", "成就管理"),
-                        (NavKey::DailyNote, "nav:dailynote", "实时便笺"),
-                        (NavKey::Avatars, "nav:avatar", "我的角色"),
-                        (NavKey::Backpack, "nav:backpack", "背包物品"),
-                        (NavKey::Abyss, "nav:abyss", "深境螺旋"),
-                    ] {
-                        ui.sidebar_item(&mut sel, k, label_s)
-                            .icon(assets::icon_source(key_s));
+                        ui.sidebar_label("数据");
+                        ui.sidebar_item(&mut sel, NavKey::WikiAvatar, "角色资料")
+                            .icon(assets::icon_source("nav:wiki_avatar"));
+                        ui.sidebar_item(&mut sel, NavKey::WikiWeapon, "武器资料")
+                            .icon(assets::icon_source("nav:wiki_weapon"));
+                        ui.sidebar_item(&mut sel, NavKey::WikiMonster, "怪物资料")
+                            .icon(assets::icon_source("nav:wiki_monster"));
+                    } else {
+                        for (k, key_s, label_s) in [
+                            (NavKey::Home, "nav:home", "主页"),
+                            (NavKey::Launch, "nav:launch", "启动游戏"),
+                            (NavKey::Gacha, "nav:gacha", "祈愿记录"),
+                            (NavKey::Achievements, "nav:achievement", "成就管理"),
+                            (NavKey::DailyNote, "nav:dailynote", "实时便笺"),
+                            (NavKey::Avatars, "nav:avatar", "我的角色"),
+                            (NavKey::Backpack, "nav:backpack", "背包物品"),
+                            (NavKey::Abyss, "nav:abyss", "深境螺旋"),
+                        ] {
+                            ui.sidebar_item(&mut sel, k, label_s)
+                                .icon(assets::icon_source(key_s));
+                        }
                     }
-                }
-
-                ui.spacer();
+                });
 
                 // 原版 PaneFooter：当前用户卡片 + 设置入口
                 if self.sidebar_expanded {
@@ -1745,9 +1745,17 @@ impl HutaoApp {
                                         ui.icon(IconName::User).size(18).text_color(fg);
                                     }
                                 });
-                            ui.column().w_fill().gap(1).children(|ui| {
-                                ui.text(nickname).text_sm().font_medium().truncate();
-                                ui.text(subtitle).text_size(11.0).muted();
+                            ui.column().w_fill().min_w(0).gap(1).children(|ui| {
+                                ui.text(nickname)
+                                    .text_sm()
+                                    .font_medium()
+                                    .w_fill()
+                                    .truncate();
+                                ui.text(subtitle)
+                                    .text_size(11.0)
+                                    .muted()
+                                    .w_fill()
+                                    .truncate();
                             });
                             ui.text("›").text_sm().muted();
                         })
@@ -2722,36 +2730,40 @@ impl App for HutaoApp {
 
                     let bg_task_btn = ui.button("后台任务 ⌄").outline().small().w(100);
                     let resp = bg_task_btn.response();
-                    if resp.clicked() {
-                        self.show_bg_tasks_panel = !self.show_bg_tasks_panel;
-                    }
-                    if self.show_bg_tasks_panel {
-                        ui.popover(&resp).w(340).children(|ui| {
-                            ui.text("后台任务").font_semibold();
-                            ui.separator();
-                            if self.fetch_in_flight {
-                                ui.row().gap(6).items_center().children(|ui| {
-                                    ui.spinner();
-                                    ui.text(
-                                        self.fetch_progress
-                                            .as_ref()
-                                            .map(|p| p.message.as_str())
-                                            .unwrap_or("祈愿记录抓取中..."),
-                                    )
-                                    .text_sm();
-                                });
-                            } else {
-                                ui.text("当前没有正在运行的抓取任务").text_sm().muted();
-                            }
-                            if self.note_loading {
-                                ui.text("正在更新实时便笺...").text_sm();
-                            }
-                            if self.ann_loading {
-                                ui.text("正在加载游戏公告...").text_sm();
-                            }
-                            ui.text("本地静态资源元数据已内嵌就绪").text_sm().muted();
-                        });
-                    }
+                    // 与祈愿页「更多」菜单一致：完全交由 CPUI popover 管理开关、点击外部与 Esc 关闭，
+                    // 不叠加手动布尔值，避免双状态失步导致第一次点击弹不出或关闭后再点无反应。
+                    ui.popover(&resp).w(340).children(|ui| {
+                        ui.text("后台任务").font_semibold();
+                        ui.separator();
+                        if self.fetch_in_flight {
+                            ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                                ui.spinner();
+                                ui.text(
+                                    self.fetch_progress
+                                        .as_ref()
+                                        .map(|p| p.message.as_str())
+                                        .unwrap_or("祈愿记录抓取中..."),
+                                )
+                                .text_sm()
+                                .w_fill();
+                            });
+                        } else {
+                            ui.text("当前没有正在运行的抓取任务")
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                        }
+                        if self.note_loading {
+                            ui.text("正在更新实时便笺...").text_sm().w_fill();
+                        }
+                        if self.ann_loading {
+                            ui.text("正在加载游戏公告...").text_sm().w_fill();
+                        }
+                        ui.text("本地静态资源元数据已内嵌就绪")
+                            .text_sm()
+                            .muted()
+                            .w_fill();
+                    });
 
                     ui.row()
                         .w(126)

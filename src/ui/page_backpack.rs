@@ -103,7 +103,7 @@ impl HutaoApp {
         ui.scroll().fill().p(16).gap(12).children(|ui| {
             // ── 第一行：搜索 + 排序方式 ────────────────────────────
             ui.card().w_fill().children(|ui| {
-                ui.row().w_fill().items_center().gap(12).children(|ui| {
+                ui.flow().w_fill().items_center().gap(12).children(|ui| {
                     ui.text_input(&mut self.backpack_search)
                         .placeholder("名称/类型/品质...")
                         .w_fill()
@@ -117,7 +117,7 @@ impl HutaoApp {
 
             // ── 第二行：分类标签 + 存档工具 ────────────────────────
             ui.card().w_fill().children(|ui| {
-                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                ui.flow().w_fill().items_center().gap(6).children(|ui| {
                     for (i, name) in BACKPACK_TABS.iter().enumerate() {
                         let selected = self.backpack_tab == i;
                         let btn = ui.button(*name).small();
@@ -126,34 +126,31 @@ impl HutaoApp {
                             self.backpack_tab = i;
                         }
                     }
-                    ui.spacer();
-                    ui.row().gap(6).children(|ui| {
-                        if ui.button("导入 UIIF").outline().small().icon(IconName::Upload).clicked() {
-                            ui.show_file_dialog(
-                                "uiif-import-file",
-                                cpui::FileDialog::open_file().filter("UIIF JSON", &["json"]),
-                            );
-                        }
-                        if ui.button("导出 UIIF").outline().small().icon(IconName::Download).clicked() {
-                            ui.show_file_dialog(
-                                "uiif-export-file",
-                                cpui::FileDialog::save_file().file_name("inventory_export.json"),
-                            );
-                        }
-                        if ui.button("创建存档").outline().small().icon(IconName::Plus).clicked() {
-                            self.backpack_archive_name.clear();
-                            ui.open_dialog("backpack-create-archive");
-                        }
-                        if ui.button("删除存档").outline().small().icon(IconName::Trash).clicked() {
-                            ui.toast("当前版本库存为全局共享，无需删除存档").warning();
-                        }
-                        if ui.button("通过 Embedded Yae 同步").outline().small().icon(IconName::Sync).clicked() {
-                            ui.toast("需要原版 Yae 注入客户端支持").warning();
-                        }
-                        if ui.button("评分配置").outline().small().icon(IconName::Settings).clicked() {
-                            ui.toast("圣遗物评分配置位于「我的角色」页").primary();
-                        }
-                    });
+                    if ui.button("导入 UIIF").outline().small().icon(IconName::Upload).clicked() {
+                        ui.show_file_dialog(
+                            "uiif-import-file",
+                            cpui::FileDialog::open_file().filter("UIIF JSON", &["json"]),
+                        );
+                    }
+                    if ui.button("导出 UIIF").outline().small().icon(IconName::Download).clicked() {
+                        ui.show_file_dialog(
+                            "uiif-export-file",
+                            cpui::FileDialog::save_file().file_name("inventory_export.json"),
+                        );
+                    }
+                    if ui.button("创建存档").outline().small().icon(IconName::Plus).clicked() {
+                        self.backpack_archive_name.clear();
+                        ui.open_dialog("backpack-create-archive");
+                    }
+                    if ui.button("删除存档").outline().small().icon(IconName::Trash).clicked() {
+                        ui.toast("当前版本库存为全局共享，无需删除存档").warning();
+                    }
+                    if ui.button("通过 Embedded Yae 同步").outline().small().icon(IconName::Sync).clicked() {
+                        ui.toast("需要原版 Yae 注入客户端支持").warning();
+                    }
+                    if ui.button("评分配置").outline().small().icon(IconName::Settings).clicked() {
+                        ui.toast("圣遗物评分配置位于「我的角色」页").primary();
+                    }
                 });
             });
 
@@ -285,7 +282,7 @@ impl HutaoApp {
             ui.dialog("backpack-create-archive")
                 .title("设置背包存档的名称")
                 .children(|ui| {
-                    ui.column().w(380).gap(10).children(|ui| {
+                    ui.column().w_fill().min_w(0).gap(10).children(|ui| {
                         ui.text_input(&mut self.backpack_archive_name)
                             .placeholder("请输入背包存档的名称")
                             .w_fill();

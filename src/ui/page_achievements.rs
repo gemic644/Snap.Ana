@@ -371,7 +371,7 @@ impl HutaoApp {
             ui.dialog("achievement-create")
                 .title("设置成就存档的名称")
                 .children(|ui| {
-                    ui.column().w(380).gap(10).children(|ui| {
+                    ui.column().w_fill().min_w(0).gap(10).children(|ui| {
                         ui.text_input(&mut self.achievement_new_name)
                             .placeholder("在此处输入")
                             .w_fill();
@@ -406,8 +406,8 @@ impl HutaoApp {
             ui.dialog("achievement-import")
                 .title("为当前存档导入成就")
                 .children(|ui| {
-                    ui.column().w(420).gap(10).children(|ui| {
-                        ui.row().w_fill().items_center().gap(12).children(|ui| {
+                    ui.column().w_fill().min_w(0).gap(10).children(|ui| {
+                        ui.flow().w_fill().items_center().gap(12).children(|ui| {
                             ui.text("导入模式").text_sm().muted();
                             ui.select(
                                 &mut self.achievement_import_mode,
