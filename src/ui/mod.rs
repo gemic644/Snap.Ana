@@ -2848,7 +2848,7 @@ pub fn run_desktop(db: Arc<Database>, settings: AppSettings) -> Result<(), cpui:
         cpui::Appearance::Light
     };
     let icon = cpui::Bitmap::from_png(include_bytes!("../../assets/icon.png")).ok();
-    let mut options = Options::new("Snap.Ana · 安娜斯塔夏工具箱")
+    let mut options = Options::new("Snap.Ana · 安娜丝塔夏工具箱")
         .size(1600, 956)
         .min_size(1240, 780)
         .decorations(false)

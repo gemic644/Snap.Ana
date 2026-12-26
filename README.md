@@ -2,7 +2,7 @@
   <img src="assets/icon.png" width="128" alt="Snap.Ana Icon"/>
 </p>
 
-<h1 align="center">Snap.Ana · 安娜斯塔夏工具箱</h1>
+<h1 align="center">Snap.Ana · 安娜丝塔夏工具箱</h1>
 
 <p align="center">以原神角色「安娜丝塔夏」（Anastasya，霜冕昭苏）命名与形象打造的 Rust + CPUI 原神桌面工具箱</p>
 
