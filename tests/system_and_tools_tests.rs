@@ -5,6 +5,8 @@
 //! - 内嵌图鉴元数据完整性与跨表引用一致性；
 //! - 主程序 `snap-ana --help` 真实二进制冒烟（带超时守护，不卡死）。
 
+mod common;
+
 use std::time::Duration;
 
 use snap_ana::injector::{
@@ -418,6 +420,112 @@ fn cookie_privacy_and_custom_data_dir_subprocess() {
     assert!(
         out.status.success(),
         "cookie privacy subprocess assertions failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn device_identity_and_fp_cache_persist_subprocess() {
+    if std::env::var("SNAP_ANA_DEVICE_FP_CHILD").is_ok() {
+        use snap_ana::hoyolab::{persistent_device_id, request_device_fp_at, resolve_device_pair};
+        let data_dir = std::path::PathBuf::from(std::env::var("SNAP_HUTAO_DATA_DIR").unwrap());
+
+        // 1. persistent_device_id 生成合法 36 位 UUID 并写入本机目录，多次调用保持一致
+        let did1 = persistent_device_id();
+        assert_eq!(did1.len(), 36);
+        assert_eq!(did1.chars().filter(|c| *c == '-').count(), 4);
+        assert_eq!(persistent_device_id(), did1);
+        assert!(data_dir.join("device_identity.json").exists());
+
+        // 2. 本地模拟 getFp 服务器返回指纹后，请求战绩接口会自动申请、携带 x-rpc-device_fp 并落盘缓存
+        //    注意：模拟服务器是回环地址，因此这里直接测试 request_device_fp_at 的请求体契约
+        let server = common::MockHttpServer::start(|req| {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(body["platform"], serde_json::json!("2"));
+            assert_eq!(body["app_name"], serde_json::json!("bbs_cn"));
+            let ext: serde_json::Value =
+                serde_json::from_str(body["ext_fields"].as_str().unwrap()).unwrap();
+            assert!(ext["oaid"].as_str().is_some_and(|s| !s.is_empty()));
+            assert_eq!(ext["debugStatus"], serde_json::json!(0));
+            assert!(body["bbs_device_id"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()));
+            common::MockResponse::json(&serde_json::json!({
+                "retcode": 0, "message": "OK",
+                "data": { "code": 200, "device_fp": "fp_test_abcdef123", "msg": "ok" }
+            }))
+        });
+        let fp = request_device_fp_at(
+            &format!("{}/getFp", server.base_url),
+            &did1,
+            "0123456789ABCDEF",
+        )
+        .unwrap();
+        assert_eq!(fp, "fp_test_abcdef123");
+        assert_eq!(server.request_count(), 1);
+
+        // 3. 回环地址的战绩请求不会自动写入或携带本机持久化指纹（隔离离线测试）
+        let rec = common::MockHttpServer::start(|_| {
+            common::MockResponse::json(
+                &serde_json::json!({ "retcode": 0, "message": "OK", "data": { "ok": true } }),
+            )
+        });
+        let url = format!("{}/game_record?role_id=123456789", rec.base_url);
+        let acc = snap_ana::hoyolab::HoyolabAccount::new("123456789", "cookie_token=x").unwrap();
+        acc.get_game_record(&url, &url).unwrap();
+        assert!(
+            rec.snapshot_requests()[0]
+                .header("x-rpc-device_fp")
+                .is_none(),
+            "loopback mock requests must not carry local cached device_fp"
+        );
+        // 直接传入指纹时回环地址会携带
+        let acc2 = acc.with_device_info("did-fixed", "fp-explicit");
+        acc2.get_game_record(&url, &url).unwrap();
+        assert_eq!(
+            rec.snapshot_requests()[1].header("x-rpc-device_fp"),
+            Some("fp-explicit")
+        );
+        assert_eq!(
+            rec.snapshot_requests()[1].header("x-rpc-device_id"),
+            Some("did-fixed")
+        );
+
+        // 4. 非回环地址在已有有效缓存（通过预写 device_fp.json 模拟）时不发网络请求、直接返回缓存配对
+        std::fs::write(
+            data_dir.join("device_fp.json"),
+            serde_json::json!({
+                "device_id": did1,
+                "device_fp": "fp_cached_valid_123",
+                "fetched_at": chrono::Utc::now().timestamp(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (pdid, pfp) =
+            resolve_device_pair("", "", "https://api-takumi-record.mihoyo.com/game_record");
+        assert_eq!(pdid, did1);
+        assert_eq!(pfp, "fp_cached_valid_123");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "device_identity_and_fp_cache_persist_subprocess",
+            "--nocapture",
+        ])
+        .env("SNAP_ANA_DEVICE_FP_CHILD", "1")
+        .env("SNAP_HUTAO_DATA_DIR", dir.path())
+        .output()
+        .expect("spawn child test process");
+
+    assert!(
+        out.status.success(),
+        "device identity subprocess assertions failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );

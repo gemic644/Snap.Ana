@@ -148,6 +148,8 @@ fn render_note_cards(ui: &mut Ui<'_>, note: &DailyNote) {
                     ui.badge("原神").primary();
                     if note.is_demo {
                         ui.badge("演示数据").warning();
+                    } else if note.partial {
+                        ui.badge("小组件数据（不含质变仪/派遣倒计时）").primary();
                     }
                 });
                 ui.text(format_args!(
@@ -316,7 +318,11 @@ fn render_note_cards(ui: &mut Ui<'_>, note: &DailyNote) {
                     kv_row(
                         ui,
                         "剩余持有数量",
-                        &format!("{}", note.transformer.obtain_num),
+                        &if note.partial {
+                            "-".to_string()
+                        } else {
+                            format!("{}", note.transformer.obtain_num)
+                        },
                     );
                 });
         });
@@ -333,9 +339,18 @@ fn render_note_cards(ui: &mut Ui<'_>, note: &DailyNote) {
                     "探索派遣（{}/{}）",
                     note.current_expedition_num, note.max_expedition_num
                 ));
-                ui.text(format_args!("已完成 {} 项", note.expeditions_done_count()))
-                    .text_sm()
-                    .text_color(Color::hex(0x16a34a));
+                let exp_hint_color = if note.partial {
+                    ui.theme().muted
+                } else {
+                    Color::hex(0x16a34a)
+                };
+                ui.text(if note.partial {
+                    "状态来自小组件接口".to_string()
+                } else {
+                    format!("已完成 {} 项", note.expeditions_done_count())
+                })
+                .text_sm()
+                .text_color(exp_hint_color);
             });
         if note.expeditions.is_empty() {
             ui.text("未派遣角色").muted().text_sm();
@@ -351,7 +366,9 @@ fn render_note_cards(ui: &mut Ui<'_>, note: &DailyNote) {
                         .border(1, border_c)
                         .items_center()
                         .children(|ui| {
-                            let done = exp.remaining_time <= 0 || exp.status.contains("Finished");
+                            let done = exp.status.contains("Finished")
+                                || exp.status.contains("完成")
+                                || (!note.partial && exp.remaining_time <= 0);
                             ui.icon(if done {
                                 IconName::Success
                             } else {

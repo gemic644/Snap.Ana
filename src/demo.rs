@@ -228,5 +228,6 @@ pub fn sample_daily_note(uid: &str) -> DailyNote {
             },
         ],
         is_demo: true,
+        partial: false,
     }
 }

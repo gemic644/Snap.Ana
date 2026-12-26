@@ -86,6 +86,13 @@ impl HutaoApp {
             });
         let banner_status: String = if let Some(err) = &self.home_auto_error {
             format!("部分数据同步失败：{err}")
+        } else if self
+            .player_profile
+            .as_ref()
+            .is_some_and(|p| p.stats_unavailable)
+        {
+            "战绩接口受米游社风控限制（5003），已显示基础信息；成就/探索统计暂不可用，可稍后重试"
+                .into()
         } else if syncing && profile_line.is_none() {
             "正在同步米游社账号数据…".into()
         } else if let Some(line) = profile_line {
@@ -97,7 +104,11 @@ impl HutaoApp {
         } else {
             String::new()
         };
-        let banner_error = self.home_auto_error.is_some();
+        let banner_error = self.home_auto_error.is_some()
+            || self
+                .player_profile
+                .as_ref()
+                .is_some_and(|p| p.stats_unavailable);
 
         ui.scroll().fill().p(16).gap(14).bg(bg).children(|ui| {
             // ── 1. 欢迎横幅（原版 GreetingText） ──

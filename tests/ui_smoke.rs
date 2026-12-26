@@ -71,9 +71,12 @@ fn set_launch_path(app: &mut HutaoApp) {
 
 #[test]
 fn all_15_pages_render_in_empty_and_populated_states() {
+    let data_dir = tempfile::tempdir().unwrap();
+    std::env::set_var("SNAP_HUTAO_DATA_DIR", data_dir.path());
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(&dir.path().join("ui.sqlite")).unwrap());
     let mut app = HutaoApp::new(db, AppSettings::default());
+    app.settings.auto_check_update = false;
     app.offline_mode = true;
     set_launch_path(&mut app);
 

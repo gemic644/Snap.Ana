@@ -258,7 +258,7 @@ fn hoyolab_game_record_get_post_signing_and_retry() {
 #[test]
 fn signin_flow_filters_sensitive_cookies_and_handles_idempotency_and_geetest() {
     // 关键安全验证：签到接口只需要 cookie_token 和 account_id，绝不能把用户的 login_ticket 等全量会话 Cookie 一并发送
-    let full_cookie = "account_id_v2=9988; cookie_token_v2=ct2_value; login_ticket=VERY_SECRET_TICKET; stoken=ST_SECRET; ltoken=LT";
+    let full_cookie = "account_id_v2=9988; cookie_token_v2=ctvaltest01; login_ticket=VERY_SECRET_TICKET; stoken=stvaltest77; ltoken=LT";
     let acc = HoyolabAccount::new("123456789", full_cookie).unwrap();
 
     // 场景 1：未签到 -> 签到成功 -> 刷新为已签到，且所有请求均不含 login_ticket / stoken
@@ -313,7 +313,7 @@ fn signin_flow_filters_sensitive_cookies_and_handles_idempotency_and_geetest() {
             !cookie.contains("stoken="),
             "stoken leaked to sign-in endpoint: {cookie}"
         );
-        assert!(cookie.contains("cookie_token_v2=ct2_value"));
+        assert!(cookie.contains("cookie_token_v2=ctvaltest01"));
         assert!(cookie.contains("account_id_v2=9988"));
         if r.path_and_query.starts_with("/info") || r.path_and_query.starts_with("/sign") {
             assert!(
@@ -381,6 +381,244 @@ fn signin_flow_filters_sensitive_cookies_and_handles_idempotency_and_geetest() {
         )
         .unwrap();
     assert_eq!(d["already_signed"], json!(true));
+}
+
+#[test]
+fn retcode_5003_has_risk_hint_and_distinct_from_signin_minus_5003() {
+    // 正数 5003（战绩风控，message 为空）必须附带可读风控说明，不再出现「（返回码 5003）：」后空白
+    let srv = MockHttpServer::start(|_| {
+        MockResponse::json(&json!({ "retcode": 5003, "message": "", "data": null }))
+    });
+    let acc = HoyolabAccount::new("123456789", "cookie_token=tok").unwrap();
+    let err = acc
+        .get_game_record_with_client(
+            &reqwest::blocking::Client::new(),
+            &format!(
+                "{}/game_record/app/genshin/api/index?role_id=123456789&server=cn_gf01",
+                srv.base_url
+            ),
+            "http://unused.invalid",
+        )
+        .unwrap_err();
+    assert!(matches!(err, AppError::Api { code: 5003, .. }));
+    let text = err.to_string();
+    assert!(
+        text.contains("风控"),
+        "5003 must carry an actionable risk hint: {text}"
+    );
+    assert!(
+        !text.ends_with("：") && !text.contains("：）"),
+        "5003 message must not end with an empty colon: {text}"
+    );
+
+    // 实时便笺（dailyNote）同样返回 5003 时也应说明风控原因，而不是笼统的「查询失败」
+    let note_srv = MockHttpServer::start(|_| {
+        MockResponse::json(&json!({ "retcode": 5003, "message": "", "data": null }))
+    });
+    let ep = format!("{}/dailyNote", note_srv.base_url);
+    let ne = DailyNoteClient::new()
+        .unwrap()
+        .fetch_from("123456789", "cookie_token=tok", &ep, &ep)
+        .unwrap_err();
+    assert!(
+        ne.to_string().contains("风控"),
+        "dailyNote 5003 hint expected: {ne}"
+    );
+}
+
+#[test]
+fn player_index_falls_back_to_role_basic_info_only_on_5003() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // 场景 1：index 返回 5003 -> 自动请求 roleBasicInfo 并返回带 stats_unavailable=true 的降级档案
+    let index_hits = Arc::new(AtomicUsize::new(0));
+    let basic_hits = Arc::new(AtomicUsize::new(0));
+    let (ih, bh) = (Arc::clone(&index_hits), Arc::clone(&basic_hits));
+    let srv = MockHttpServer::start(move |req| {
+        if req.path_and_query.contains("/index") {
+            ih.fetch_add(1, Ordering::SeqCst);
+            MockResponse::json(&json!({ "retcode": 5003, "message": "", "data": null }))
+        } else if req.path_and_query.contains("/roleBasicInfo") {
+            bh.fetch_add(1, Ordering::SeqCst);
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "nickname": "胡桃", "level": 60, "region": "cn_gf01", "AvatarUrl": "https://example.invalid/a.png" }
+            }))
+        } else {
+            MockResponse::text(404, "nf")
+        }
+    });
+    let b = srv.base_url.clone();
+    let acc = HoyolabAccount::new("123456789", "cookie_token=tok")
+        .unwrap()
+        .with_device_info("11111111-2222-4333-8444-555555555555", "test-fp-123");
+    let p = snap_ana::account::fetch_player_index_from(
+        &acc,
+        &format!("{b}/index?role_id=123456789&server=cn_gf01"),
+        &format!("{b}/os_index?role_id=123456789&server=cn_gf01"),
+        &format!("{b}/roleBasicInfo?role_id=123456789&server=cn_gf01"),
+        &format!("{b}/os_basic?role_id=123456789&server=cn_gf01"),
+    )
+    .unwrap();
+    assert_eq!(p.nickname, "胡桃");
+    assert_eq!(p.level, 60);
+    assert_eq!(p.uid, "123456789");
+    assert!(p.stats_unavailable, "fallback profile must be flagged");
+    assert_eq!(index_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(basic_hits.load(Ordering::SeqCst), 1);
+
+    // 检查回环测试服务器收到了调用方指定的 device_fp（不注入本机持久化指纹）
+    for r in srv.snapshot_requests() {
+        assert_eq!(r.header("x-rpc-device_fp"), Some("test-fp-123"));
+        assert_eq!(
+            r.header("x-rpc-device_id"),
+            Some("11111111-2222-4333-8444-555555555555")
+        );
+    }
+
+    // 场景 2：index 返回 1034（验证码）或 -100（Cookie 失效）时不得降级成「登录成功」
+    for code in [-100, 1034, 10103] {
+        let basic_called = Arc::new(AtomicUsize::new(0));
+        let bc = Arc::clone(&basic_called);
+        let err_srv = MockHttpServer::start(move |req| {
+            if req.path_and_query.contains("/roleBasicInfo") {
+                bc.fetch_add(1, Ordering::SeqCst);
+            }
+            MockResponse::json(&json!({ "retcode": code, "message": "err", "data": null }))
+        });
+        let eb = err_srv.base_url.clone();
+        let e = snap_ana::account::fetch_player_index_from(
+            &acc,
+            &format!("{eb}/index?role_id=123456789&server=cn_gf01"),
+            &format!("{eb}/os_index"),
+            &format!("{eb}/roleBasicInfo?role_id=123456789&server=cn_gf01"),
+            &format!("{eb}/os_basic"),
+        )
+        .unwrap_err();
+        assert!(matches!(e, AppError::Api { code: c, .. } if c == code));
+        assert_eq!(
+            basic_called.load(Ordering::SeqCst),
+            0,
+            "code {code} must not trigger roleBasicInfo fallback"
+        );
+    }
+
+    // 场景 3：index 5003 且 roleBasicInfo 也失败 -> 返回原始 5003 风控错误
+    let down_srv = MockHttpServer::start(|req| {
+        if req.path_and_query.contains("/index") {
+            MockResponse::json(&json!({ "retcode": 5003, "message": "", "data": null }))
+        } else {
+            MockResponse::json(&json!({ "retcode": -100, "message": "expired", "data": null }))
+        }
+    });
+    let db = down_srv.base_url.clone();
+    let e2 = snap_ana::account::fetch_player_index_from(
+        &acc,
+        &format!("{db}/index"),
+        "http://unused.invalid",
+        &format!("{db}/roleBasicInfo"),
+        "http://unused.invalid",
+    )
+    .unwrap_err();
+    assert!(matches!(e2, AppError::Api { code: 5003, .. }));
+}
+
+#[test]
+fn qr_exchange_with_base_uses_device_headers_and_builds_correct_cookie() {
+    use snap_ana::qrcode_login::{build_full_cookie, exchange_token_with_base, QrSession};
+    let srv = MockHttpServer::start(|req| {
+        let body: serde_json::Value =
+            serde_json::from_slice(&req.body).unwrap_or(serde_json::Value::Null);
+        let dst = body["dst_token_type"].as_i64().unwrap_or(0);
+        if dst == 4 {
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": {
+                    "token": { "token": "v2_ct_test123", "token_type": 4 },
+                    "user_info": { "aid": "998877", "mid": "mid_abc" }
+                }
+            }))
+        } else if dst == 2 {
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": {
+                    "token": { "token": "v2_lt_test456", "token_type": 2 },
+                    "user_info": { "aid": "998877", "mid": "mid_abc" }
+                }
+            }))
+        } else {
+            MockResponse::json(&json!({ "retcode": -1, "message": "bad dst", "data": null }))
+        }
+    });
+
+    let session = QrSession {
+        ticket: "t".into(),
+        qr_url: "u".into(),
+        device_id: "qr-session-53-char-device-id-for-login-poll".into(),
+        is_oversea: false,
+        png_bytes: vec![],
+        created_at: std::time::Instant::now(),
+    };
+    let client = reqwest::blocking::Client::new();
+    let (ct, e1) = exchange_token_with_base(
+        &client,
+        &session,
+        "st-123=",
+        "mid_abc",
+        "998877",
+        4,
+        Some(&srv.base_url),
+    );
+    let (lt, e2) = exchange_token_with_base(
+        &client,
+        &session,
+        "st-123=",
+        "mid_abc",
+        "998877",
+        2,
+        Some(&srv.base_url),
+    );
+    assert_eq!(ct.as_deref(), Some("v2_ct_test123"), "{e1}");
+    assert_eq!(lt.as_deref(), Some("v2_lt_test456"), "{e2}");
+
+    // 校验 exchange 请求体、Passport 盐 DS 签名及 x-rpc-device_id 头
+    let reqs = srv.snapshot_requests();
+    assert_eq!(reqs.len(), 2);
+    for r in &reqs {
+        assert_eq!(r.header("x-rpc-client_type"), Some("2"));
+        assert_eq!(
+            r.header("x-rpc-device_id"),
+            Some(session.device_id.as_str()),
+            "loopback exchange must carry the session device_id without empty header"
+        );
+        assert!(r.header("x-rpc-device_id").is_some_and(|d| !d.is_empty()));
+        let sent_body = String::from_utf8(r.body.clone()).unwrap();
+        verify_ds_v2_header(
+            r.header("DS").expect("exchange DS required"),
+            "JwYDpKvLj6MrMqqYU6jTKF17KNO2PXoS",
+            &sent_body,
+            "",
+        );
+    }
+
+    // 组装后的 Cookie 包含 v2 cookie_token + 配套 LToken（ltoken_v2/ltuid_v2/ltmid_v2），且不误写 v1 cookie_token
+    let full = build_full_cookie("998877", "mid_abc", "st-123=", ct.as_deref(), lt.as_deref());
+    assert!(full.contains("cookie_token_v2=v2_ct_test123"));
+    assert!(!full.contains("cookie_token=v2_ct_test123"));
+    assert!(full.contains("ltoken_v2=v2_lt_test456"));
+    assert!(full.contains("ltuid_v2=998877"));
+    assert!(full.contains("ltmid_v2=mid_abc"));
+
+    // 测试污染防护：回环 exchange 不应向真实数据目录写入 device_identity.json 或 device_fp.json
+    let data_dir = snap_ana::storage::default_data_dir();
+    // 如果测试环境原本没有持久化身份文件，则 exchange 回环测试也不应创建它
+    if !srv.base_url.starts_with("https://api-takumi") {
+        // device_fp.json 只能是原本存在的；此处不强制删除已有用户文件，仅校验未把 session.device_id 写进去
+        if let Ok(raw) = std::fs::read_to_string(data_dir.join("device_fp.json")) {
+            assert!(!raw.contains(&session.device_id));
+        }
+    }
 }
 
 #[test]
@@ -506,4 +744,249 @@ fn homa_community_stats_failover_and_floor_filtering() {
     // 主备全部不可用 -> 返回友好 Network 错误
     let roots_all_down = [primary.base_url.as_str()];
     assert!(fetch_abyss_overview_from(true, &roots_all_down).is_err());
+}
+
+#[test]
+fn daily_note_5003_falls_back_to_stoken_x6_widget_v2_without_leaking_stoken_to_daily_note() {
+    use std::sync::{Arc, Mutex};
+    let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls_t = Arc::clone(&calls);
+
+    let server = MockHttpServer::start(move |req| {
+        calls_t.lock().unwrap().push(req.path_and_query.clone());
+        if req.path_and_query.contains("/dailyNote") {
+            // 主 dailyNote 返回 5003 风控
+            MockResponse::json(&json!({ "retcode": 5003, "message": "", "data": null }))
+        } else if req.path_and_query.contains("/widget/v2") {
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": {
+                    "current_resin": 22, "max_resin": 200, "resin_recovery_time": "85006",
+                    "finished_task_num": 4, "total_task_num": 4, "is_extra_task_reward_received": true,
+                    "current_expedition_num": 5, "max_expedition_num": 5,
+                    "expeditions": [
+                        { "status": "Ongoing" }, { "status": "Ongoing" }, { "status": "Ongoing" },
+                        { "status": "Ongoing" }, { "status": "Finished" }
+                    ],
+                    "current_home_coin": 1200, "max_home_coin": 5000, "has_signed": true
+                }
+            }))
+        } else {
+            MockResponse::text(404, "nf")
+        }
+    });
+
+    let b = server.base_url.clone();
+    let ck = "cookie_token_v2=ct_v2; account_id_v2=99; account_mid_v2=mid99; stoken=stokvaltest99; stuid=99; mid=mid99; login_ticket=LEAK_ME";
+    let client = DailyNoteClient::new().unwrap();
+    let note = client
+        .fetch_with_widget_fallback(
+            "123456789",
+            ck,
+            &format!("{b}/dailyNote"),
+            &format!("{b}/unused_os"),
+            &format!("{b}/widget/v2"),
+            &format!("{b}/unused_os_w"),
+        )
+        .expect("widget fallback should succeed");
+
+    assert_eq!(note.current_resin, 22);
+    assert_eq!(note.max_resin, 200);
+    assert_eq!(
+        note.resin_recovery_seconds, 85006,
+        "string resin_recovery_time parsed"
+    );
+    assert!(note.extra_task_reward_received);
+    assert!(note.partial, "widget fallback note must be marked partial");
+    assert_eq!(note.transformer_label(), "小组件数据不含此项");
+    assert_eq!(
+        note.expeditions_done_count(),
+        1,
+        "only Finished status counts in partial mode"
+    );
+    assert!(
+        note.expeditions
+            .iter()
+            .filter(|e| e.remaining_time <= 0)
+            .count()
+            >= 4,
+        "missing remained_time does not fake completed status"
+    );
+
+    let reqs = server.snapshot_requests();
+    assert_eq!(reqs.len(), 2, "exactly 1 primary + 1 fallback request");
+    let r0 = &reqs[0];
+    let c0 = r0.header("Cookie").unwrap_or("");
+    assert!(c0.contains("cookie_token_v2=ct_v2"));
+    assert!(
+        !c0.contains("stoken="),
+        "stoken must NOT be sent to dailyNote: {c0}"
+    );
+    assert!(
+        !c0.contains("login_ticket"),
+        "login_ticket must NOT be sent to dailyNote"
+    );
+
+    let r1 = &reqs[1];
+    assert!(r1.path_and_query.contains("game_id=2"));
+    assert_eq!(
+        r1.header("x-rpc-client_type"),
+        Some("2"),
+        "widget v2 requires client_type=2"
+    );
+    assert!(
+        r1.header("User-Agent").unwrap_or("").contains("Android"),
+        "widget v2 uses Android UA"
+    );
+    assert_eq!(r1.header("x-rpc-app_version"), Some("2.119.0"));
+    let c1 = r1.header("Cookie").unwrap_or("");
+    assert!(
+        c1.contains("stoken=stokvaltest99"),
+        "widget v2 authenticates with stoken"
+    );
+    assert!(c1.contains("stuid=99"));
+    assert!(c1.contains("mid=mid99"));
+    assert!(!c1.contains("login_ticket"));
+
+    // widget 必须签 Gen2 X6 盐（q=game_id=2）
+    verify_ds_v2_header(
+        r1.header("DS").expect("DS header on widget"),
+        "t0qEgfub6cvueAPgR5m9aQWWVciEer7v",
+        "",
+        "game_id=2",
+    );
+
+    // Cookie 无效（-100）时不触发 widget 回退，直接返回原始错误
+    let calls_before = server.request_count();
+    let auth_srv = MockHttpServer::start(|_| {
+        MockResponse::json(&json!({ "retcode": -100, "message": "login expired", "data": null }))
+    });
+    let ab = auth_srv.base_url.clone();
+    let err = client
+        .fetch_with_widget_fallback(
+            "123456789",
+            ck,
+            &format!("{ab}/dailyNote"),
+            "http://unused.invalid",
+            &format!("{ab}/widget/v2"),
+            "http://unused.invalid",
+        )
+        .unwrap_err();
+    assert!(matches!(err, AppError::Api { code: -100, .. }));
+    assert_eq!(
+        auth_srv.request_count(),
+        1,
+        "auth failure must not trigger widget fallback"
+    );
+    assert_eq!(calls_before, server.request_count());
+}
+
+#[test]
+fn game_record_cookie_is_whitelisted_and_cookie_devic_fp_takes_precedence() {
+    use snap_ana::hoyolab::{extract_cookie_device_fp, filter_cookie_by_type, CookieType};
+
+    let raw = "cookie_token_v2=CT2; account_id_v2=77; account_mid_v2=MID7; ltoken_v2=LTX; ltuid_v2=77; ltmid_v2=MID7; stoken=stvaltest77; stuid=77; mid=MID7; login_ticket=ltTicket77; DEVICEFP=fp_from_cookie_999";
+    let game_ck = filter_cookie_by_type(raw, CookieType::Cookie);
+    assert!(game_ck.contains("cookie_token_v2=CT2"));
+    assert!(game_ck.contains("account_id_v2=77"));
+    assert!(game_ck.contains("account_mid_v2=MID7"));
+    assert!(game_ck.contains("ltoken_v2=LTX"));
+    assert!(game_ck.contains("ltuid_v2=77"));
+    assert!(game_ck.contains("ltmid_v2=MID7"));
+    assert!(
+        !game_ck.contains("stoken="),
+        "SToken excluded from game record cookie"
+    );
+    assert!(!game_ck.contains("login_ticket"));
+    assert!(!game_ck.contains("DEVICEFP"));
+
+    assert_eq!(
+        extract_cookie_device_fp(raw).as_deref(),
+        Some("fp_from_cookie_999")
+    );
+    assert_eq!(extract_cookie_device_fp("cookie_token_v2=only"), None);
+
+    // 真实 HTTP 请求验证：战绩 GET 请求只发白名单 Cookie，且优先使用 DEVICEFP 作为 x-rpc-device_fp
+    // （使用 .invalid 域名为非回环地址，但携带显式 DEVICEFP 所以不会触发 getFp 申请；通过本地代理 URL 不可行，改用 loopback + with_device_info 显式传 cookie_fp 的同样逻辑）
+    // 这里直接起一个非标准端口本地服务不可绕过 loopback 判断，因此用 loopback + DEVICEFP 验证 header 传参契约：
+    let srv = MockHttpServer::start(|_| {
+        MockResponse::json(
+            &json!({ "retcode": 0, "message": "OK", "data": { "role": { "nickname": "测试", "level": 55 } } }),
+        )
+    });
+    let acc = HoyolabAccount::new("123456789", raw)
+        .unwrap()
+        .with_device_info("did-loop", "fp_loop_explicit");
+    let _ = acc.get_game_record(
+        &format!("{}/index?role_id=123456789&server=cn_gf01", srv.base_url),
+        "http://unused.invalid",
+    );
+    let reqs = srv.snapshot_requests();
+    let hdr_ck = reqs[0].header("Cookie").unwrap_or("");
+    assert!(hdr_ck.contains("cookie_token_v2=CT2"));
+    assert!(hdr_ck.contains("ltoken_v2=LTX"));
+    assert!(
+        !hdr_ck.contains("stoken="),
+        "no stoken leaked in HTTP Cookie header: {hdr_ck}"
+    );
+    assert!(!hdr_ck.contains("login_ticket"));
+    assert!(
+        !hdr_ck.contains("DEVICEFP"),
+        "DEVICEFP must go to x-rpc-device_fp header, not Cookie header"
+    );
+}
+
+#[test]
+fn login_profile_decouples_index_failure_from_role_verification() {
+    use snap_ana::background::resolve_login_profile;
+    use snap_ana::hoyolab::GameRole;
+
+    let roles = vec![GameRole {
+        game_uid: "104430566".into(),
+        nickname: "旅行者阿那".into(),
+        region: "cn_gf01".into(),
+        region_name: "天空岛".into(),
+        level: 58,
+    }];
+
+    // index 风控/网络失败，但绑定角色已验证 -> 返回 Ok 且 stats_unavailable=true（昵称等级真实来自绑定接口）
+    let p = resolve_login_profile(
+        Err(AppError::Api {
+            code: 5003,
+            msg: "风控".into(),
+        }),
+        &roles,
+        "104430566",
+    )
+    .expect("verified bound role allows login without index");
+    assert_eq!(p.nickname, "旅行者阿那");
+    assert_eq!(p.level, 58);
+    assert_eq!(p.uid, "104430566");
+    assert!(p.stats_unavailable);
+    assert_eq!(p.achievement_count, 0);
+
+    // index 失败且绑定角色不匹配该 UID（或无绑定角色）-> 保留原始错误（不伪造登录成功）
+    let e1 = resolve_login_profile(
+        Err(AppError::Api {
+            code: -100,
+            msg: "login expired".into(),
+        }),
+        &roles,
+        "109999999",
+    )
+    .unwrap_err();
+    assert!(matches!(e1, AppError::Api { code: -100, .. }));
+
+    let e2 = resolve_login_profile(
+        Err(AppError::InvalidInput("未能获取绑定角色".into())),
+        &[],
+        "104430566",
+    )
+    .unwrap_err();
+    assert!(matches!(e2, AppError::InvalidInput(_)));
+
+    // index 正常成功时直接返回完整概览，stats_unavailable=false
+    let p_ok =
+        resolve_login_profile(Ok(snap_ana::account::demo_profile()), &roles, "104430566").unwrap();
+    assert!(!p_ok.stats_unavailable);
 }

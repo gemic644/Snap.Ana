@@ -19,6 +19,16 @@ use snap_ana::models::{GachaItem, Quality};
 use snap_ana::storage::Database;
 use snap_ana::ui::{HutaoApp, Page};
 
+fn isolate_data_dir() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let dir =
+            std::env::temp_dir().join(format!("snap-ana-ui-workflows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok();
+        std::env::set_var("SNAP_HUTAO_DATA_DIR", &dir);
+    });
+}
+
 fn sample_pull(id: i64, uid: &str) -> GachaItem {
     GachaItem {
         id,
@@ -44,6 +54,7 @@ struct TestApp {
 
 impl TestApp {
     fn new(db: Arc<Database>, mut settings: AppSettings) -> Self {
+        isolate_data_dir();
         settings.auto_check_update = false;
         let mut app = HutaoApp::new(db, settings);
         app.offline_mode = true;

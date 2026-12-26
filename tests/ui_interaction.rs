@@ -10,12 +10,24 @@ use snap_ana::config::AppSettings;
 use snap_ana::storage::Database;
 use snap_ana::ui::{GachaTab, HutaoApp, Page};
 
+fn isolate_data_dir() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let dir =
+            std::env::temp_dir().join(format!("snap-ana-ui-interaction-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok();
+        std::env::set_var("SNAP_HUTAO_DATA_DIR", &dir);
+    });
+}
+
 fn make_harness(empty_db: bool) -> Harness<HutaoApp> {
+    isolate_data_dir();
     let dir = tempfile::tempdir().unwrap();
     // 使用持久化路径由 app 自己持有 Database 连接，tempdir 在测试函数生命周期内销毁前句柄已释放
     let db = Arc::new(Database::open(&dir.path().join("ui.sqlite")).unwrap());
     std::mem::forget(dir);
     let mut settings = AppSettings::default();
+    settings.auto_check_update = false;
     settings.uid_input = "123456789".into();
     let mut app = HutaoApp::new(db, settings);
     app.offline_mode = true;
@@ -283,6 +295,7 @@ fn sidebar_user_card_shows_profile_only_when_logged_in_or_offline_demo() {
     assert!(h.find(Role::Label, "点击登录米游社").is_none());
 
     // 退出离线且补齐 UID + Cookie：显示已登录玩家资料
+    // 预设 home_auto_loaded_for 标记本 UID+Cookie 已触发过拉取，避免测试向真实米游社服务器发起后台请求
     h.app.offline_mode = false;
     h.app.settings.cookie = "cookie_token_v2=test".into();
     h.app.home_auto_loaded_for = h.app.home_auto_key();

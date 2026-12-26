@@ -107,6 +107,24 @@ pub fn is_valid_game_uid(uid: &str) -> bool {
     (8..=10).contains(&u.len()) && u.chars().all(|c| c.is_ascii_digit())
 }
 
+/// 登录成功判定与 `index` 战绩接口解耦：优先用概览接口结果；
+/// 若概览查询失败但已通过 stoken 获取到匹配 `uid` 的绑定角色，则用绑定角色昵称/等级兜底完成登录。
+pub fn resolve_login_profile(
+    queried: crate::error::AppResult<crate::account::PlayerProfile>,
+    roles: &[crate::hoyolab::GameRole],
+    uid: &str,
+) -> crate::error::AppResult<crate::account::PlayerProfile> {
+    match queried {
+        Ok(p) => Ok(p),
+        Err(e) => roles
+            .iter()
+            .find(|r| r.game_uid == uid)
+            .map(crate::account::profile_from_game_role)
+            .map(Ok)
+            .unwrap_or(Err(e)),
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct CancelFlag(Arc<AtomicBool>);
 
@@ -461,13 +479,14 @@ impl TaskBridge {
                 }
             }
             let profile = if is_valid_game_uid(&uid) {
-                crate::hoyolab::HoyolabAccount::new(&uid, &cookie)
+                let queried = crate::hoyolab::HoyolabAccount::new(&uid, &cookie)
                     .map(|mut acc| {
                         acc.is_oversea = is_oversea;
                         acc.timeout_secs = 8;
                         acc
                     })
-                    .and_then(|acc| crate::account::fetch_player_index(&acc))
+                    .and_then(|acc| crate::account::fetch_player_index(&acc));
+                resolve_login_profile(queried, &roles, &uid)
             } else {
                 Err(AppError::InvalidInput("未能自动获取游戏 UID".into()))
             };
@@ -522,13 +541,14 @@ impl TaskBridge {
 
             let has_token = crate::qrcode_login::cookie_has_session_token(&cookie);
             let profile = if is_valid_game_uid(&uid_final) {
-                crate::hoyolab::HoyolabAccount::new(&uid_final, &cookie)
+                let queried = crate::hoyolab::HoyolabAccount::new(&uid_final, &cookie)
                     .map(|mut acc| {
                         acc.is_oversea = is_oversea;
                         acc.timeout_secs = 8;
                         acc
                     })
-                    .and_then(|acc| crate::account::fetch_player_index(&acc))
+                    .and_then(|acc| crate::account::fetch_player_index(&acc));
+                resolve_login_profile(queried, &roles, &uid_final)
             } else {
                 Err(AppError::InvalidInput(
                     "未能查询到该 Cookie 绑定的原神角色，且未填写有效 UID。请确认 Cookie 来自米游社（bbs.mihoyo.com）或手动填写 UID。"
@@ -539,6 +559,15 @@ impl TaskBridge {
             let warning = if !has_token {
                 Some(
                     "当前 Cookie 缺少 cookie_token / cookie_token_v2，仅 stoken 无法访问部分米游社接口。"
+                        .into(),
+                )
+            } else if profile
+                .as_ref()
+                .map(|p| p.stats_unavailable)
+                .unwrap_or(false)
+            {
+                Some(
+                    "战绩概览统计接口暂不可用（风控限制），已加载昵称与等级完成登录；成就/探索统计暂缺，可稍后刷新。"
                         .into(),
                 )
             } else if profile.is_err() && !uid_final.is_empty() {
