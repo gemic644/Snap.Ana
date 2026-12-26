@@ -57,7 +57,7 @@ impl HutaoApp {
 
         // ── 顶栏 ──────────────────────────────────────────────────
         ui.card().w_fill().children(|ui| {
-            ui.row().w_fill().items_center().gap(8).children(|ui| {
+            ui.flow().w_fill().items_center().gap(8).children(|ui| {
                 // 列表 / 网格切换（当前实现为列表）
                 if ui
                     .button("")
@@ -379,8 +379,9 @@ impl HutaoApp {
         if ui.is_dialog_open("char-score-tool") {
             let mut close = false;
             ui.dialog("char-score-tool").title("圣遗物评分工具").children(|ui| {
-                ui.column().w(640).gap(10).children(|ui| {
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                // 跟随对话框面板内容宽度，避免 640 固定列在 512 面板内被横向裁掉
+                ui.column().w_fill().min_w(0).gap(10).children(|ui| {
+                    ui.flow().w_fill().items_center().gap(8).children(|ui| {
                         ui.text("评分权重预设").text_sm().muted();
                         ui.select(&mut self.reliquary_score_preset, &[
                             (0usize, "默认权重（攻充精 0.2）"),
@@ -392,7 +393,7 @@ impl HutaoApp {
                     });
                     let cfg = active_score_config(self.reliquary_score_preset);
                     ui.text("输入最多 4 条副词条，格式：属性名 + 空格 + 数值（如 “暴击率 3.9%” 或 “元素精通 19”）。")
-                        .text_sm().muted();
+                        .text_sm().muted().w_fill();
                     for (idx, slot) in self.custom_score_subs.iter_mut().enumerate() {
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.text(format_args!("#{}", idx + 1)).text_sm().muted().w(24);
@@ -402,7 +403,7 @@ impl HutaoApp {
                     let pairs: Vec<(String, String)> = self.custom_score_subs.iter().filter_map(|s| parse_sub_line(s)).collect();
                     let total = score_with_weights(&pairs, &cfg);
                     let rank = score_rank(total);
-                    ui.row().w_fill().justify_between().items_center().mt(4).children(|ui| {
+                    ui.flow().w_fill().justify_between().items_center().gap(6).mt(4).children(|ui| {
                         ui.text(format_args!("加权综合得分：{total:.2}（{rank}）")).font_semibold();
                         ui.text("暴击率 × 2.0 ｜ 暴击伤害 × 1.0 ｜ 攻击/生命/防御% × 1.33 ｜ 精通 × 0.33 ｜ 充能 × 1.1979")
                             .text_size(11.0).muted();

@@ -13,17 +13,14 @@ impl HutaoApp {
         ui.scroll().fill().p(16).gap(12).children(|ui| {
             // ── 顶部工具栏：分期详情 / 本期统计 + 上传数据 / 历史图表与 AI 分析 / 刷新数据 ──
             ui.card().w_fill().children(|ui| {
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.flow().w_fill().items_center().gap(8).children(|ui| {
                     if self.endgame_tab <= 2 {
-                        ui.container(cpui::Style::row().w(260.0)).children(|ui| {
-                            ui.tabs(
-                                &mut self.endgame_view_tab,
-                                &[(0usize, "分期详情"), (1usize, "本期统计")],
-                            )
-                            .line();
-                        });
+                        ui.tabs(
+                            &mut self.endgame_view_tab,
+                            &[(0usize, "分期详情"), (1usize, "本期统计")],
+                        )
+                        .line();
                     }
-                    ui.spacer();
                     for (i, label) in [
                         (3usize, "旅行者的札记"),
                         (4usize, "活动日历"),
