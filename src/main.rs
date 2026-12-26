@@ -10,6 +10,12 @@ use snap_ana::ui::{self, HutaoApp};
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map(|s| s.as_str()).unwrap_or("");
+    if mode == "--shots" || mode == "--demo" {
+        // 截图与演示模式不写入真实用户日志目录，仅记录到内存供反馈中心预览/导出
+        snap_ana::logger::init_with_dir(None);
+    } else {
+        snap_ana::logger::init();
+    }
 
     match mode {
         "--demo" => {
@@ -35,6 +41,7 @@ fn main() {
             }
             let app_page = ui::run_desktop(db, settings);
             if let Err(e) = app_page {
+                snap_ana::logger::log_error(&format!("启动演示界面失败: {e}"));
                 eprintln!("启动界面失败: {e}");
                 std::process::exit(1);
             }
@@ -79,6 +86,7 @@ fn main() {
                     }
                 }
                 Err(e) => {
+                    snap_ana::logger::log_error(&format!("离屏渲染失败: {e}"));
                     eprintln!("离屏渲染失败: {e}");
                     std::process::exit(1);
                 }
@@ -113,12 +121,14 @@ fn main() {
             let db = match Database::open_default() {
                 Ok(db) => Arc::new(db),
                 Err(e) => {
+                    snap_ana::logger::log_error(&format!("打开本地数据库失败: {e}"));
                     eprintln!("打开本地数据库失败: {e}");
                     std::process::exit(1);
                 }
             };
             let settings = AppSettings::load(&db);
             if let Err(e) = ui::run_desktop(db, settings) {
+                snap_ana::logger::log_error(&format!("启动桌面界面失败: {e}"));
                 eprintln!("启动桌面界面失败: {e}");
                 std::process::exit(1);
             }

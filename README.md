@@ -40,6 +40,7 @@ Snap.Ana 以《原神》角色「安娜丝塔夏」（Anastasya，称号「霜�
 | **游戏注入解锁 (Unlocker)** | **解锁帧率**（含切后台自动降帧省电）、**自定义视野 FOV**、**去雾**、抗透视、潜水去马赛克、除草、快速进队、隐藏任务横幅、禁用镜头移动、隐藏伤害数字、强制触屏 UI、手柄键鼠热切换、合成台重定向、冒险之证重定向（快速凯瑟琳）、弱地图检查、游戏时钟加速、对话快速跳过、显示派蒙/旧版派蒙菜单、自定义合成台热键、调试控制台等 **30+ 开关** | `UnlockerIsland.dll`（MinHook Hook + 特征码自动扫偏移）+ 命名共享内存 `4F3E8543-40F7-4808-82DC-21E48A6037A7` 每 500ms 下发配置 |
 | **原生插件** | 扫描本地插件目录（`manifest.json` / `plugin.toml` + `.dll`）、启用/停用持久化、按原生 C ABI 加载动态库并调用 `info` / `invoke` | Rust 原生动态库插件 ABI |
 | **设置与档案** | 深/浅色主题与 6 种强调色实时切换、多 UID 祈愿档案隔离与删除、Cookie 隐私清理、**应用自动更新（cargo-packager + minisign）** | 本地 SQLite + GitHub Releases `latest.json` |
+| **反馈中心** | 常见问题检索与全页面功能导航、客户端信息（OS/CPU/内存/权限/系统代理/区服）与运行日志预览、环境诊断报告导出、**一键提交 GitHub Issue**（预填正文并附全部脱敏日志） | 本地滚动日志（`logs/`）+ GitHub Issues 预填 URL |
 
 ## 界面预览
 
@@ -171,6 +172,18 @@ python scripts/generate_update_manifest.py --version <版本> --repo gemic644/Sn
 - **UIAF**：导入/导出 v1.1，状态字段写为数字（`1` 未完成、`2` 已完成待领、`3` 已领取），读取兼容字符串枚举名。
 - **UIIF**：导入/导出 v1.0，材料数量直接写入库存表并驱动养成缺口计算。
 
+### 反馈中心与一键提交 Issue
+
+侧边栏「反馈中心」提供与当前 Snap.Ana 功能对齐的常见问题检索、功能指南跳转、客户端环境诊断与运行日志查看，并支持一键向 `gemic644/Snap.Ana` 提交 GitHub Issue：
+
+- **日志记录**：应用运行期间的启动信息、后台网络/注入/登录/导入导出等错误与 panic 会写入 `%LOCALAPPDATA%\SnapAna\logs\snap-ana-YYYY-MM-DD.log`（按天滚动，单文件约 5MB 轮转，最多保留最近 5 个文件；`--demo` 与 `--shots` 仅写内存不落盘）。
+- **自动脱敏**：日志写入、报告生成与 Issue 提交前统一脱敏 `cookie_token`、`stoken`、`authkey`、`login_auth_ticket`、`password` 及当前会话 Cookie 原文，防止凭据泄露到公开 Issue。
+- **一键提交的完整链路**：点击「一键提交 Issue」后，程序会：
+  1. 在系统默认浏览器打开 `https://github.com/gemic644/Snap.Ana/issues/new` 并预填标题、标签与正文（含客户端信息、环境诊断摘要与运行日志）；
+  2. 为规避 GitHub / 反向代理对超长 URL 的拒绝（414）与截断，预填 URL 总长度限制在约 7.2KB 内（优先保留最新日志）；若日志超出预填预算，**完整报告（含全部日志）会自动复制到系统剪贴板**，在网页正文 `Ctrl+V` 粘贴即可补齐；
+  3. 同时在数据目录 `feedback/` 下生成独立的 `.md` 完整报告与 `.log` 全量日志文件，可直接拖入 GitHub 网页附件区上传（不受正文长度限制）。
+- **离线保护**：离线模式或自动打开浏览器失败时，不会静默丢弃内容，完整报告仍会复制到剪贴板并保存到本地文件。
+
 ## 功能实现范围说明
 
 | 功能 | 实现程度 | 说明 |
@@ -192,6 +205,8 @@ src/
 ├── updater/mod.rs          # cargo-packager-updater 自动更新（检查、进度下载、minisign 验签、安装）
 ├── background.rs           # 后台任务桥接（含更新检查/下载进度事件）
 ├── lib.rs                  # 模块声明
+├── logger.rs               # 轻量运行日志（内存环形缓冲 + 按天滚动文件 + Cookie/authkey/token 自动脱敏 + panic 捕获）
+├── feedback.rs             # 反馈中心核心：客户端信息采集、诊断报告、Issue 预填 URL 长度预算与附件生成
 ├── hoyolab.rs              # 米游社统一签名 HTTP 客户端（DS v1/v2、LK2/X4/OSX4 盐、错误码提示）
 ├── injector/mod.rs         # Win32 远程线程 DLL 注入 + 320 字节 IslandEnvironment 共享内存 ABI + 配置实时下发
 ├── account/                # 玩家概览、角色列表与详情（圣遗物/面板属性）
