@@ -43,6 +43,17 @@ impl Default for AppSettings {
     }
 }
 
+/// `cookie.local` 存放在对应数据库所在目录：
+/// 正式默认库位于 `default_data_dir()/gacha.sqlite`，因此 `cookie.local` 路径与原先一致；
+/// 测试使用临时数据库时，`cookie.local` 只会写入/删除该临时库目录，避免误删真实用户凭据。
+fn cookie_local_path(db: &Database) -> std::path::PathBuf {
+    db.path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(default_data_dir)
+        .join("cookie.local")
+}
+
 impl AppSettings {
     pub fn load(db: &Database) -> Self {
         let mut s = db
@@ -53,7 +64,7 @@ impl AppSettings {
             .unwrap_or_default();
         if !s.remember_cookie {
             s.cookie.clear();
-        } else if let Ok(raw) = std::fs::read_to_string(default_data_dir().join("cookie.local")) {
+        } else if let Ok(raw) = std::fs::read_to_string(cookie_local_path(db)) {
             if !raw.trim().is_empty() {
                 s.cookie = raw;
             }
@@ -67,7 +78,7 @@ impl AppSettings {
             copy.cookie.clear();
         }
         db.set_kv("app_settings_v1", &serde_json::to_string(&copy)?)?;
-        let cookie_path = default_data_dir().join("cookie.local");
+        let cookie_path = cookie_local_path(db);
         if self.remember_cookie && !self.cookie.trim().is_empty() {
             if let Some(parent) = cookie_path.parent() {
                 std::fs::create_dir_all(parent)?;

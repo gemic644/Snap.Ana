@@ -206,10 +206,13 @@ pub fn create_qr_session(is_oversea: bool) -> AppResult<QrSession> {
 
 /// 与上游 `PassportTokenExchange.SerializeBody` 一致：
 /// 字段顺序固定，且不转义非 ASCII、把 `< > & = '` 转成小写 `\u00xx` 后再签名。
-fn serialize_exchange_body(stoken: &str, mid: &str) -> String {
+/// `dst_token_type`：4 = cookie_token，2 = ltoken。
+fn serialize_exchange_body(dst_token_type: i64, stoken: &str, mid: &str) -> String {
     // 手工按上游固定字段顺序构造（dst_token_type, src_token, mid），确保序列化字节与签名内容严格一致。
     let mut out = String::with_capacity(stoken.len() + mid.len() + 64);
-    out.push_str("{\"dst_token_type\":4,\"src_token\":{\"token\":\"");
+    out.push_str("{\"dst_token_type\":");
+    out.push_str(&dst_token_type.to_string());
+    out.push_str(",\"src_token\":{\"token\":\"");
     for ch in stoken.chars() {
         push_json_escaped(&mut out, ch);
     }
@@ -273,22 +276,48 @@ fn parse_exchange_token(data: &Value, expected_kind: i64, expected_aid: &str) ->
     Some(val.to_string())
 }
 
-/// 通过 `stoken` 换取 `cookie_token`，返回 `(cookie_token, 错误原因)`。
-fn exchange_cookie_token(
+/// 通过 `stoken` 向 Passport 换取指定类型的 token（4 = cookie_token，2 = ltoken），返回 `(token, 错误原因)`。
+fn exchange_token(
     client: &reqwest::blocking::Client,
     session: &QrSession,
     stoken: &str,
     mid: &str,
     aid: &str,
+    dst_type: i64,
 ) -> (Option<String>, String) {
+    exchange_token_with_base(client, session, stoken, mid, aid, dst_type, None)
+}
+
+pub fn exchange_token_with_base(
+    client: &reqwest::blocking::Client,
+    session: &QrSession,
+    stoken: &str,
+    mid: &str,
+    aid: &str,
+    dst_type: i64,
+    base_override: Option<&str>,
+) -> (Option<String>, String) {
+    let field = if dst_type == 2 {
+        "ltoken"
+    } else {
+        "cookie_token"
+    };
     if session.is_oversea {
-        // 海外服：getCookieAccountInfoBySToken（POST stoken + uid）
+        // 海外服：getCookieAccountInfoBySToken / getLTokenBySToken（POST stoken + uid）
         let cookie = format!("stoken={stoken}; stuid={aid}; mid={mid}");
         let body = serde_json::json!({ "stoken": stoken, "uid": aid });
+        let url = if dst_type == 2 {
+            "https://api-account-os.hoyoverse.com/account/auth/api/getLTokenBySToken"
+        } else {
+            "https://api-account-os.hoyoverse.com/account/auth/api/getCookieAccountInfoBySToken"
+        };
         let last_err;
         let resp = client
-            .post("https://api-account-os.hoyoverse.com/account/auth/api/getCookieAccountInfoBySToken")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) Mobile miHoYoBBSOversea/4.20.0")
+            .post(url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 15) Mobile miHoYoBBSOversea/4.20.0",
+            )
             .header("x-rpc-app_version", "4.20.0")
             .header("x-rpc-client_type", "5")
             .header("x-rpc-device_id", &session.device_id)
@@ -302,13 +331,13 @@ fn exchange_cookie_token(
                     if code == 0 {
                         if let Some(ct) = j
                             .get("data")
-                            .and_then(|d| d.get("cookie_token"))
+                            .and_then(|d| d.get(field))
                             .and_then(|v| v.as_str())
                             .filter(|s| !s.is_empty())
                         {
                             return (Some(ct.to_string()), String::new());
                         }
-                        last_err = "接口未返回 cookie_token 字段".into();
+                        last_err = format!("接口未返回 {field} 字段");
                     } else {
                         let msg = j.get("message").and_then(|m| m.as_str()).unwrap_or("");
                         last_err = format!("retcode {code} ({msg})");
@@ -322,14 +351,21 @@ fn exchange_cookie_token(
     }
 
     // 国服主路径：ma-cn-session/app/exchange（Gen2 DS + Passport 盐 + Android 米游社 App 请求头）
+    // exchange 请求绑定本机持久化 `x-rpc-device_id` 与 `x-rpc-device_fp`，
+    // 使签发出的 token 与后续战绩请求携带的设备身份一致（否则强校验战绩接口会返回 5003）。
     let last_err: String;
-    let url2 = "https://passport-api.mihoyo.com/account/ma-cn-session/app/exchange";
-    let body = serialize_exchange_body(stoken, mid);
+    let url2 = match base_override {
+        Some(b) => format!("{b}/exchange"),
+        None => "https://passport-api.mihoyo.com/account/ma-cn-session/app/exchange".to_string(),
+    };
+    let body = serialize_exchange_body(dst_type, stoken, mid);
     let t = chrono::Utc::now().timestamp();
     let r = crate::hoyolab::random_ds_r_chars();
     let ds = compute_ds_v2(PASSPORT_SALT, t, &r, &body, "");
-    let resp = client
-        .post(url2)
+    let (bbs_device_id, device_fp) =
+        crate::hoyolab::resolve_device_pair(&session.device_id, "", &url2);
+    let mut rb = client
+        .post(&url2)
         .header(
             "User-Agent",
             "Mozilla/5.0 (Linux; Android 12) Mobile miHoYoBBS/2.119.0",
@@ -340,22 +376,27 @@ fn exchange_cookie_token(
         .header("x-rpc-sdk_version", "2.44.0")
         .header("x-rpc-account_version", "2.44.0")
         .header("x-rpc-game_biz", "bbs_cn")
-        .header("x-rpc-sys_version", "12")
+        .header("x-rpc-sys_version", "13")
         .header("x-rpc-lifecycle_id", random_uuid_v4())
-        .header("x-rpc-device_id", &session.device_id)
+        .header("x-rpc-device_id", &bbs_device_id)
         .header("DS", ds)
-        .header("Content-Type", "application/json")
-        .body(body)
-        .send();
+        .header("Content-Type", "application/json");
+    if !device_fp.is_empty() {
+        rb = rb.header("x-rpc-device_fp", device_fp);
+    }
+    let resp = rb.body(body).send();
     match resp {
         Ok(r) => match r.json::<Value>() {
             Ok(j) => {
                 let code = j.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-999);
                 if code == 0 {
-                    if let Some(ct) = j.get("data").and_then(|d| parse_exchange_token(d, 4, aid)) {
+                    if let Some(ct) = j
+                        .get("data")
+                        .and_then(|d| parse_exchange_token(d, dst_type, aid))
+                    {
                         return (Some(ct), String::new());
                     }
-                    last_err = "exchange 返回的 token 类型或账号不匹配".into();
+                    last_err = format!("exchange 返回的 {field} 类型或账号不匹配");
                 } else {
                     let msg = j.get("message").and_then(|m| m.as_str()).unwrap_or("");
                     last_err = format!("retcode {code} ({msg})");
@@ -366,17 +407,25 @@ fn exchange_cookie_token(
         Err(e) => last_err = format!("exchange 网络请求失败：{e}"),
     }
 
-    // 兼容兜底：getCookieAccountInfoBySToken（部分客户端 token 可被该接口接受）
+    // 兼容兜底：auth/api 接口（部分 token 可被该接口接受）；指定了自定义主端点时不回退真实外网
+    if base_override.is_some() {
+        return (None, last_err);
+    }
     let cookie = format!("stoken={stoken}; stuid={aid}; mid={mid}");
+    let fallback_url = if dst_type == 2 {
+        "https://passport-api.mihoyo.com/account/auth/api/getLTokenBySToken"
+    } else {
+        "https://passport-api.mihoyo.com/account/auth/api/getCookieAccountInfoBySToken"
+    };
     if let Ok(resp) = client
-        .get("https://passport-api.mihoyo.com/account/auth/api/getCookieAccountInfoBySToken")
+        .get(fallback_url)
         .header(
             "User-Agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBS/2.119.0",
         )
         .header("x-rpc-app_version", "2.119.0")
         .header("x-rpc-client_type", "5")
-        .header("x-rpc-device_id", &session.device_id)
+        .header("x-rpc-device_id", &bbs_device_id)
         .header("Cookie", &cookie)
         .send()
     {
@@ -384,7 +433,7 @@ fn exchange_cookie_token(
             if j.get("retcode").and_then(|v| v.as_i64()) == Some(0) {
                 if let Some(ct) = j
                     .get("data")
-                    .and_then(|d| d.get("cookie_token"))
+                    .and_then(|d| d.get(field))
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
                 {
@@ -397,13 +446,34 @@ fn exchange_cookie_token(
     (None, last_err)
 }
 
-/// 组装最终 Cookie：同时写入 `*_v2` 与旧版字段（各接口要求不同，如签到需旧版 cookie_token），
-/// 若持有 stoken 也一并附上（绑定角色接口、AuthTicket 等会用到）。
-fn build_full_cookie(aid: &str, mid: &str, stoken: &str, ct: Option<&str>) -> String {
+/// 组装最终 Cookie：按 token 真实形态区分 v1 / v2 字段名，不再把 `v2_` 开头的 token 冒充写入旧版 `cookie_token`；
+/// 持有 `ltoken` 时一并写入配套的 `ltuid_v2` / `ltmid_v2`（或 v1 的 `ltuid`），供战绩强校验接口使用。
+pub fn build_full_cookie(
+    aid: &str,
+    mid: &str,
+    stoken: &str,
+    ct: Option<&str>,
+    lt: Option<&str>,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(ct) = ct.filter(|s| !s.is_empty()) {
-        parts.push(format!("cookie_token_v2={ct}"));
-        parts.push(format!("cookie_token={ct}"));
+    if let Some(ct) = ct.map(str::trim).filter(|s| !s.is_empty()) {
+        if ct.starts_with("v2_") {
+            parts.push(format!("cookie_token_v2={ct}"));
+        } else {
+            parts.push(format!("cookie_token={ct}"));
+        }
+    }
+    if let Some(lt) = lt.map(str::trim).filter(|s| !s.is_empty()) {
+        if lt.starts_with("v2_") {
+            parts.push(format!("ltoken_v2={lt}"));
+            parts.push(format!("ltuid_v2={aid}"));
+            if !mid.is_empty() {
+                parts.push(format!("ltmid_v2={mid}"));
+            }
+        } else {
+            parts.push(format!("ltoken={lt}"));
+            parts.push(format!("ltuid={aid}"));
+        }
     }
     parts.push(format!("account_id_v2={aid}"));
     parts.push(format!("account_id={aid}"));
@@ -501,9 +571,10 @@ fn parse_qr_poll_body(session: &QrSession, json: Value) -> AppResult<QrPollResul
             }
 
             let client = http_client()?;
-            let (ct, err_detail) = exchange_cookie_token(&client, session, &stoken, &mid, &aid);
+            let (ct, err_detail) = exchange_token(&client, session, &stoken, &mid, &aid, 4);
+            let (lt, _) = exchange_token(&client, session, &stoken, &mid, &aid, 2);
             let has_ct = ct.is_some();
-            let cookie = build_full_cookie(&aid, &mid, &stoken, ct.as_deref());
+            let cookie = build_full_cookie(&aid, &mid, &stoken, ct.as_deref(), lt.as_deref());
             let msg = if has_ct {
                 "扫码登录成功，已获取完整 Cookie".to_string()
             } else {
@@ -598,15 +669,20 @@ mod tests {
     #[test]
     fn exchange_body_matches_upstream_contract_vector() {
         // 上游 PassportV2ContractTest.ExchangeSerializesTheExactBodyUsedForSigning 测试向量
-        let body = serialize_exchange_body("test-token=", "test-mid");
+        let body = serialize_exchange_body(4, "test-token=", "test-mid");
         assert_eq!(
             body,
             "{\"dst_token_type\":4,\"src_token\":{\"token\":\"test-token\\u003d\",\"token_type\":1},\"mid\":\"test-mid\"}"
         );
-        let special = serialize_exchange_body("a'b<c>&\"d\\e", "m");
+        let special = serialize_exchange_body(4, "a'b<c>&\"d\\e", "m");
         assert_eq!(
             special,
             "{\"dst_token_type\":4,\"src_token\":{\"token\":\"a\\u0027b\\u003cc\\u003e\\u0026\\\"d\\\\e\",\"token_type\":1},\"mid\":\"m\"}"
+        );
+        let lt_body = serialize_exchange_body(2, "st", "m");
+        assert_eq!(
+            lt_body,
+            "{\"dst_token_type\":2,\"src_token\":{\"token\":\"st\",\"token_type\":1},\"mid\":\"m\"}"
         );
     }
 
@@ -672,13 +748,28 @@ mod tests {
 
     #[test]
     fn confirmed_poll_builds_complete_cookie_with_v1_and_v2_fields() {
-        let full = build_full_cookie("101", "mid_x", "st-1", Some("ct-1"));
+        let full = build_full_cookie("101", "mid_x", "st-1", Some("v2_ct_1"), Some("v2_lt_1"));
         assert!(crate::hoyolab::has_cookie_token(&full));
         assert!(cookie_has_session_token(&full));
         assert!(crate::hoyolab::build_stoken_cookie(&full).is_some());
+        assert!(full.contains("cookie_token_v2=v2_ct_1"));
+        assert!(
+            !full.contains("cookie_token=v2_ct_1"),
+            "v2 token must not be duplicated into legacy cookie_token"
+        );
+        assert!(full.contains("ltoken_v2=v2_lt_1"));
+        assert!(full.contains("ltuid_v2=101"));
+        assert!(full.contains("ltmid_v2=mid_x"));
+
+        // 真正的 v1 token 写入对应 v1 字段
+        let v1_full = build_full_cookie("101", "m", "st-1", Some("ct_v1"), Some("lt_v1"));
+        assert!(v1_full.contains("cookie_token=ct_v1"));
+        assert!(!v1_full.contains("cookie_token_v2="));
+        assert!(v1_full.contains("ltoken=lt_v1"));
+        assert!(v1_full.contains("ltuid=101"));
 
         // 仅有 stoken 时不应被当作完整 Cookie
-        let st_only = build_full_cookie("101", "mid_x", "st-1", None);
+        let st_only = build_full_cookie("101", "mid_x", "st-1", None, None);
         assert!(!crate::hoyolab::has_cookie_token(&st_only));
         assert!(!cookie_has_session_token(&st_only));
     }

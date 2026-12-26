@@ -55,14 +55,79 @@ pub struct PlayerProfile {
     pub abyss_floor: String,
     pub active_days: u32,
     pub regions: Vec<(String, f64)>,
+    /// `true` 表示因 `index` 接口返回 5003 风控而降级自 `roleBasicInfo`，统计字段不完整（不能当作真实的 0 展示）。
+    #[serde(default)]
+    pub stats_unavailable: bool,
 }
 
 pub fn fetch_player_index(acc: &HoyolabAccount) -> AppResult<PlayerProfile> {
     let q = acc.query_role_id_server();
-    let cn = format!("https://api-takumi-record.mihoyo.com/game_record/app/genshin/api/index?{q}");
-    let os = format!("https://bbs-api-os.hoyolab.com/game_record/app/genshin/api/index?{q}");
-    let data = acc.get_game_record(&cn, &os)?;
-    parse_player_index_data(&data, &acc.uid)
+    let cn_index =
+        format!("https://api-takumi-record.mihoyo.com/game_record/app/genshin/api/index?{q}");
+    let os_index = format!("https://bbs-api-os.hoyolab.com/game_record/app/genshin/api/index?{q}");
+    let cn_basic = format!(
+        "https://api-takumi-record.mihoyo.com/game_record/app/genshin/api/roleBasicInfo?{q}"
+    );
+    let os_basic =
+        format!("https://bbs-api-os.hoyolab.com/game_record/app/genshin/api/roleBasicInfo?{q}");
+    fetch_player_index_from(acc, &cn_index, &os_index, &cn_basic, &os_basic)
+}
+
+/// 玩家概览查询（可注入端点便于离线测试）：当 `index` 返回 5003（战绩风控）时，
+/// 自动降级查询弱风控的 `roleBasicInfo` 以回填昵称与冒险等阶；其余错误（如 Cookie 无效、UID 未绑定）原样返回。
+pub fn fetch_player_index_from(
+    acc: &HoyolabAccount,
+    cn_index: &str,
+    os_index: &str,
+    cn_basic: &str,
+    os_basic: &str,
+) -> AppResult<PlayerProfile> {
+    match acc.get_game_record(cn_index, os_index) {
+        Ok(data) => parse_player_index_data(&data, &acc.uid),
+        Err(e) => {
+            if !is_risk_5003(&e) {
+                return Err(e);
+            }
+            match acc.get_game_record(cn_basic, os_basic) {
+                Ok(data) => parse_role_basic_info_data(&data, &acc.uid),
+                Err(_) => Err(e),
+            }
+        }
+    }
+}
+
+pub fn is_risk_5003(e: &AppError) -> bool {
+    matches!(e, AppError::Api { code: 5003, .. })
+}
+
+/// 解析 `roleBasicInfo` 返回的 `data`（字段：`AvatarUrl` / `nickname` / `region` / `level` / `card_play_level`）。
+/// 由已验证的绑定角色列表（`getUserGameRolesByStoken` 返回，含真实游戏昵称与等级）
+/// 构造基础档案，用于 `index` 战绩接口风控/失败时保证登录流程仍能正常完成。
+pub fn profile_from_game_role(role: &crate::hoyolab::GameRole) -> PlayerProfile {
+    PlayerProfile {
+        nickname: role.nickname.trim().to_string(),
+        level: role.level,
+        uid: role.game_uid.clone(),
+        stats_unavailable: true,
+        ..Default::default()
+    }
+}
+
+pub fn parse_role_basic_info_data(data: &Value, uid: &str) -> AppResult<PlayerProfile> {
+    if data.is_null() || !data.is_object() {
+        return Err(AppError::Parse("角色基础信息接口返回空数据".into()));
+    }
+    let nickname = str_of(data, &["nickname", "name"]);
+    if nickname.is_empty() {
+        return Err(AppError::Parse("角色基础信息未返回昵称".into()));
+    }
+    Ok(PlayerProfile {
+        nickname,
+        level: u32_of(data, &["level"]),
+        uid: uid.to_string(),
+        stats_unavailable: true,
+        ..Default::default()
+    })
 }
 
 /// 解析米游社 `index` 接口返回的 `data`（字段与原版 `PlayerInfo` DTO 对齐）。
@@ -114,6 +179,7 @@ pub fn parse_player_index_data(data: &Value, uid: &str) -> AppResult<PlayerProfi
         abyss_floor: str_of(stats, &["spiral_abyss"]),
         active_days: u32_of(stats, &["active_day_number"]),
         regions,
+        stats_unavailable: false,
     })
 }
 
@@ -679,6 +745,7 @@ pub fn demo_profile() -> PlayerProfile {
             ("枫丹".into(), 0.86),
             ("纳塔".into(), 0.72),
         ],
+        stats_unavailable: false,
     }
 }
 

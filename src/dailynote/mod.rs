@@ -17,6 +17,10 @@ const OS_SALT_X4: &str = "h4c1d6ywfq5bsbnbhm1bzq7bxzzv6srt";
 const CN_ENDPOINT: &str =
     "https://api-takumi-record.mihoyo.com/game_record/app/genshin/api/dailyNote";
 const OS_ENDPOINT: &str = "https://bbs-api-os.hoyolab.com/game_record/app/genshin/api/dailyNote";
+const CN_WIDGET_ENDPOINT: &str =
+    "https://api-takumi-record.mihoyo.com/game_record/app/genshin/aapi/widget/v2";
+const OS_WIDGET_ENDPOINT: &str = "https://bbs-api-os.hoyolab.com/game_record/genshin/api/dailyNote";
+const CN_SALT_X6: &str = "t0qEgfub6cvueAPgR5m9aQWWVciEer7v";
 
 /// DS v2 签名：
 /// 1. query 先 URL decode，再按字典序排序后用 `&` 连接（b 为空字符串）；
@@ -105,6 +109,9 @@ pub struct DailyNote {
     pub transformer: TransformerInfo,
     pub expeditions: Vec<ExpeditionInfo>,
     pub is_demo: bool,
+    /// `true` 表示数据来自小组件备用接口（`widget/v2`），不含质变仪、周本树脂减半和派遣剩余秒数。
+    #[serde(default)]
+    pub partial: bool,
 }
 
 impl DailyNote {
@@ -159,24 +166,17 @@ impl DailyNote {
         self.expeditions
             .iter()
             .filter(|e| {
-                e.remaining_time <= elapsed
-                    || e.status.contains("Finished")
+                e.status.contains("Finished")
                     || e.status.contains("完成")
+                    || (!self.partial && e.remaining_time <= elapsed)
             })
             .count() as i32
     }
 
-    pub fn task_status_label(&self) -> &'static str {
-        if self.extra_task_reward_received {
-            "额外奖励已领取"
-        } else if self.finished_task_num >= self.total_task_num && self.total_task_num > 0 {
-            "委托完成 · 待领奖励"
-        } else {
-            "委托进行中"
-        }
-    }
-
     pub fn transformer_label(&self) -> String {
+        if self.partial {
+            return "小组件数据不含此项".to_string();
+        }
         if !self.transformer.obtained {
             return "尚未获得".to_string();
         }
@@ -187,6 +187,16 @@ impl DailyNote {
             "冷却 {}",
             format_duration(self.transformer.recovery_seconds)
         )
+    }
+
+    pub fn task_status_label(&self) -> &'static str {
+        if self.extra_task_reward_received {
+            "额外奖励已领取"
+        } else if self.finished_task_num >= self.total_task_num && self.total_task_num > 0 {
+            "委托完成 · 待领奖励"
+        } else {
+            "委托进行中"
+        }
     }
 }
 
@@ -206,20 +216,160 @@ pub fn format_duration(seconds: i64) -> String {
 
 pub struct DailyNoteClient {
     client: reqwest::blocking::Client,
-    device_id: String,
 }
 
 impl DailyNoteClient {
     pub fn new() -> AppResult<Self> {
-        let device_id = format!("{:032x}", rand::thread_rng().gen::<u128>());
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(20))
             .build()?;
-        Ok(Self { client, device_id })
+        Ok(Self { client })
     }
 
     pub fn fetch(&self, uid: &str, cookie: &str) -> AppResult<DailyNote> {
-        self.fetch_from(uid, cookie, CN_ENDPOINT, OS_ENDPOINT)
+        self.fetch_with_widget_fallback(
+            uid,
+            cookie,
+            CN_ENDPOINT,
+            OS_ENDPOINT,
+            CN_WIDGET_ENDPOINT,
+            OS_WIDGET_ENDPOINT,
+        )
+    }
+
+    /// 实时便笺主接口失败且属于风控类错误（5003 / 1034）时，回退到小组件通道：
+    /// - 国服：`aapi/widget/v2?game_id=2`，`client_type=2` + Gen2 `X6` 盐 + `stoken`（原版 `CardClient.GetWidgetDataAsync` 路线）；
+    /// - 海外服：`bbs-api-os.hoyolab.com/game_record/genshin/api/dailyNote` 镜像端点，`client_type=2`。
+    /// Cookie 无效（-100/-111/10001 等）不触发回退，避免掩盖真实登录问题。
+    pub fn fetch_with_widget_fallback(
+        &self,
+        uid: &str,
+        cookie: &str,
+        cn_endpoint: &str,
+        os_endpoint: &str,
+        cn_widget_endpoint: &str,
+        os_widget_endpoint: &str,
+    ) -> AppResult<DailyNote> {
+        match self.fetch_from(uid, cookie, cn_endpoint, os_endpoint) {
+            Ok(note) => Ok(note),
+            Err(e) => {
+                if !is_risk_or_captcha(&e) {
+                    return Err(e);
+                }
+                match self.fetch_widget_fallback(
+                    uid,
+                    cookie,
+                    cn_widget_endpoint,
+                    os_widget_endpoint,
+                ) {
+                    Ok(note) => Ok(note),
+                    Err(_) => Err(e),
+                }
+            }
+        }
+    }
+
+    fn fetch_widget_fallback(
+        &self,
+        uid: &str,
+        cookie: &str,
+        cn_widget_endpoint: &str,
+        os_widget_endpoint: &str,
+    ) -> AppResult<DailyNote> {
+        let uid = uid.trim();
+        let region = server_region(uid)
+            .ok_or_else(|| AppError::InvalidInput("无法根据 UID 判断服务器区域".into()))?;
+        let oversea = is_oversea_uid(uid);
+        let kv = crate::hoyolab::parse_cookie_kv(cookie);
+
+        if oversea {
+            let lt = kv
+                .get("ltoken_v2")
+                .or_else(|| kv.get("ltoken"))
+                .cloned()
+                .unwrap_or_default();
+            let ltuid = kv
+                .get("ltuid_v2")
+                .or_else(|| kv.get("ltuid"))
+                .or_else(|| kv.get("account_id_v2"))
+                .cloned()
+                .unwrap_or_default();
+            let ltmid = kv
+                .get("ltmid_v2")
+                .or_else(|| kv.get("mid"))
+                .cloned()
+                .unwrap_or_default();
+            let os_cookie = format!(
+                "ltuid_v2={ltuid}; account_id_v2={ltuid}; ltoken_v2={lt}; ltmid_v2={ltmid}"
+            );
+            let query = format!("role_id={uid}&server={region}");
+            let url = format!("{os_widget_endpoint}?{query}");
+            let t = Utc::now().timestamp();
+            let r = random_ds_r();
+            let ds = compute_ds_v2(OS_SALT_X4, t, &r, "", &query);
+            let (device_id, device_fp) = crate::hoyolab::resolve_device_pair("", "", &url);
+            let mut req = self
+                .client
+                .get(&url)
+                .header("DS", ds)
+                .header("Cookie", os_cookie)
+                .header(
+                    "User-Agent",
+                    format!("Mozilla/5.0 (Linux; Android 13) Mobile miHoYoBBSOversea/{OS_VERSION}"),
+                )
+                .header("x-rpc-app_version", OS_VERSION)
+                .header("x-rpc-client_type", "2")
+                .header("x-rpc-device_id", &device_id)
+                .header("Origin", "https://act.hoyolab.com")
+                .header("Referer", "https://act.hoyolab.com/");
+            if !device_fp.is_empty() {
+                req = req.header("x-rpc-device_fp", &device_fp);
+            }
+            return Self::parse_note_response(req.send()?, uid, true);
+        }
+
+        let stoken = kv.get("stoken").map(|s| s.trim()).unwrap_or("");
+        if stoken.is_empty() {
+            return Err(AppError::InvalidInput(
+                "备用小组件便笺接口需要 Cookie 包含 stoken".into(),
+            ));
+        }
+        let stuid = kv
+            .get("stuid")
+            .or_else(|| kv.get("account_id_v2"))
+            .or_else(|| kv.get("account_id"))
+            .map(|s| s.trim())
+            .unwrap_or("");
+        let mid = kv
+            .get("mid")
+            .or_else(|| kv.get("account_mid_v2"))
+            .map(|s| s.trim())
+            .unwrap_or("");
+        let st_cookie = format!("stuid={stuid}; mid={mid}; stoken={stoken}");
+
+        let query = "game_id=2";
+        let url = format!("{cn_widget_endpoint}?{query}");
+        let t = Utc::now().timestamp();
+        let r = random_ds_r();
+        let ds = compute_ds_v2(CN_SALT_X6, t, &r, "", query);
+        let (device_id, device_fp) = crate::hoyolab::resolve_device_pair("", "", &url);
+        let mut req = self
+            .client
+            .get(&url)
+            .header("DS", ds)
+            .header("Cookie", st_cookie)
+            .header(
+                "User-Agent",
+                format!("Mozilla/5.0 (Linux; Android 13) Mobile miHoYoBBS/{CN_VERSION}"),
+            )
+            .header("x-rpc-app_version", CN_VERSION)
+            .header("x-rpc-client_type", "2")
+            .header("x-rpc-device_id", &device_id)
+            .header("Referer", "https://app.mihoyo.com/");
+        if !device_fp.is_empty() {
+            req = req.header("x-rpc-device_fp", &device_fp);
+        }
+        Self::parse_note_response(req.send()?, uid, true)
     }
 
     /// 与 `fetch` 相同的请求头与 DS v2 签名逻辑，可指定自定义端点（供本地模拟服务器测试真实 HTTP 契约）。
@@ -264,24 +414,45 @@ impl DailyNoteClient {
         let r = random_ds_r();
         let ds = compute_ds_v2(salt, t, &r, "", &query);
         let url = format!("{endpoint}?{query}");
+        let fallback_did = crate::hoyolab::new_ephemeral_device_id();
+        let cookie_fp = crate::hoyolab::extract_cookie_device_fp(cookie).unwrap_or_default();
+        let (device_id, device_fp) =
+            crate::hoyolab::resolve_device_pair(&fallback_did, &cookie_fp, &url);
+        let cookie_filtered =
+            crate::hoyolab::filter_cookie_by_type(cookie, crate::hoyolab::CookieType::Cookie);
+        let cookie_header = if cookie_filtered.is_empty() {
+            cookie.trim()
+        } else {
+            cookie_filtered.as_str()
+        };
 
         let mut req = self
             .client
             .get(&url)
             .header("DS", ds)
-            .header("Cookie", cookie.trim())
+            .header("Cookie", cookie_header)
             .header("User-Agent", ua)
             .header("x-rpc-app_version", version)
             .header("x-rpc-client_type", "5")
-            .header("x-rpc-device_id", &self.device_id)
+            .header("x-rpc-device_id", &device_id)
             .header("x-rpc-language", "zh-cn");
+        if !device_fp.is_empty() {
+            req = req.header("x-rpc-device_fp", &device_fp);
+        }
         if !oversea {
             req = req
                 .header("Referer", "https://webstatic.mihoyo.com")
                 .header("x-rpc-tool_verison", "v5.0.1-ys");
         }
 
-        let resp = req.send()?;
+        Self::parse_note_response(req.send()?, uid, false)
+    }
+
+    fn parse_note_response(
+        resp: reqwest::blocking::Response,
+        uid: &str,
+        partial: bool,
+    ) -> AppResult<DailyNote> {
         let status = resp.status();
         let json: Value = resp.json().map_err(|e| {
             AppError::Network(format!("服务器返回了非 JSON 内容（HTTP {status}）：{e}"))
@@ -297,6 +468,7 @@ impl DailyNoteClient {
                 1034 => "触发安全验证（Geetest），请在浏览器登录米游社过一下验证码或稍后重试",
                 -100 => "Cookie 无效或未登录，请重新获取完整 Cookie（需含 cookie_token_v2 / account_mid_v2）",
                 10001 | 10103 => "账号未绑定该 UID 角色，请确认 UID 与 Cookie 属于同一账号",
+                5003 => "战绩风控限制：当前账号、设备或网络存在风险，实时便笺暂不可用；可在浏览器/App 打开米游社实时便笺完成一次验证，并建议直连网络后重试",
                 _ => "查询失败",
             };
             return Err(AppError::Api {
@@ -304,8 +476,20 @@ impl DailyNoteClient {
                 msg: format!("{message}（{hint}）"),
             });
         }
-        parse_daily_note(&json["data"], uid)
+        let mut note = parse_daily_note(&json["data"], uid)?;
+        note.partial = partial;
+        Ok(note)
     }
+}
+
+fn is_risk_or_captcha(e: &AppError) -> bool {
+    matches!(
+        e,
+        AppError::Api {
+            code: 5003 | 1034,
+            ..
+        }
+    )
 }
 
 pub fn parse_daily_note(data: &Value, uid: &str) -> AppResult<DailyNote> {
@@ -383,5 +567,6 @@ pub fn parse_daily_note(data: &Value, uid: &str) -> AppResult<DailyNote> {
         },
         expeditions,
         is_demo: false,
+        partial: false,
     })
 }

@@ -14,6 +14,13 @@ use snap_ana::storage::Database;
 use snap_ana::ui::{HutaoApp, Page};
 
 fn make_harness() -> (Harness<HutaoApp>, tempfile::TempDir, tempfile::TempDir) {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let dir =
+            std::env::temp_dir().join(format!("snap-ana-settings-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok();
+        std::env::set_var("SNAP_HUTAO_DATA_DIR", &dir);
+    });
     let db_dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(&db_dir.path().join("ui.sqlite")).unwrap());
     let shortcut_dir = tempfile::tempdir().unwrap();

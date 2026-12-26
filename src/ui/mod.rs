@@ -1035,8 +1035,16 @@ impl HutaoApp {
                     match res {
                         Ok(p) => {
                             if !quiet {
-                                ui.toast(format_args!("账号 {} 信息已加载", p.nickname))
-                                    .success();
+                                if p.stats_unavailable {
+                                    ui.toast(format_args!("账号 {} 基础信息已加载", p.nickname))
+                                        .description(
+                                            "米游社战绩接口返回 5003 风控限制，成就/探索统计暂缺；昵称与等级已正常载入。",
+                                        )
+                                        .warning();
+                                } else {
+                                    ui.toast(format_args!("账号 {} 信息已加载", p.nickname))
+                                        .success();
+                                }
                             }
                             self.player_profile = Some(p);
                         }
@@ -1185,15 +1193,22 @@ impl HutaoApp {
                         Ok(p) => {
                             self.player_profile = Some(p.clone());
                             self.qr_stage = QrStage::Succeeded;
-                            self.qr_status_text = format!(
-                                "登录成功！已填入 {} 的账号凭据{}。",
-                                p.nickname,
-                                if self.settings.remember_cookie {
-                                    "并保存到本机"
-                                } else {
-                                    "（仅本次运行有效，未勾选本机保存）"
-                                }
-                            );
+                            self.qr_status_text = if p.stats_unavailable {
+                                format!(
+                                    "凭据已获取并填入（{}，UID {uid}）。米游社战绩接口返回 5003 风控限制，成就/探索统计暂缺，昵称与等级已载入；可在浏览器/App 过验证并直连网络后重试。",
+                                    p.nickname
+                                )
+                            } else {
+                                format!(
+                                    "登录成功！已填入 {} 的账号凭据{}。",
+                                    p.nickname,
+                                    if self.settings.remember_cookie {
+                                        "并保存到本机"
+                                    } else {
+                                        "（仅本次运行有效，未勾选本机保存）"
+                                    }
+                                )
+                            };
                             self.home_auto_loaded_for = None;
                             self.home_auto_error = None;
                             self.save_settings();
@@ -1275,6 +1290,13 @@ impl HutaoApp {
                                     .description(w)
                                     .warning()
                                     .duration(Duration::from_secs(8));
+                            } else if p.stats_unavailable {
+                                self.manual_hint = format!(
+                                    "已登录 {}（UID {}），已加载昵称与等级。米游社战绩接口返回 5003 风控限制，成就/探索统计暂缺；可稍后在浏览器/App 过验证并直连网络后重试。",
+                                    p.nickname, p.uid
+                                );
+                                ui.toast(format_args!("基础资料已加载：{}", p.nickname))
+                                    .warning();
                             } else {
                                 self.manual_hint = format!(
                                     "登录成功！已加载 {}（UID {}）的账号数据。",
@@ -2467,10 +2489,17 @@ impl HutaoApp {
     ) {
         let has_cookie = !self.settings.cookie.trim().is_empty();
         let summary: Option<String> = self.player_profile.as_ref().map(|p| {
-            format!(
-                "{} · UID {} · 冒险等阶 {} · 成就 {}",
-                p.nickname, p.uid, p.level, p.achievement_count
-            )
+            if p.stats_unavailable {
+                format!(
+                    "{} · UID {} · 冒险等阶 {} · 成就统计暂缺（5003 风控）",
+                    p.nickname, p.uid, p.level
+                )
+            } else {
+                format!(
+                    "{} · UID {} · 冒险等阶 {} · 成就 {}",
+                    p.nickname, p.uid, p.level, p.achievement_count
+                )
+            }
         });
         let cred_line = if has_cookie {
             let save_note = if self.settings.remember_cookie {

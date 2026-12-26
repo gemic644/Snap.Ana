@@ -54,6 +54,8 @@ pub struct HoyolabAccount {
     pub is_oversea: bool,
     pub device_id: String,
     pub timeout_secs: u64,
+    /// 非空时在请求中携带 `x-rpc-device_fp`（由 `with_device_fp` 或自动持久化逻辑填充）。
+    pub device_fp: String,
 }
 
 impl HoyolabAccount {
@@ -65,13 +67,26 @@ impl HoyolabAccount {
             )));
         }
         let is_oversea = is_oversea_uid(&uid);
+        let device_id = stored_device_id().unwrap_or_else(new_uuid_v4);
         Ok(Self {
             uid,
             cookie: cookie.into().trim().to_string(),
             is_oversea,
-            device_id: format!("{:032x}", rand::thread_rng().gen::<u128>()),
+            device_id,
+            device_fp: String::new(),
             timeout_secs: 25,
         })
+    }
+
+    /// 指定固定的 `device_id` / `device_fp`（不读写本地缓存），供测试与扫码会话绑定使用。
+    pub fn with_device_info(
+        mut self,
+        device_id: impl Into<String>,
+        device_fp: impl Into<String>,
+    ) -> Self {
+        self.device_id = device_id.into();
+        self.device_fp = device_fp.into();
+        self
     }
 
     pub fn region(&self) -> &'static str {
@@ -97,11 +112,12 @@ impl HoyolabAccount {
             .map_err(AppError::from)
     }
 
-    fn base_request(
+    fn prepare_request(
         &self,
         client: &reqwest::blocking::Client,
         method: reqwest::Method,
         url: &str,
+        ctype: CookieType,
     ) -> reqwest::blocking::RequestBuilder {
         let (ua, ver, ref_url) = if self.is_oversea {
             (
@@ -116,16 +132,27 @@ impl HoyolabAccount {
                 "https://webstatic.mihoyo.com",
             )
         };
+        let cookie_fp = extract_cookie_device_fp(&self.cookie).unwrap_or_default();
+        let explicit_fp = if !self.device_fp.is_empty() {
+            self.device_fp.as_str()
+        } else {
+            cookie_fp.as_str()
+        };
+        let (device_id, device_fp) = resolve_device_pair(&self.device_id, explicit_fp, url);
+        let cookie = filter_cookie_by_type(&self.cookie, ctype);
         let mut rb = client
             .request(method, url)
             .header("User-Agent", ua)
             .header("Accept", "application/json")
             .header("x-rpc-app_version", ver)
             .header("x-rpc-client_type", "5")
-            .header("x-rpc-device_id", &self.device_id)
+            .header("x-rpc-device_id", &device_id)
             .header("x-rpc-language", "zh-cn");
-        if !self.cookie.is_empty() {
-            rb = rb.header("Cookie", &self.cookie);
+        if !cookie.is_empty() {
+            rb = rb.header("Cookie", cookie);
+        }
+        if !device_fp.is_empty() {
+            rb = rb.header("x-rpc-device_fp", device_fp);
         }
         if !self.is_oversea {
             rb = rb
@@ -151,6 +178,9 @@ impl HoyolabAccount {
                 -1 | -110 => "（请求参数错误，请检查 UID 与服务器区域是否匹配）",
                 10103 | 10001 => "（UID 未绑定该账号或角色信息未公开）",
                 -10001 | -5003 => "（本月/今日已领取或次数已用完）",
+                5003 => {
+                    "（战绩风控限制：当前账号、设备或网络存在风险，该接口暂不提供数据；可在浏览器/App 打开米游社战绩或实时便笺完成一次验证，并建议直连网络后重试）"
+                }
                 _ => "",
             };
             return Err(AppError::Api {
@@ -180,7 +210,7 @@ impl HoyolabAccount {
         let r = random_ds_r_num();
         let ds = compute_ds_v2(salt, t, &r, "", raw_query);
         let resp = self
-            .base_request(client, reqwest::Method::GET, url)
+            .prepare_request(client, reqwest::Method::GET, url, CookieType::Cookie)
             .header("DS", ds)
             .send()?;
         let json: Value = resp.json()?;
@@ -215,7 +245,7 @@ impl HoyolabAccount {
         let r = random_ds_r_num();
         let ds = compute_ds_v2(salt, t, &r, &body_str, raw_query);
         let mut rb = self
-            .base_request(client, reqwest::Method::POST, url)
+            .prepare_request(client, reqwest::Method::POST, url, CookieType::Cookie)
             .header("DS", ds)
             .header("Content-Type", "application/json")
             .body(body_str);
@@ -358,13 +388,25 @@ impl HoyolabAccount {
                 let t = Utc::now().timestamp();
                 let r = random_ds_r_chars();
                 let ds = compute_ds_v1("24cf11fb14a84f0683e7cadf7c788ba2", t, &r);
-                let resp = self
-                    .base_request(&client, reqwest::Method::GET, url)
+                let (device_id, device_fp) =
+                    resolve_device_pair(&self.device_id, &self.device_fp, url);
+                let mut rb = client
+                    .request(reqwest::Method::GET, url)
                     .header("Cookie", st_cookie)
                     .header("DS", ds)
+                    .header(
+                        "User-Agent",
+                        format!("Mozilla/5.0 (Linux; Android 13) Mobile miHoYoBBS/{CN_VERSION}"),
+                    )
+                    .header("Accept", "application/json")
+                    .header("x-rpc-app_version", CN_VERSION)
                     .header("x-rpc-client_type", "2")
-                    .header("Referer", "https://app.mihoyo.com")
-                    .send()?;
+                    .header("x-rpc-device_id", device_id)
+                    .header("Referer", "https://app.mihoyo.com");
+                if !device_fp.is_empty() {
+                    rb = rb.header("x-rpc-device_fp", device_fp);
+                }
+                let resp = rb.send()?;
                 let json: Value = resp.json()?;
                 if let Ok(roles) = Self::parse_game_roles(json, Some("hk4e_cn")) {
                     if !roles.is_empty() {
@@ -380,7 +422,7 @@ impl HoyolabAccount {
             "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie?game_biz=hk4e_cn"
         };
         let resp = self
-            .base_request(&client, reqwest::Method::GET, url)
+            .prepare_request(&client, reqwest::Method::GET, url, CookieType::LToken)
             .send()?;
         let json: Value = resp.json()?;
         Self::parse_game_roles(json, None)
@@ -506,6 +548,86 @@ fn extract_cookie_tokens(cookie: &str) -> String {
     }
 }
 
+/// 对应原版 `CookieType` 标志位，用于按接口需要过滤发送的 Cookie 字段，避免把 `stoken` 泄漏给战绩接口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CookieType {
+    CookieToken,
+    LToken,
+    SToken,
+    Cookie,
+    All,
+}
+
+/// 按 `CookieType` 从原始 Cookie 中白名单挑选字段拼接（对齐原版 `SetUserCookieAndFpHeader`）：
+/// - `CookieToken`：`cookie_token` / `cookie_token_v2` / `account_id` / `account_id_v2` / `account_mid_v2`
+/// - `LToken`：`ltoken_v2`（或 `ltoken`）/ `ltuid_v2` / `ltmid_v2`（及 v1 `ltuid` / `ltoken` / `mid`）
+/// - `SToken`：`stoken` / `stuid` / `mid`
+/// - `Cookie`：CookieToken + LToken 两组（国服战绩 GameRecord 接口标准用法，不含 stoken）
+pub fn filter_cookie_by_type(cookie: &str, ctype: CookieType) -> String {
+    const CT_KEYS: &[&str] = &[
+        "cookie_token",
+        "cookie_token_v2",
+        "account_id",
+        "account_id_v2",
+        "account_mid_v2",
+    ];
+    const LT_KEYS: &[&str] = &[
+        "ltoken_v2",
+        "ltoken",
+        "ltuid_v2",
+        "ltmid_v2",
+        "ltuid",
+        "mid",
+        "account_id_v2",
+        "account_id",
+    ];
+    const ST_KEYS: &[&str] = &["stoken", "stuid", "mid"];
+
+    let allowed: &[&str] = match ctype {
+        CookieType::CookieToken => CT_KEYS,
+        CookieType::LToken => LT_KEYS,
+        CookieType::SToken => ST_KEYS,
+        CookieType::Cookie => &[
+            "cookie_token",
+            "cookie_token_v2",
+            "account_id",
+            "account_id_v2",
+            "account_mid_v2",
+            "ltoken_v2",
+            "ltoken",
+            "ltuid_v2",
+            "ltmid_v2",
+            "ltuid",
+            "mid",
+        ],
+        CookieType::All => return cookie.trim().to_string(),
+    };
+
+    let mut parts = Vec::new();
+    for kv in cookie.split([';', '\r', '\n']) {
+        let kv = kv.trim();
+        if let Some((k, v)) = kv.split_once('=') {
+            let k = k.trim();
+            let v = v.trim();
+            if allowed.contains(&k) && !v.is_empty() {
+                parts.push(format!("{k}={v}"));
+            }
+        }
+    }
+    parts.join("; ")
+}
+
+/// 从用户 Cookie 字符串中提取官方网页/App 自带的设备指纹（`DEVICEFP`），对齐原版 `InputCookie`。
+pub fn extract_cookie_device_fp(cookie: &str) -> Option<String> {
+    let kv = parse_cookie_kv(cookie);
+    for key in ["DEVICEFP", "device_fp"] {
+        if let Some(v) = kv.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInAction {
     Info,
@@ -536,6 +658,300 @@ fn extract_single(cookie: &str, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn new_uuid_v4() -> String {
+    let mut b = rand::thread_rng().gen::<[u8; 16]>();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+pub fn new_ephemeral_device_id() -> String {
+    new_uuid_v4()
+}
+
+fn device_identity_path() -> std::path::PathBuf {
+    crate::storage::default_data_dir().join("device_identity.json")
+}
+
+fn device_fp_cache_path() -> std::path::PathBuf {
+    crate::storage::default_data_dir().join("device_fp.json")
+}
+
+fn is_valid_device_uuid(s: &str) -> bool {
+    s.len() == 36 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+fn is_valid_android_id(s: &str) -> bool {
+    s.len() == 16 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 持久化的本机设备身份 `(device_id(UUID), android_id(16位hex))`，首次生成后落盘复用。
+pub fn persistent_device_identity() -> (String, String) {
+    let path = device_identity_path();
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            let did = v.get("device_id").and_then(|x| x.as_str()).unwrap_or("");
+            let aid = v.get("android_id").and_then(|x| x.as_str()).unwrap_or("");
+            if is_valid_device_uuid(did) && is_valid_android_id(aid) {
+                return (did.to_string(), aid.to_string());
+            }
+        }
+    }
+    let did = new_uuid_v4();
+    let aid = format!("{:016X}", rand::thread_rng().gen::<u64>());
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(
+        &path,
+        serde_json::json!({ "device_id": did, "android_id": aid }).to_string(),
+    );
+    (did, aid)
+}
+
+/// 读取已持久化的 `device_id`（只读，不落盘）；不存在时返回 None。
+pub fn stored_device_id() -> Option<String> {
+    let raw = std::fs::read_to_string(device_identity_path()).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let did = v.get("device_id").and_then(|x| x.as_str()).unwrap_or("");
+    if is_valid_device_uuid(did) {
+        Some(did.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn persistent_device_id() -> String {
+    persistent_device_identity().0
+}
+
+fn load_cached_device_fp_for(device_id: &str) -> String {
+    let Ok(raw) = std::fs::read_to_string(device_fp_cache_path()) else {
+        return String::new();
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+        return String::new();
+    };
+    let cached_did = v.get("device_id").and_then(|x| x.as_str()).unwrap_or("");
+    let fetched_at = v.get("fetched_at").and_then(|x| x.as_i64()).unwrap_or(0);
+    let fp = v.get("device_fp").and_then(|x| x.as_str()).unwrap_or("");
+    let now = Utc::now().timestamp();
+    // 指纹与申请时的设备 ID 绑定，有效期 7 天（对齐原版 FingerprintLastUpdateTime）
+    if !fp.is_empty()
+        && cached_did == device_id
+        && now >= fetched_at
+        && now - fetched_at < 7 * 86_400
+    {
+        fp.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn save_cached_device_fp(device_id: &str, fp: &str) {
+    let path = device_fp_cache_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = serde_json::json!({
+        "device_id": device_id,
+        "device_fp": fp,
+        "fetched_at": Utc::now().timestamp(),
+    });
+    let _ = std::fs::write(path, body.to_string());
+}
+
+/// 请求 `public-data-api.mihoyo.com/device-fp/api/getFp` 获取设备指纹。
+pub fn request_device_fp(device_id: &str, android_id: &str) -> AppResult<String> {
+    request_device_fp_at(
+        "https://public-data-api.mihoyo.com/device-fp/api/getFp",
+        device_id,
+        android_id,
+    )
+}
+
+pub fn request_device_fp_at(
+    endpoint: &str,
+    device_id: &str,
+    android_id: &str,
+) -> AppResult<String> {
+    let now_ms = Utc::now().timestamp_millis();
+    let oaid = format!("{:016x}", rand::thread_rng().gen::<u64>());
+    let vaid = format!("{:016x}", rand::thread_rng().gen::<u64>());
+    let aaid = new_uuid_v4();
+    let mut ext = std::collections::BTreeMap::new();
+    macro_rules! kv {
+        ($k:expr, $v:expr) => {
+            ext.insert($k.to_string(), serde_json::json!($v));
+        };
+    }
+    kv!("androidId", android_id);
+    kv!("serialNumber", "unknown");
+    kv!("board", "alioth");
+    kv!("brand", "Xiaomi");
+    kv!("hardware", "qcom");
+    kv!("cpuType", "arm64-v8a");
+    kv!("deviceType", "alioth");
+    kv!("display", "M2012K11AC_14.0.9.0.SKHCNXM");
+    kv!("hostname", "c5-miui-ota-bd102.bj");
+    kv!("manufacturer", "Xiaomi");
+    kv!("productName", "alioth");
+    kv!("model", "M2012K11AC");
+    kv!(
+        "deviceInfo",
+        format!("Xiaomi/alioth/alioth:13/RKQ1.211001.001/{now_ms}:user/release-keys")
+    );
+    kv!("sdkVersion", "33");
+    kv!("osVersion", "13");
+    kv!("devId", "REL");
+    kv!("buildTags", "release-keys");
+    kv!("buildType", "user");
+    kv!("buildUser", "builder");
+    kv!("buildTime", "1688455751000");
+    kv!("screenSize", "1080x2400");
+    kv!("romCapacity", "256");
+    kv!("ramCapacity", "7639");
+    kv!("appMemory", "512");
+    kv!("isTablet", 0);
+    kv!("simState", 5);
+    kv!("ui_mode", "UI_MODE_TYPE_NORMAL");
+    kv!("sdCapacity", 251465);
+    kv!("hasKeyboard", 0);
+    kv!("appInstallTimeDiff", now_ms - 90 * 86_400_000i64);
+    kv!("appUpdateTimeDiff", now_ms - 20 * 86_400_000i64);
+    kv!("deviceName", "M2012K11AC");
+    kv!("oaid", oaid);
+    kv!("vaid", vaid);
+    kv!("aaid", aaid);
+    kv!("vendor", "China Mobile");
+    kv!("packageName", "com.mihoyo.hyperion");
+    kv!("packageVersion", CN_VERSION);
+    kv!("networkType", "WiFi");
+    kv!("romRemain", "128");
+    kv!("ramRemain", "3245");
+    kv!("accelerometer", "0.125x0.031x9.807");
+    kv!("magnetometer", "21.31x-12.08x39.42");
+    kv!("gyroscope", "0.012x-0.021x0.008");
+    kv!("sdRemain", 132800);
+    kv!("ringMode", 2);
+    kv!("isAirMode", 0);
+    kv!("batteryStatus", 78);
+    kv!("chargeStatus", 0);
+    kv!("isRoot", 0);
+    kv!("debugStatus", 0);
+    kv!("proxyStatus", 0);
+    kv!("emulatorStatus", 0);
+    kv!("isMockLocation", 0);
+    let ext_fields = Value::Object(ext.into_iter().collect());
+    let init_fp = format!(
+        "{:013x}",
+        rand::thread_rng().gen::<u64>() & 0x1F_FFFF_FFFF_FFFF
+    );
+    let body = serde_json::json!({
+        "device_id": android_id,
+        "seed_id": new_uuid_v4(),
+        "seed_time": now_ms.to_string(),
+        "platform": "2",
+        "device_fp": init_fp,
+        "app_name": "bbs_cn",
+        "bbs_device_id": device_id,
+        "ext_fields": ext_fields.to_string(),
+    });
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let resp: Value = client
+        .post(endpoint)
+        .header("Content-Type", "application/json")
+        .header("User-Agent", "okhttp/3.12.1")
+        .body(body.to_string())
+        .send()?
+        .json()?;
+    let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let retcode = resp.get("retcode").and_then(|v| v.as_i64()).unwrap_or(0);
+    let fp = resp
+        .get("data")
+        .and_then(|d| d.get("device_fp"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if (code != 200 && retcode != 0) || fp.is_empty() {
+        return Err(AppError::Parse(format!(
+            "获取设备指纹失败（code={code}）：{}",
+            resp.get("message")
+                .or_else(|| resp.get("msg"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("未知错误")
+        )));
+    }
+    Ok(fp)
+}
+
+static FP_MINT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn is_loopback_url(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str().map(|h| {
+                h.eq_ignore_ascii_case("localhost")
+                    || h == "127.0.0.1"
+                    || h == "::1"
+                    || h == "[::1]"
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// 为请求准备配对的 `(x-rpc-device_id, device_fp)`：
+/// - 本地回环地址（模拟测试服务器）原样使用调用方传入值，不读写磁盘；
+/// - 真实米游社服务器使用本机持久化的 `device_id` 配对 7 天内有效的指纹缓存；缓存缺失时在互斥锁内申请并落盘。
+pub fn resolve_device_pair(
+    explicit_did: &str,
+    explicit_fp: &str,
+    target_url: &str,
+) -> (String, String) {
+    if is_loopback_url(target_url) {
+        return (explicit_did.to_string(), explicit_fp.to_string());
+    }
+    // 显式指定或 Cookie 自带的指纹（优先级最高，且与 cookie 中的设备指纹匹配）直接采用
+    if !explicit_fp.is_empty() {
+        let did = stored_device_id().unwrap_or_else(|| explicit_did.to_string());
+        let did = if did.is_empty() { new_uuid_v4() } else { did };
+        return (did, explicit_fp.to_string());
+    }
+    if let Some(stored) = stored_device_id() {
+        let cached = load_cached_device_fp_for(&stored);
+        if !cached.is_empty() {
+            return (stored, cached);
+        }
+    }
+    let _guard = FP_MINT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (did, aid) = persistent_device_identity();
+    let cached = load_cached_device_fp_for(&did);
+    if !cached.is_empty() {
+        return (did, cached);
+    }
+    match request_device_fp(&did, &aid) {
+        Ok(fp) => {
+            save_cached_device_fp(&did, &fp);
+            (did, fp)
+        }
+        Err(_) if !explicit_fp.is_empty() => (explicit_did.to_string(), explicit_fp.to_string()),
+        Err(_) => (did, String::new()),
+    }
 }
 
 /// 用当前登录 Cookie 中的 `stoken` 向米哈游 Passport 换取 `login_auth_ticket`（对应原版 `HoyoPlayPassportClient.CreateAuthTicketAsync`）。
