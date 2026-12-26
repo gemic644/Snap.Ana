@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpui::Waker;
 
@@ -26,6 +26,8 @@ pub enum TaskEvent {
         quiet: bool,
     },
     GameLaunched(AppResult<u32>),
+    /// 自动注入已找到新启动的游戏，但注入失败（与手动注入失败区分提示，不覆盖手动注入状态）
+    AutoInjectFailed(String),
     UigfImported(AppResult<(usize, String, usize)>),
     UigfExported(AppResult<usize>),
 
@@ -128,6 +130,8 @@ pub struct TaskBridge {
     tx: mpsc::Sender<TaskEvent>,
     rx: mpsc::Receiver<TaskEvent>,
     injection_session: Arc<Mutex<Option<Arc<InjectionSession>>>>,
+    auto_inject_shared: Arc<crate::injector::auto::AutoInjectShared>,
+    auto_monitor_started: Arc<AtomicBool>,
 }
 
 impl Default for TaskBridge {
@@ -143,7 +147,71 @@ impl TaskBridge {
             tx,
             rx,
             injection_session: Arc::new(Mutex::new(None)),
+            auto_inject_shared: Arc::new(crate::injector::auto::AutoInjectShared::new(
+                LaunchConfig::default(),
+                UnlockerOptions::default(),
+            )),
+            auto_monitor_started: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// 同步最新启动/注入配置给自动注入监控；首次提供 `waker` 时启动独立监控线程（仅一次）。
+    pub fn sync_auto_inject(
+        &self,
+        launch_cfg: &LaunchConfig,
+        unlocker_cfg: &UnlockerOptions,
+        waker: Option<Waker>,
+    ) {
+        self.auto_inject_shared.sync_from(launch_cfg, unlocker_cfg);
+        if let Some(w) = waker {
+            if let Ok(mut slot) = self.auto_inject_shared.waker.lock() {
+                *slot = Some(w);
+            }
+        }
+        // 仅在自动注入开关开启时才拉起常驻监控线程（幂等），避免默认关闭状态下产生后台轮询
+        if unlocker_cfg.enabled && unlocker_cfg.auto_inject_on_game_start {
+            self.start_auto_inject_monitor(Duration::from_millis(500));
+        }
+    }
+
+    /// 供测试访问自动注入监控内部状态（如注入受控 PID 列表、调整预热时长）。
+    #[doc(hidden)]
+    pub fn auto_inject_shared(&self) -> Arc<crate::injector::auto::AutoInjectShared> {
+        Arc::clone(&self.auto_inject_shared)
+    }
+
+    /// 启动常驻监控循环（内部按开关状态决定是否动作；若循环已在运行则幂等返回）。
+    pub fn start_auto_inject_monitor(&self, interval: Duration) {
+        if self.auto_monitor_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        crate::injector::auto::monitor_loop_spawn(
+            Arc::downgrade(&self.auto_inject_shared),
+            Arc::downgrade(&self.injection_session),
+            self.tx.clone(),
+            interval,
+        );
+    }
+
+    /// 立即触发一次自动注入判定与异步附加（测试用）。
+    #[doc(hidden)]
+    pub fn poll_auto_inject_once(&self) -> Option<u32> {
+        crate::injector::auto::poll_and_spawn(
+            &self.auto_inject_shared,
+            &self.injection_session,
+            &self.tx,
+            Instant::now(),
+        )
+    }
+
+    /// 只跑纯内存决策（不触发异步注入），测试会话占用/抑制状态用。
+    #[doc(hidden)]
+    pub fn poll_auto_inject_decision_only(&self) -> Option<u32> {
+        crate::injector::auto::poll_once(
+            &self.auto_inject_shared,
+            &self.injection_session,
+            Instant::now(),
+        )
     }
 
     pub fn drain(&self) -> Vec<TaskEvent> {
@@ -692,27 +760,27 @@ impl TaskBridge {
     ) {
         let tx = self.tx.clone();
         let holder = Arc::clone(&self.injection_session);
+        self.auto_inject_shared
+            .manual_inject_busy
+            .store(true, Ordering::Release);
+        let shared = Arc::clone(&self.auto_inject_shared);
         std::thread::spawn(move || {
-            if !attach_running {
-                if let Err(e) =
-                    crate::launcher::prepare_launch_config(&mut launch_cfg, &hoyolab_cookie)
-                {
-                    let _ = tx.send(TaskEvent::InjectionStarted(Err(e)));
-                    waker.wake();
-                    return;
+            let res = (|| {
+                if !attach_running {
+                    crate::launcher::prepare_launch_config(&mut launch_cfg, &hoyolab_cookie)?;
                 }
-            }
-            if let Ok(mut guard) = holder.lock() {
-                if let Some(old) = guard.take() {
-                    old.stop();
+                if let Ok(mut guard) = holder.lock() {
+                    if let Some(old) = guard.take() {
+                        old.stop();
+                    }
                 }
-            }
-            match InjectionSession::start(launch_cfg, unlocker_cfg, attach_running) {
+                InjectionSession::start(launch_cfg, unlocker_cfg, attach_running, None)
+            })();
+            shared.manual_inject_busy.store(false, Ordering::Release);
+            match res {
                 Ok(session) => {
-                    let msg = format!(
-                        "已注入游戏进程 PID {}，共享内存配置下发已启动",
-                        session.process_id()
-                    );
+                    let pid = session.process_id();
+                    let msg = format!("已注入游戏进程 PID {pid}，共享内存配置下发已启动");
                     if let Ok(mut guard) = holder.lock() {
                         *guard = Some(session);
                     }
@@ -729,8 +797,18 @@ impl TaskBridge {
     pub fn stop_injection(&self) {
         if let Ok(mut guard) = self.injection_session.lock() {
             if let Some(session) = guard.take() {
+                // 用户手动停止后，本次该游戏进程不再被自动注入拉回（除非游戏重启或重新开启自动注入开关）
+                self.auto_inject_shared.mark_handled(session.process_id());
                 session.stop();
             }
+        }
+    }
+
+    /// 供测试放置一个不触碰进程或共享内存的会话占位，验证会话生命周期与停止逻辑。
+    #[doc(hidden)]
+    pub fn set_current_session_for_test(&self, pid: u32) {
+        if let Ok(mut guard) = self.injection_session.lock() {
+            *guard = Some(InjectionSession::in_memory_stub_for_test(pid));
         }
     }
 

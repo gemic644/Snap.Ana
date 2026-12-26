@@ -425,3 +425,101 @@ fn inline_number_box_supports_clear_and_keyboard_input() {
     t.settle();
     assert_eq!(t.h.app.unlocker_options.target_fps, 240);
 }
+
+#[test]
+fn launch_top_banner_has_outer_margin_aligned_with_content() {
+    let mut t = LaunchHarness::with_settings(AppSettings::default());
+    t.h.click(Role::Link, "启动游戏");
+    t.settle();
+
+    // 横幅卡片内边距 px(16)，下方内容区容器外边距 px(16) 且卡片默认内边距同为 16：
+    // 「游戏选项」标签左缘应与下方首列卡片内紧贴左边距的标签文本左缘对齐（误差 <= 2px，无障碍框 focus 内缩），
+    // 且与侧边栏右缘（展开宽 206px）保持 >= 30px 间距（16px 卡片外边距 + 16px 内边距），不再贴死侧边栏。
+    let tab_rect = t.h.get(Role::Tab, "游戏选项").rect();
+    let content_rect = t.h.get(Role::Label, "-window-mode exclusive").rect();
+    assert!(
+        tab_rect.x >= 206.0 + 30.0,
+        "顶部横幅距侧边栏过近：tab_x={} content_x={}",
+        tab_rect.x,
+        content_rect.x
+    );
+    assert!(
+        (tab_rect.x - content_rect.x).abs() <= 2.0,
+        "顶部横幅左内边距应与下方内容卡片对齐：tab_x={} content_x={}",
+        tab_rect.x,
+        content_rect.x
+    );
+    assert!(
+        tab_rect.y > 44.0,
+        "顶部横幅应位于 44px 标题栏之下：y={}",
+        tab_rect.y
+    );
+
+    // 切换三个标签，顶部横幅的位置与尺寸保持不变
+    for label in ["自定义启动", "注入选项", "游戏选项"] {
+        t.h.click(Role::Tab, label);
+        t.settle();
+        let tr = t.h.get(Role::Tab, "游戏选项").rect();
+        assert!(
+            (tr.x - tab_rect.x).abs() < 0.5 && (tr.y - tab_rect.y).abs() < 0.5,
+            "切换标签后顶部横幅位置不应跳动：expected=({},{}) got=({},{})",
+            tab_rect.x,
+            tab_rect.y,
+            tr.x,
+            tr.y
+        );
+        assert_eq!(
+            t.h.get(Role::Tab, label).node.is_selected(),
+            Some(true),
+            "标签 {label} 应被选中"
+        );
+    }
+
+    // 点击标题栏「≡」收起侧边栏（宽 206 -> 56），横幅与下方卡片应一起左移并保持相同的内边距偏移
+    t.h.click(Role::Button, "≡");
+    t.settle();
+    assert!(!t.h.app.sidebar_expanded);
+    let collapsed_tab_x = t.h.get(Role::Tab, "游戏选项").rect().x;
+    let collapsed_content_x = t.h.get(Role::Label, "-window-mode exclusive").rect().x;
+    assert!(
+        collapsed_tab_x < tab_rect.x - 100.0,
+        "收起侧边栏后横幅应随之左移：before={} after={}",
+        tab_rect.x,
+        collapsed_tab_x
+    );
+    assert!(
+        collapsed_tab_x >= 56.0 + 30.0,
+        "收起侧边栏（宽 56）后横幅仍须留 16px 外间距：tab_x={collapsed_tab_x}"
+    );
+    assert!(
+        (collapsed_tab_x - collapsed_content_x).abs() <= 2.0,
+        "收起侧边栏后横幅与下方内容仍须对齐：tab_x={collapsed_tab_x} content_x={collapsed_content_x}"
+    );
+}
+
+#[test]
+fn launch_top_banner_toolbar_does_not_overflow_at_minimum_window_size() {
+    let mut t = LaunchHarness::with_settings(AppSettings::default());
+    t.h.click(Role::Link, "启动游戏");
+    t.settle();
+
+    // 缩放到接近最小窗口尺寸（1240 x 780），验证横幅右侧工具栏不超出窗口、与左侧标签组不重叠
+    t.h.resize(1240.0, 780.0);
+    t.settle();
+
+    let tab_group_right =
+        t.h.get(Role::Tab, "注入选项").rect().x + t.h.get(Role::Tab, "注入选项").rect().w;
+    for btn in ["打开截图文件夹", "选择游戏路径", "启动游戏"] {
+        let r = t.h.get(Role::Button, btn).rect();
+        assert!(
+            r.x >= tab_group_right,
+            "窗口缩小时按钮「{btn}」不应与左侧标签重叠：btn_x={} tab_right={tab_group_right}",
+            r.x
+        );
+        assert!(
+            r.x + r.w <= 1240.0 + 1.0,
+            "窗口缩小时按钮「{btn}」不应超出窗口右边缘：right={}",
+            r.x + r.w
+        );
+    }
+}

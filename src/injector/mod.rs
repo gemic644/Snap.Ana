@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AppError, AppResult};
 use crate::launcher::LaunchConfig;
 
+pub mod auto;
+
 /// 原版约定的共享内存名称（GUID 字符串）。
 pub const ISLAND_ENV_NAME: &str = "4F3E8543-40F7-4808-82DC-21E48A6037A7";
 
@@ -184,6 +186,10 @@ impl IslandEnvironment {
 pub struct UnlockerOptions {
     /// 是否启用注入（对应原版 `IsIslandEnabled`）
     pub enabled: bool,
+    /// 游戏启动时自动注入：保持本工具运行时，自动监控新启动的游戏进程并附加注入
+    /// （含从官方启动器、桌面快捷方式等外部途径启动的游戏）。
+    #[serde(default)]
+    pub auto_inject_on_game_start: bool,
     /// 解锁帧率
     pub enable_fps: bool,
     pub target_fps: i32,
@@ -246,6 +252,7 @@ impl Default for UnlockerOptions {
     fn default() -> Self {
         Self {
             enabled: false,
+            auto_inject_on_game_start: false,
             enable_fps: true,
             target_fps: 120,
             background_fps_enabled: false,
@@ -948,15 +955,17 @@ pub struct InjectionSession {
 impl InjectionSession {
     /// 启动并注入游戏：
     /// - 如果游戏已在运行且 `attach_running = true`：向运行中的游戏进程附加注入（用于动态调试）；
-    /// - 否则以 `CREATE_SUSPENDED` 创建游戏进程、注入 DLL、恢复主线程。
+    ///   `target_pid` 指定要附加的进程 PID（自动注入传入监控到的具体进程，避免附加错进程），为 `None` 时按进程名查找；
+    /// - 否则以 `CREATE_SUSPENDED` 创建游戏进程、注入 DLL、恢复主线程（忽略 `target_pid`）。
     pub fn start(
         launch_cfg: LaunchConfig,
         unlocker_cfg: UnlockerOptions,
         attach_running: bool,
+        target_pid: Option<u32>,
     ) -> AppResult<Arc<Self>> {
         #[cfg(not(windows))]
         {
-            let _ = (launch_cfg, unlocker_cfg, attach_running);
+            let _ = (launch_cfg, unlocker_cfg, attach_running, target_pid);
             return Err(AppError::InvalidInput(
                 "进程注入仅在 Windows 平台支持".into(),
             ));
@@ -973,11 +982,14 @@ impl InjectionSession {
                 u32,
                 bool,
             ) = if attach_running {
-                let pid = find_game_pid().ok_or_else(|| {
-                    AppError::InvalidInput(
-                        "未检测到运行中的游戏进程（YuanShen.exe / GenshinImpact.exe）".into(),
-                    )
-                })?;
+                let pid = match target_pid {
+                    Some(p) if p != 0 => p,
+                    _ => find_game_pid().ok_or_else(|| {
+                        AppError::InvalidInput(
+                            "未检测到运行中的游戏进程（YuanShen.exe / GenshinImpact.exe）".into(),
+                        )
+                    })?,
+                };
                 let h = unsafe {
                     OpenProcess(0x1F0FFF /* PROCESS_ALL_ACCESS */, 0, pid)
                 };
@@ -1232,6 +1244,21 @@ impl InjectionSession {
     pub fn process_id(&self) -> u32 {
         self.process_id
     }
+
+    /// 纯内存会话占位（供测试验证会话管理与停止语义，不启动后台线程、不打开任何进程或共享内存）。
+    #[doc(hidden)]
+    pub fn in_memory_stub_for_test(pid: u32) -> Arc<Self> {
+        Arc::new(Self {
+            status: Arc::new(Mutex::new(InjectionStatus {
+                running: true,
+                process_id: pid,
+                ..InjectionStatus::default()
+            })),
+            config: Arc::new(Mutex::new(UnlockerOptions::default())),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            process_id: pid,
+        })
+    }
 }
 
 impl Drop for InjectionSession {
@@ -1242,6 +1269,13 @@ impl Drop for InjectionSession {
 
 /// 在系统中查找正在运行的游戏进程 PID（ToolHelp 快照，仅进程名匹配，不读取内存内容）。
 pub fn find_game_pid() -> Option<u32> {
+    find_pids_by_names(&["yuanshen.exe", "genshinimpact.exe"])
+        .into_iter()
+        .next()
+}
+
+/// 按可执行文件名（不区分大小写）查找所有匹配的进程 PID。
+pub fn find_pids_by_names(names: &[&str]) -> Vec<u32> {
     #[cfg(windows)]
     {
         unsafe {
@@ -1275,7 +1309,7 @@ pub fn find_game_pid() -> Option<u32> {
             }
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if snap.is_null() || snap as isize == -1 {
-                return None;
+                return Vec::new();
             }
             let mut pe = ProcessEntry32W {
                 dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
@@ -1289,14 +1323,14 @@ pub fn find_game_pid() -> Option<u32> {
                 dw_flags: 0,
                 sz_exe_file: [0u16; 260],
             };
-            let mut found = None;
+            let targets: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+            let mut found = Vec::new();
             if Process32FirstW(snap, &mut pe) != 0 {
                 loop {
                     let len = pe.sz_exe_file.iter().position(|&c| c == 0).unwrap_or(260);
                     let name = String::from_utf16_lossy(&pe.sz_exe_file[..len]).to_lowercase();
-                    if name == "yuanshen.exe" || name == "genshinimpact.exe" {
-                        found = Some(pe.th32_process_id);
-                        break;
+                    if targets.contains(&name) {
+                        found.push(pe.th32_process_id);
                     }
                     if Process32NextW(snap, &mut pe) == 0 {
                         break;
@@ -1309,7 +1343,8 @@ pub fn find_game_pid() -> Option<u32> {
     }
     #[cfg(not(windows))]
     {
-        None
+        let _ = names;
+        Vec::new()
     }
 }
 
