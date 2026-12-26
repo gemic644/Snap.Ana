@@ -1,4 +1,5 @@
 pub mod extras;
+pub mod shortcut;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 

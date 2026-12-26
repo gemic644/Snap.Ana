@@ -1,6 +1,6 @@
 //! 设置页（原版 2.0.2.0 页面布局复刻）：
 //! 左侧滚动分区（外观 / 网络 / 存储空间 / 缓存 / 祈愿记录 / 应用更新 / 祈愿档案 / 隐私），
-//! 右侧固定列（Logo 与链接、应用行为：检查更新 / 管理员模式 / 关于）。
+//! 右侧固定列（Logo 与链接、应用行为：检查更新 / 管理员模式与桌面管理员快捷方式 / 关于）。
 
 use cpui::{Color, IconName, Ui};
 
@@ -71,6 +71,45 @@ fn row<R>(ui: &mut Ui<'_>, title: &str, desc: &str, control: impl FnOnce(&mut Ui
         })
 }
 
+/// 右栏动作行：左侧图标 + 标题/说明 + 右侧控件（如按钮/状态），整行带悬停高亮与手型光标，
+/// 不绘制箭头，避免「点击执行动作」被误解为「展开下拉/进入子页面」。
+fn action_row(
+    ui: &mut Ui<'_>,
+    icon: IconName,
+    title: &str,
+    desc: &str,
+    disabled: bool,
+    control: impl FnOnce(&mut Ui<'_>) -> bool,
+) -> bool {
+    let muted_fg = ui.theme().muted_foreground;
+    let hover_bg = ui.theme().muted;
+    let mut control_clicked = false;
+    let (_, resp) = ui
+        .row()
+        .w_fill()
+        .min_w(0)
+        .items_center()
+        .gap(10)
+        .px(8)
+        .py(8)
+        .rounded(6)
+        .hover(|s| if disabled { s } else { s.bg(hover_bg) })
+        .children_with_response(|ui| {
+            ui.icon(icon).size(18).text_color(muted_fg);
+            ui.column().w_fill().min_w(0).gap(2).children(|ui| {
+                ui.text(title).font_medium().w_fill();
+                if !desc.is_empty() {
+                    ui.text(desc).text_sm().muted().w_fill();
+                }
+            });
+            control_clicked = control(ui);
+        });
+    if resp.hovered() && !disabled {
+        ui.set_cursor(cpui::CursorIcon::Pointer);
+    }
+    !disabled && (control_clicked || resp.clicked())
+}
+
 /// 可点击整行：右侧箭头，返回是否点击。
 fn link_row(ui: &mut Ui<'_>, title: &str, desc: &str, right: &str) -> bool {
     ui.row()
@@ -107,6 +146,7 @@ impl HutaoApp {
         let mut open_cache_dir = false;
         let mut reset_icons = false;
         let mut relaunch_admin = false;
+        let mut create_admin_shortcut = false;
 
         ui.row().w_fill().h_fill().p(16).gap(16).children(|ui| {
             // ══════════════ 左列：可滚动设置分区 ══════════════
@@ -365,23 +405,74 @@ impl HutaoApp {
 
                     ui.card().w_fill().children(|ui| {
                         ui.text("应用行为").font_semibold();
-                        if link_row(ui, "检查更新", "", "") {
-                            check_clicked = true;
-                        }
-                        ui.collapsible("管理员模式").default_open(true).children(|ui| {
-                            ui.text("启用后，如果本工具不是以管理员身份运行，可在启动时自动重启并请求管理员权限。").text_sm().muted();
-                            let elevated = crate::injector::is_process_elevated();
-                            if ui.button(if elevated { "当前已是管理员身份" } else { "以管理员身份重启" })
+
+                        let update_busy = self.update_checking || self.update_downloading;
+                        let update_desc = if self.update_downloading {
+                            "正在下载更新包...".to_string()
+                        } else if self.update_checking {
+                            "正在检查更新...".to_string()
+                        } else if !self.update_status_msg.is_empty() {
+                            self.update_status_msg.clone()
+                        } else {
+                            format!("当前版本 v{}", crate::VERSION)
+                        };
+                        if action_row(ui, IconName::Refresh, "检查更新", &update_desc, update_busy, |ui| {
+                            if update_busy {
+                                ui.spinner();
+                            }
+                            ui.button(if update_busy { "检查中" } else { "立即检查" })
                                 .outline()
                                 .small()
-                                .disabled(elevated)
+                                .icon(IconName::Refresh)
+                                .disabled(update_busy)
                                 .clicked()
-                            {
-                                relaunch_admin = true;
-                            }
+                        }) {
+                            check_clicked = true;
+                        }
+
+                        ui.separator();
+                        let elevated = crate::injector::is_process_elevated();
+                        ui.row().w_fill().items_center().justify_between().children(|ui| {
+                            ui.text("管理员模式").font_medium();
+                            ui.badge(if elevated { "当前已提权" } else { "未提权" })
+                                .tone(if elevated { cpui::Tone::Success } else { cpui::Tone::Neutral });
                         });
-                        link_row(ui, "在桌面上创建新的快捷方式", "", "");
-                        link_row(ui, "在桌面上创建游戏启动快捷方式", "", "");
+                        ui.text("注入解锁等系统级功能需要管理员权限；桌面管理员快捷方式可随时双击经 UAC 以管理员启动，普通快捷方式不受影响。")
+                            .text_sm()
+                            .muted()
+                            .w_fill();
+
+                        if action_row(
+                            ui,
+                            IconName::ShieldCheck,
+                            "以管理员身份重启",
+                            if elevated { "当前进程已拥有管理员权限" } else { "重启当前工具并请求 UAC 提权" },
+                            elevated,
+                            |ui| {
+                                ui.button(if elevated { "已提权" } else { "重启" })
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Shield)
+                                    .disabled(elevated)
+                                    .clicked()
+                            },
+                        ) {
+                            relaunch_admin = true;
+                        }
+
+                        if action_row(
+                            ui,
+                            IconName::FolderPlus,
+                            "创建管理员桌面快捷方式",
+                            "在桌面生成双击即以管理员运行的快捷方式",
+                            false,
+                            |ui| {
+                                ui.button("创建").outline().small().icon(IconName::Plus).clicked()
+                            },
+                        ) {
+                            create_admin_shortcut = true;
+                        }
+
                         ui.separator();
                         ui.text("关于 Snap.Ana").font_semibold();
                         ui.row().gap(8).items_center().mt(4).children(|ui| {
@@ -391,9 +482,11 @@ impl HutaoApp {
                         });
                         ui.text("本项目是对 Snap.Hutao.Remastered（胡桃工具箱重制版）的 Rust + CPUI 桌面原生重写，基于原项目的 MIT 许可发布，保留原作者版权声明。")
                             .text_sm()
-                            .muted();
+                            .muted()
+                            .w_fill();
                         ui.text("游戏和抽卡数据归米哈游所有；使用第三方工具请自行评估官方用户协议。")
                             .text_sm()
+                            .w_fill()
                             .text_color(Color::hex(0xd97706));
                     });
                 });
@@ -425,6 +518,26 @@ impl HutaoApp {
                 Ok(()) => {}
                 Err(e) => {
                     ui.toast("提权失败").description(e).warning();
+                }
+            }
+        }
+        if create_admin_shortcut {
+            let result = match self.shortcut_dir_override.clone() {
+                Some(dir) => crate::launcher::shortcut::create_admin_shortcut_in(&dir),
+                None => crate::launcher::shortcut::create_admin_desktop_shortcut(),
+            };
+            match result {
+                Ok(path) => {
+                    ui.toast("已创建管理员桌面快捷方式")
+                        .description(format!("双击即可经 UAC 以管理员身份启动：\n{}", path.display()))
+                        .success()
+                        .duration(std::time::Duration::from_secs(8));
+                }
+                Err(e) => {
+                    ui.toast("创建桌面快捷方式失败")
+                        .description(e.to_string())
+                        .danger()
+                        .duration(std::time::Duration::from_secs(10));
                 }
             }
         }

@@ -237,6 +237,8 @@ pub struct HutaoApp {
     pub update_downloading: bool,
     pub update_progress: (u64, Option<u64>),
     pub startup_update_checked: bool,
+    /// 测试注入：非空时管理员桌面快捷方式创建到该目录而非系统桌面
+    pub shortcut_dir_override: Option<std::path::PathBuf>,
 
     // 深渊 / 剧诗 / 危战 / 札记 / 活动日历
     pub endgame_tab: usize,
@@ -436,6 +438,7 @@ impl HutaoApp {
             update_downloading: false,
             update_progress: (0, None),
             startup_update_checked: false,
+            shortcut_dir_override: None,
 
             endgame_tab: 0,
             endgame_view_tab: 0,
@@ -1410,12 +1413,10 @@ impl HutaoApp {
                                 info.version, info.current_version
                             );
                             self.update_info = Some(info);
-                            if !manual {
-                                ui.toast("发现新版本")
-                                    .description(self.update_status_msg.clone())
-                                    .primary()
-                                    .duration(Duration::from_secs(8));
-                            }
+                            ui.toast("发现新版本")
+                                .description(self.update_status_msg.clone())
+                                .primary()
+                                .duration(Duration::from_secs(8));
                         }
                         Ok(None) => {
                             self.update_info = None;
