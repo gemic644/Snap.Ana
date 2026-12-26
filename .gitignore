@@ -28,6 +28,7 @@ tests/fixtures/child_sleep.exe
 # Local reference archives
 *.zip
 .reference/
+Snap.Hutao.Remastered-Archive-main/
 *.obj
 
 # cargo-packager build outputs
