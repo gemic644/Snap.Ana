@@ -608,7 +608,11 @@ impl HutaoApp {
             self.page = Page::Launch;
         }
         if do_launch {
-            self.try_launch_game(ui);
+            if self.should_inject_on_launch() {
+                self.launch_with_injection(ui);
+            } else {
+                self.try_launch_game(ui);
+            }
         }
     }
 

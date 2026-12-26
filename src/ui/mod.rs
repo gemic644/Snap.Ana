@@ -882,6 +882,12 @@ impl HutaoApp {
                         }
                     }
                 }
+                TaskEvent::AutoInjectFailed(msg) => {
+                    ui.toast("自动注入未完成")
+                        .description(msg)
+                        .warning()
+                        .duration(Duration::from_secs(12));
+                }
                 TaskEvent::GameLaunched(res) => match res {
                     Ok(pid) => {
                         ui.toast("游戏已启动")
@@ -1535,6 +1541,12 @@ impl HutaoApp {
     }
 
     fn run_periodic(&mut self, ui: &mut Ui<'_>) {
+        // 自动注入监控由独立后台线程驱动（窗口最小化时 UI 帧不渲染也能工作），这里同步最新配置并确保线程已启动
+        self.bridge.sync_auto_inject(
+            &self.settings.launch,
+            &self.unlocker_options,
+            Some(ui.waker()),
+        );
         if !self.offline_mode && !self.startup_update_checked {
             self.startup_update_checked = true;
             if self.settings.auto_check_update {
@@ -2958,6 +2970,9 @@ fn log_task_event(ev: &TaskEvent) {
             Ok(msg) => log::log_info(&format!("注入解锁启动：{msg}")),
             Err(e) => log::log_error(&format!("注入解锁失败：{e}")),
         },
+        TaskEvent::AutoInjectFailed(msg) => {
+            log::log_warn(&format!("自动注入未完成：{msg}"));
+        }
         TaskEvent::YaeCaptureDone(r) => check!(r, "Yae 抓包"),
         TaskEvent::UpdateCheckDone { result, .. } => check!(result, "自动更新检查"),
         TaskEvent::UpdateInstallFailed(msg) => log::log_error(&format!("自动更新安装失败：{msg}")),

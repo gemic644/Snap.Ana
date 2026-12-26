@@ -417,86 +417,90 @@ impl HutaoApp {
 
         ui.column().w_fill().h_fill().children(|ui| {
             // ── 顶部标签栏 + 右侧工具栏（对应原版 Pivot + RightHeader） ──
-            ui.card().w_fill().px(16).py(8).children(|ui| {
-                ui.row().w_fill().items_center().gap(12).children(|ui| {
-                    ui.container(Style::row().w(280.0)).children(|ui| {
-                        ui.tabs(&mut self.launch_tab, &tab_options).line();
+            // 外层 px(16).pt(12) 留出与侧边栏和下方内容区一致的外边距（卡片自身的 px/py 是内边距，不能防止外框贴边）
+            ui.container(Style::default().w_fill().px(16).pt(12).pb(4))
+                .children(|ui| {
+                    ui.card().w_fill().px(16).py(8).children(|ui| {
+                        ui.row().w_fill().items_center().gap(12).children(|ui| {
+                            ui.container(Style::row().w(280.0)).children(|ui| {
+                                ui.tabs(&mut self.launch_tab, &tab_options).line();
+                            });
+                            ui.spacer();
+                            let mut preset_idx = self.selected_preset_index.unwrap_or(usize::MAX);
+                            let opts: Vec<(usize, String)> =
+                                std::iter::once((usize::MAX, "启动预设".to_string()))
+                                    .chain(
+                                        self.launch_presets
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(i, p)| (i, p.name.clone())),
+                                    )
+                                    .collect();
+                            if ui
+                                .select(&mut preset_idx, &opts)
+                                .w(160)
+                                .aria_label("启动预设")
+                                .changed()
+                            {
+                                if preset_idx != usize::MAX {
+                                    act.apply_preset = Some(preset_idx);
+                                }
+                            }
+                            if ui
+                                .button("")
+                                .outline()
+                                .small()
+                                .icon(IconName::Settings)
+                                .icon_only()
+                                .aria_label("管理启动预设与命令行")
+                                .tooltip("管理启动预设与命令行")
+                                .clicked()
+                            {
+                                ui.open_dialog("launch-presets-manager");
+                            }
+                            ui.vertical_separator();
+                            if ui
+                                .button("打开截图文件夹")
+                                .ghost()
+                                .small()
+                                .icon(IconName::FolderOpen)
+                                .clicked()
+                            {
+                                act.open_screenshots = true;
+                            }
+                            if ui
+                                .button("选择游戏路径")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Folder)
+                                .clicked()
+                            {
+                                act.pick_game_exe = true;
+                            }
+                            if ui
+                                .button("结束进程")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Stop)
+                                .disabled(!self.game_running)
+                                .clicked()
+                            {
+                                act.kill_game = true;
+                            }
+                            ui.vertical_separator();
+                            if ui
+                                .button("启动游戏")
+                                .primary()
+                                .small()
+                                .icon(IconName::Play)
+                                .disabled(self.game_running)
+                                .clicked()
+                            {
+                                act.launch_game = true;
+                            }
+                        });
                     });
-                    ui.spacer();
-                    let mut preset_idx = self.selected_preset_index.unwrap_or(usize::MAX);
-                    let opts: Vec<(usize, String)> =
-                        std::iter::once((usize::MAX, "启动预设".to_string()))
-                            .chain(
-                                self.launch_presets
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, p)| (i, p.name.clone())),
-                            )
-                            .collect();
-                    if ui
-                        .select(&mut preset_idx, &opts)
-                        .w(160)
-                        .aria_label("启动预设")
-                        .changed()
-                    {
-                        if preset_idx != usize::MAX {
-                            act.apply_preset = Some(preset_idx);
-                        }
-                    }
-                    if ui
-                        .button("")
-                        .outline()
-                        .small()
-                        .icon(IconName::Settings)
-                        .icon_only()
-                        .aria_label("管理启动预设与命令行")
-                        .tooltip("管理启动预设与命令行")
-                        .clicked()
-                    {
-                        ui.open_dialog("launch-presets-manager");
-                    }
-                    ui.vertical_separator();
-                    if ui
-                        .button("打开截图文件夹")
-                        .ghost()
-                        .small()
-                        .icon(IconName::FolderOpen)
-                        .clicked()
-                    {
-                        act.open_screenshots = true;
-                    }
-                    if ui
-                        .button("选择游戏路径")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Folder)
-                        .clicked()
-                    {
-                        act.pick_game_exe = true;
-                    }
-                    if ui
-                        .button("结束进程")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Stop)
-                        .disabled(!self.game_running)
-                        .clicked()
-                    {
-                        act.kill_game = true;
-                    }
-                    ui.vertical_separator();
-                    if ui
-                        .button("启动游戏")
-                        .primary()
-                        .small()
-                        .icon(IconName::Play)
-                        .disabled(self.game_running)
-                        .clicked()
-                    {
-                        act.launch_game = true;
-                    }
                 });
-            });
 
             match self.launch_tab {
                 0 => self.render_game_options(ui, &mut act),
@@ -1326,9 +1330,10 @@ impl HutaoApp {
                             .text_color(Color::hex(0xef4444));
                     });
                     let mut enabled = opt.enabled;
-                    if labeled_switch(ui, &mut enabled, "注入", "开", "关", "开启后点击右上角「启动游戏」将挂起启动并注入解锁器") {
+                    if labeled_switch(ui, &mut enabled, "注入", "开", "关", "开启后点击「启动游戏」将挂起启动并注入解锁器；也可配合「游戏启动时自动注入」自动注入外部启动的游戏") {
                         opt.enabled = enabled;
                         if !enabled {
+                            opt.auto_inject_on_game_start = false;
                             self.bridge.stop_injection();
                             self.injection_running = false;
                         }
@@ -1443,6 +1448,36 @@ impl HutaoApp {
                             .tone(if elevated { cpui::Tone::Success } else { cpui::Tone::Warning });
                     });
                 });
+
+                let mut auto_inject_val = opt.auto_inject_on_game_start;
+                if settings_row(
+                    ui,
+                    "游戏启动时自动注入",
+                    "保持本工具运行后，游戏一启动（含官方启动器、快捷方式等外部启动）即自动注入解锁器，无需手动附加",
+                    |ui| {
+                        labeled_switch(
+                            ui,
+                            &mut auto_inject_val,
+                            "游戏启动时自动注入",
+                            "开",
+                            "关",
+                            "开启后会自动开启上方「注入」总开关；需保持本工具运行且以管理员权限运行；手动「停止配置同步」后，本次游戏进程不再自动重注",
+                        )
+                    },
+                ) {
+                    opt.auto_inject_on_game_start = auto_inject_val;
+                    if auto_inject_val {
+                        opt.enabled = true;
+                        // 重新开启时清除已处理记录，当前已运行的游戏若尚未注入也会自动补注
+                        self.bridge.auto_inject_shared().clear_handled();
+                    }
+                    self.bridge.sync_auto_inject(
+                        &self.settings.launch,
+                        &opt,
+                        Some(ui.waker()),
+                    );
+                    changed = true;
+                }
 
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     if ui.button("挂起启动并注入").primary().icon(IconName::Rocket).clicked() {
@@ -2038,7 +2073,7 @@ impl HutaoApp {
         self.unlocker_options.enabled
     }
 
-    fn launch_with_injection(&mut self, ui: &mut Ui<'_>) {
+    pub fn launch_with_injection(&mut self, ui: &mut Ui<'_>) {
         if self.settings.launch.game_exe_path.trim().is_empty() {
             ui.toast("请先设置游戏可执行文件路径").warning();
             return;
