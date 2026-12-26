@@ -157,7 +157,8 @@ pub fn fetch_spiral_abyss(
     parse_abyss(&data, schedule_type)
 }
 
-fn parse_abyss(data: &Value, schedule_type: u32) -> AppResult<SpiralAbyssReport> {
+/// 解析米游社 `spiralAbyss` 接口返回的 `data`（字段与原版 `SpiralAbyss` DTO 对齐）。
+pub fn parse_abyss(data: &Value, schedule_type: u32) -> AppResult<SpiralAbyssReport> {
     if data.is_null() || !data.is_object() {
         return Err(AppError::Parse(
             "深境螺旋接口返回空数据（请确认已通关至少一层深境螺旋）".into(),
@@ -169,45 +170,44 @@ fn parse_abyss(data: &Value, schedule_type: u32) -> AppResult<SpiralAbyssReport>
             let mut levels = Vec::new();
             if let Some(larr) = f.get("levels").and_then(|v| v.as_array()) {
                 for l in larr {
-                    let mut teams: Vec<Vec<u32>> = Vec::new();
+                    // 每层 3 间（index 1/2/3），每间含 index=1（上半）与 index=2（下半）两场战斗。
+                    // 页面固定将 teams[0] 显示为「上半」、teams[1] 显示为「下半」，因此必须保持这两个槽位。
+                    let mut top_team = Vec::new();
+                    let mut bottom_team = Vec::new();
                     if let Some(battles) = l.get("battles").and_then(|v| v.as_array()) {
-                        for b in battles {
-                            let mut ids = Vec::new();
-                            if let Some(avs) = b.get("teams").and_then(|v| v.as_array()) {
-                                for t in avs {
-                                    let mut tids = Vec::new();
-                                    if let Some(tarr) = t.as_array() {
-                                        for av in tarr {
-                                            let id = av.get("id").and_then(as_u32).unwrap_or(0);
-                                            if id > 0 {
-                                                tids.push(id);
-                                            }
-                                        }
-                                    } else if let Some(ids_v) =
-                                        t.get("avatars").and_then(|v| v.as_array())
-                                    {
-                                        for av in ids_v {
-                                            let id = av.get("id").and_then(as_u32).unwrap_or(0);
-                                            if id > 0 {
-                                                tids.push(id);
-                                            }
-                                        }
-                                    }
-                                    if !tids.is_empty() {
-                                        ids.extend(tids);
+                        for (b_pos, b) in battles.iter().enumerate() {
+                            let b_idx = b.get("index").and_then(as_u32).unwrap_or(b_pos as u32 + 1);
+                            let target = if b_idx == 1 {
+                                &mut top_team
+                            } else {
+                                &mut bottom_team
+                            };
+                            if let Some(avs) = b
+                                .get("avatars")
+                                .or_else(|| b.get("teams"))
+                                .and_then(|v| v.as_array())
+                            {
+                                for av in avs {
+                                    let id = av
+                                        .get("id")
+                                        .and_then(as_u32)
+                                        .or_else(|| as_u32(av))
+                                        .unwrap_or(0);
+                                    if id > 0 {
+                                        target.push(id);
                                     }
                                 }
                             }
-                            teams.push(ids);
                         }
                     }
                     levels.push(LevelInfo {
                         index: u32_of(l, "index"),
                         star: u32_of(l, "star"),
-                        teams,
+                        teams: vec![top_team, bottom_team],
                     });
                 }
             }
+            levels.sort_by_key(|lv| lv.index);
             floors.push(FloorInfo {
                 index: u32_of(f, "index"),
                 star: u32_of(f, "star"),
@@ -221,8 +221,10 @@ fn parse_abyss(data: &Value, schedule_type: u32) -> AppResult<SpiralAbyssReport>
     let mut ranks = Vec::new();
     let labels = [
         ("reveal_rank", "出战最多"),
+        ("defeat_rank", "击破最多"),
         ("most_kill_rank", "击破最多"),
         ("damage_rank", "最强一击"),
+        ("take_damage_rank", "承受伤害"),
         ("damage_take_rank", "承受伤害"),
         ("energy_skill_rank", "元素爆发最多"),
     ];
@@ -267,10 +269,20 @@ fn parse_abyss(data: &Value, schedule_type: u32) -> AppResult<SpiralAbyssReport>
         }
     }
 
+    // API `max_floor` 返回形如 "12-3"（第 12 层第 3 间）或数字；取层号部分避免把 "12-3" 解析成 123
+    let max_floor = data
+        .get("max_floor")
+        .and_then(|v| match v {
+            Value::String(s) => s.split('-').next().and_then(|p| p.trim().parse().ok()),
+            Value::Number(n) => n.as_u64().map(|n| n as u32),
+            _ => None,
+        })
+        .unwrap_or_else(|| u32_of(data, "max_floor"));
+
     Ok(SpiralAbyssReport {
         total_battle_times: u32_of(data, "total_battle_times"),
         total_win_times: u32_of(data, "total_win_times"),
-        max_floor: u32_of(data, "max_floor"),
+        max_floor,
         total_star: u32_of(data, "total_star"),
         start_time: ts_str(data, "start_time"),
         end_time: ts_str(data, "end_time"),
@@ -369,13 +381,42 @@ pub fn fetch_role_combat(acc: &HoyolabAccount) -> AppResult<RoleCombatReport> {
     parse_role_combat(&data)
 }
 
-fn parse_role_combat(data: &Value) -> AppResult<RoleCombatReport> {
-    let detail = data.get("detail").filter(|v| v.is_object()).unwrap_or(data);
+/// 解析米游社 `role_combat` 接口返回的 `data`。
+/// 真实结构为 `{ "data": [ { "schedule": {...}, "stat": {...}, "detail": { "rounds_data": [...] } } ] }`，
+/// 同时兼容扁平 `detail` / `rounds` 结构。
+pub fn parse_role_combat(data: &Value) -> AppResult<RoleCombatReport> {
+    // 新版接口顶层 data 是按期数排列的数组，取最近一期有数据的记录
+    let entry = data
+        .get("data")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter().filter(|e| e.is_object()).max_by_key(|e| {
+                let sid = e
+                    .get("schedule")
+                    .and_then(|s| s.get("schedule_id"))
+                    .and_then(as_u32)
+                    .unwrap_or(0) as u64;
+                let has = e.get("has_data").and_then(|b| b.as_bool()).unwrap_or(false);
+                (has, sid)
+            })
+        })
+        .unwrap_or(data);
+
+    let detail = entry
+        .get("detail")
+        .filter(|v| v.is_object())
+        .unwrap_or(entry);
     if detail.is_null() || !detail.is_object() {
         return Err(AppError::Parse("幻想真境剧诗数据为空".into()));
     }
     let mut rounds = Vec::new();
-    let candidates = ["rounds", "round_list", "detail_map", "floor_list"];
+    let candidates = [
+        "rounds_data",
+        "rounds",
+        "round_list",
+        "detail_map",
+        "floor_list",
+    ];
     for key in candidates {
         if let Some(arr) = detail.get(key).and_then(|v| v.as_array()) {
             for (i, r) in arr.iter().enumerate() {
@@ -387,9 +428,9 @@ fn parse_role_combat(data: &Value) -> AppResult<RoleCombatReport> {
                     .map(|arr| {
                         arr.iter()
                             .filter_map(|a| {
-                                a.get("id")
+                                a.get("avatar_id")
                                     .and_then(as_u32)
-                                    .or_else(|| a.get("avatar_id").and_then(as_u32))
+                                    .or_else(|| a.get("id").and_then(as_u32))
                                     .or_else(|| as_u32(a))
                             })
                             .collect()
@@ -400,11 +441,16 @@ fn parse_role_combat(data: &Value) -> AppResult<RoleCombatReport> {
                     .and_then(as_u32)
                     .or_else(|| r.get("id").and_then(as_u32))
                     .unwrap_or(i as u32 + 1);
+                let has_medal = r
+                    .get("is_get_medal")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
                 let is_win = r
                     .get("is_win")
                     .and_then(|b| b.as_bool())
-                    .unwrap_or(!avatars.is_empty());
-                let stars = u32_of(r, "star") + u32_of(r, "tarot_star");
+                    .unwrap_or(!avatars.is_empty() || rid > 0);
+                let stars =
+                    u32_of(r, "star") + u32_of(r, "tarot_star") + if has_medal { 1 } else { 0 };
                 rounds.push(RoleCombatRound {
                     round_id: rid,
                     is_win,
@@ -417,46 +463,75 @@ fn parse_role_combat(data: &Value) -> AppResult<RoleCombatReport> {
             }
         }
     }
+    rounds.sort_by_key(|r| r.round_id);
 
-    let stat = detail
+    let stat = entry
         .get("stat")
+        .or_else(|| detail.get("stat"))
         .or_else(|| detail.get("summary"))
         .unwrap_or(&Value::Null);
     let schedule_id = detail
         .get("schedule_id")
         .and_then(|v| v.as_u64())
+        .or_else(|| {
+            entry
+                .get("schedule")
+                .and_then(|s| s.get("schedule_id"))
+                .and_then(|v| v.as_u64())
+        })
+        .or_else(|| entry.get("schedule_id").and_then(|v| v.as_u64()))
         .or_else(|| data.get("schedule_id").and_then(|v| v.as_u64()))
         .unwrap_or(0);
-    let max_round = detail
-        .get("max_round_num")
-        .and_then(as_u32)
-        .unwrap_or_else(|| {
-            detail
-                .get("max_round")
-                .and_then(as_u32)
-                .unwrap_or(rounds.len() as u32)
-        });
+
     let finished_round = stat
         .get("max_round_id")
         .and_then(as_u32)
-        .or_else(|| detail.get("finished_round").and_then(as_u32))
+        .or_else(|| entry.get("finished_round").and_then(as_u32))
         .unwrap_or(rounds.len() as u32);
+
+    let difficulty_id = stat.get("difficulty_id").and_then(as_u32).unwrap_or(0);
+    // 剧诗各难度总幕数：简单/普通 8 幕、困难/卓越 10 幕、月谕 12 幕
+    let max_round = detail
+        .get("max_round_num")
+        .and_then(as_u32)
+        .or_else(|| detail.get("max_round").and_then(as_u32))
+        .unwrap_or_else(|| match difficulty_id {
+            1 | 2 => 8,
+            3 | 4 => 10,
+            5 => 12,
+            _ => (rounds.len() as u32).max(finished_round).max(1),
+        })
+        .max(finished_round);
+
     let total_medal = stat
         .get("medal_num")
         .and_then(as_u32)
         .or_else(|| detail.get("medal_num").and_then(as_u32))
-        .unwrap_or(0);
-    let heros_count = stat
+        .or_else(|| entry.get("medal_num").and_then(as_u32))
+        .unwrap_or_else(|| rounds.iter().filter(|r| r.stars > 0).count() as u32);
+
+    // 参演角色数：真实接口没有 `hero_num` 字段，统计各幕去重后的出场角色数
+    let explicit_heroes = stat
         .get("hero_num")
         .and_then(as_u32)
-        .or_else(|| detail.get("heros_num").and_then(as_u32))
-        .unwrap_or(0);
+        .or_else(|| detail.get("heros_num").and_then(as_u32));
+    let heros_count = explicit_heroes.unwrap_or_else(|| {
+        let mut set = std::collections::BTreeSet::new();
+        for r in &rounds {
+            for &id in &r.avatars {
+                if id > 0 {
+                    set.insert(id);
+                }
+            }
+        }
+        set.len() as u32
+    });
 
     let summary_text = format!(
         "完成幕数 {finished_round}/{max_round} · 参演角色 {heros_count} · 奖章 {total_medal}"
     );
     Ok(RoleCombatReport {
-        has_data: !rounds.is_empty() || heros_count > 0,
+        has_data: !rounds.is_empty() || heros_count > 0 || finished_round > 0,
         max_round,
         finished_round,
         total_medal,
@@ -527,72 +602,178 @@ pub fn fetch_hard_challenge(acc: &HoyolabAccount) -> AppResult<HardChallengeRepo
     Ok(parse_hard_challenge(&data))
 }
 
-fn parse_hard_challenge(data: &Value) -> HardChallengeReport {
-    let body = data.get("data").filter(|v| v.is_object()).unwrap_or(data);
-    let schedule_id = body.get("schedule_id").and_then(as_u32).unwrap_or(0);
+/// 解析米游社 `hard_challenge` 接口返回的 `data`。
+/// 真实结构：`{ "data": [ { "schedule": { "schedule_id": N }, "single": { "has_data": true, "best": {...}, "challenge": [...] }, "mp": {...} } ] }`。
+/// 同时兼容旧版扁平 `difficulties` / `list` 结构。
+pub fn parse_hard_challenge(data: &Value) -> HardChallengeReport {
+    let entry = data.get("data").and_then(|v| v.as_array()).and_then(|arr| {
+        arr.iter().filter(|e| e.is_object()).max_by_key(|e| {
+            let sid = e
+                .get("schedule")
+                .and_then(|s| s.get("schedule_id"))
+                .and_then(as_u32)
+                .unwrap_or(0);
+            let has = e
+                .get("single")
+                .and_then(|s| s.get("has_data"))
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false);
+            (has, sid)
+        })
+    });
+
+    let (body, schedule_id) = if let Some(entry) = entry {
+        let sid = entry
+            .get("schedule")
+            .and_then(|s| s.get("schedule_id"))
+            .and_then(as_u32)
+            .unwrap_or(0);
+        // 单人挑战记录优先（对齐原版最高难度判定，联机模式仅在单人无记录时回退）
+        let single = entry.get("single").filter(|v| v.is_object());
+        let use_single = single
+            .and_then(|s| s.get("has_data"))
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+            || single
+                .and_then(|s| s.get("challenge"))
+                .and_then(|c| c.as_array())
+                .is_some_and(|arr| !arr.is_empty());
+        let src = if use_single {
+            single
+        } else {
+            entry.get("mp").filter(|v| v.is_object()).or(single)
+        };
+        (src.unwrap_or(entry), sid)
+    } else {
+        let body = data.get("data").filter(|v| v.is_object()).unwrap_or(data);
+        let sid = body.get("schedule_id").and_then(as_u32).unwrap_or(0);
+        (body, sid)
+    };
+
     let mut levels = Vec::new();
 
-    // 多种可能嵌套：difficulties / list / levels / best
+    // 真实接口：单人 `challenge` 数组保存各关卡挑战记录（`name` 关卡/怪物名，`second` 用时秒，`teams` 阵容）
+    if let Some(arr) = body.get("challenge").and_then(|v| v.as_array()) {
+        for (idx, item) in arr.iter().enumerate() {
+            let secs = i64_of(item, "second").max(0);
+            let ms = secs * 1000;
+            let id = item.get("id").and_then(as_u32).unwrap_or(idx as u32 + 1);
+            let name = str_of(item, &["name", "difficulty_name", "title"]);
+            let ids: Vec<u32> = item
+                .get("teams")
+                .or_else(|| item.get("avatars"))
+                .or_else(|| item.get("characters"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|c| {
+                            c.get("avatar_id")
+                                .and_then(as_u32)
+                                .or_else(|| c.get("id").and_then(as_u32))
+                                .or_else(|| as_u32(c))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            levels.push(HardChallengeLevel {
+                id,
+                difficulty_name: if name.is_empty() {
+                    format!("关卡 {}", idx + 1)
+                } else {
+                    name
+                },
+                best_time_ms: ms,
+                passed: ms > 0,
+                challenge_char_ids: ids,
+            });
+        }
+    }
+
+    // 兼容旧版扁平嵌套结构
     for key in ["difficulties", "difficulty_list", "levels", "list"] {
-        if let Some(arr) = body.get(key).and_then(|v| v.as_array()) {
-            for item in arr {
-                let id = item
-                    .get("id")
-                    .and_then(as_u32)
-                    .or_else(|| item.get("difficulty").and_then(as_u32))
-                    .unwrap_or(levels.len() as u32 + 1);
-                let dname = {
-                    let s = str_of(item, &["name", "difficulty_name", "title"]);
-                    if s.is_empty() {
-                        format!("难度 {}", id)
-                    } else {
-                        s
-                    }
-                };
-                let best_ms = i64_of(item, "best_time")
-                    + i64_of(item, "best_time_ms")
-                    + i64_of(item, "second");
-                let passed = item
-                    .get("is_passed")
-                    .or_else(|| item.get("passed"))
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(best_ms > 0);
-                let ids: Vec<u32> = item
-                    .get("avatars")
-                    .or_else(|| item.get("characters"))
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|c| c.get("id").and_then(as_u32).or_else(|| as_u32(c)))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                levels.push(HardChallengeLevel {
-                    id,
-                    difficulty_name: dname,
-                    best_time_ms: best_ms,
-                    passed,
-                    challenge_char_ids: ids,
-                });
-            }
-            if !levels.is_empty() {
-                break;
+        if levels.is_empty() {
+            if let Some(arr) = body.get(key).and_then(|v| v.as_array()) {
+                for item in arr {
+                    let id = item
+                        .get("id")
+                        .and_then(as_u32)
+                        .or_else(|| item.get("difficulty").and_then(as_u32))
+                        .unwrap_or(levels.len() as u32 + 1);
+                    let dname = {
+                        let s = str_of(item, &["name", "difficulty_name", "title"]);
+                        if s.is_empty() {
+                            format!("难度 {}", id)
+                        } else {
+                            s
+                        }
+                    };
+                    let best_ms = i64_of(item, "best_time_ms")
+                        .max((i64_of(item, "best_time") + i64_of(item, "second")) * 1000);
+                    let passed = item
+                        .get("is_passed")
+                        .or_else(|| item.get("passed"))
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(best_ms > 0);
+                    let ids: Vec<u32> = item
+                        .get("avatars")
+                        .or_else(|| item.get("characters"))
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|c| {
+                                    c.get("avatar_id")
+                                        .and_then(as_u32)
+                                        .or_else(|| c.get("id").and_then(as_u32))
+                                        .or_else(|| as_u32(c))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    levels.push(HardChallengeLevel {
+                        id,
+                        difficulty_name: dname,
+                        best_time_ms: best_ms,
+                        passed,
+                        challenge_char_ids: ids,
+                    });
+                }
             }
         }
     }
-    let passed_cnt = levels.iter().filter(|l| l.passed).count();
+
+    // 最高通关难度来自 `best.difficulty`（1 普通 2 进阶 3 困难 4 险恶 5 无畏 6 绝境）
+    let best_diff = body
+        .get("best")
+        .and_then(|b| b.get("difficulty"))
+        .and_then(as_u32)
+        .unwrap_or(0);
     let summary = if levels.is_empty() {
         format!("本期幽境危战（排期 #{schedule_id}）：暂无挑战记录")
     } else {
-        format!(
-            "本期排期 #{schedule_id} · 已通过 {} / {} 难度",
-            passed_cnt,
-            levels.len()
-        )
+        let diff_label = match best_diff {
+            1 => "普通",
+            2 => "进阶",
+            3 => "困难",
+            4 => "险恶",
+            5 => "无畏",
+            6 => "绝境",
+            _ => "",
+        };
+        if diff_label.is_empty() {
+            format!(
+                "本期排期 #{schedule_id} · 已记录 {} 个关卡挑战成绩",
+                levels.len()
+            )
+        } else {
+            format!(
+                "本期排期 #{schedule_id} · 最高通关难度：{diff_label} · 已记录 {} 个关卡成绩",
+                levels.len()
+            )
+        }
     };
     HardChallengeReport {
         schedule_id,
-        has_data: !levels.is_empty(),
+        has_data: !levels.is_empty() || best_diff > 0,
         difficulties: levels,
         summary,
     }

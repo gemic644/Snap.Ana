@@ -233,7 +233,7 @@ fn parse_item_slice(mut buf: &[u8]) -> Option<ParsedInventoryItem> {
                     kind = Some(ItemKind::Other { count });
                 }
             }
-            8 | 9 | 127 => {
+            8 | 9 | 255 => {
                 if let WireValue::Bytes(s) = val {
                     let count = first_varint_field(s, 1).unwrap_or(0);
                     kind = Some(ItemKind::Other { count });
@@ -310,57 +310,95 @@ fn first_varint_field(buf: &[u8], field_no: u32) -> Option<u32> {
 
 /// 解析背包 StoreData 包。
 ///
-/// 原版 `PlayerStoreParser.TryParseItems` 的关键行为：顶层 LengthDelimited 块内包含**连续拼接的多个 Item 消息**，
-/// 用循环解析子流直到字节耗尽（而不是把外层子流当成单个 Item）。此处严格按此语义实现，
-/// 返回 `None` 表示解析失败（供上层保留旧库存而不是用残缺列表覆盖！原版设计约束）。
+/// 遵循 Protobuf `repeated Item` 编码语义：每个顶层 LengthDelimited 块对应一个独立的 `Item` 消息
+///（对齐原版 `Item.Parser.ParseFrom`）。未知字段按 wire 类型跳过以兼容新版本游戏（对应 C# `UnknownFieldSet`），
+/// 但任何块若 wire 结构本身损坏（长度越界、varint 未闭合、非法 tag）立即返回 `None`，
+/// 由上层保留旧库存，绝不拿残缺列表覆盖背包！
 pub fn try_parse_store_data(bytes: &[u8]) -> Option<Vec<ParsedInventoryItem>> {
     let mut parsed: Vec<ParsedInventoryItem> = Vec::new();
-    for (top_no, val) in iter_fields(bytes) {
-        let _ = top_no;
-        match val {
-            WireValue::Varint(_) => continue,
-            WireValue::Bytes(sub) => {
-                let mut offset = 0usize;
-                while offset < sub.len() {
-                    // 循环读取 Item 的字段直到下一个字节不构成 Item 字段（Item 字段号集合：1,2,5,6,7,8,9,127）
-                    let remaining = &sub[offset..];
-                    let (consumed, item) = parse_one_item_from_stream(remaining)?;
-                    if consumed == 0 {
-                        return None;
-                    }
-                    parsed.push(item);
-                    offset += consumed;
+    let mut offset = 0usize;
+    let mut saw_length_delimited = false;
+
+    while offset < bytes.len() {
+        let tag = read_varint(bytes, &mut offset)?;
+        if tag == 0 || (tag >> 3) == 0 {
+            return None;
+        }
+        match tag & 0x07 {
+            0 => {
+                read_varint(bytes, &mut offset)?;
+            }
+            2 => {
+                let len = read_varint(bytes, &mut offset)? as usize;
+                if len > bytes.len().saturating_sub(offset) {
+                    return None;
                 }
+                let sub = &bytes[offset..offset + len];
+                offset += len;
+                saw_length_delimited = true;
+                // Protobuf 编码字段按字段号升序写出，标准 Item 的首个字段必为 item_id（field 1, wire 0）。
+                // 若该块不是以 item_id 开头（例如外层包里的字符串或头部子消息），跳过而不当作损坏 Item。
+                if !starts_with_item_id(sub) {
+                    continue;
+                }
+                if let Some(item) = parse_item_block(sub).ok()? {
+                    parsed.push(item);
+                }
+            }
+            1 => {
+                if bytes.len().saturating_sub(offset) < 8 {
+                    return None;
+                }
+                offset += 8;
+            }
+            5 => {
+                if bytes.len().saturating_sub(offset) < 4 {
+                    return None;
+                }
+                offset += 4;
             }
             _ => return None,
         }
     }
+
+    // 没有任何 LengthDelimited 块（非背包包） -> None；有空块/非 Item 子块但 wire 结构完好 -> 返回解析到的列表
+    if !saw_length_delimited {
+        return None;
+    }
     Some(parsed)
 }
 
-fn parse_one_item_from_stream(mut buf: &[u8]) -> Option<(usize, ParsedInventoryItem)> {
-    let orig_len = buf.len();
+fn starts_with_item_id(buf: &[u8]) -> bool {
+    if buf.is_empty() {
+        return false;
+    }
+    let mut pos = 0usize;
+    if let Some(tag) = read_varint(buf, &mut pos) {
+        (tag >> 3) == 1 && (tag & 0x07) == 0
+    } else {
+        false
+    }
+}
+
+/// 解析单个 `Item` 消息字节块。
+/// 返回 `Err(())` 表示 wire 损坏；`Ok(None)` 表示 wire 正常但不含有效 `item_id`（非物品条目，跳过）；
+/// `Ok(Some(item))` 为解析成功。
+fn parse_item_block(buf: &[u8]) -> Result<Option<ParsedInventoryItem>, ()> {
+    let mut offset = 0usize;
     let mut item_id = 0u32;
     let mut guid = 0u64;
     let mut kind: Option<ItemKind> = None;
-    let mut any = false;
 
-    while !buf.is_empty() {
-        let mut pos = 0usize;
-        let tag = read_varint(buf, &mut pos)?;
+    while offset < buf.len() {
+        let tag = read_varint(buf, &mut offset).ok_or(())?;
+        if tag == 0 || (tag >> 3) == 0 {
+            return Err(());
+        }
         let field_no = (tag >> 3) as u32;
         let wire = (tag & 0x07) as u8;
-        // 检查是否为 Item 的合法字段（Protobuf tag 字段号不可能 0 或超大）
-        let valid = field_no > 0 && (wire == 0 || wire == 2);
-        let is_item_field = matches!(field_no, 1 | 2 | 5 | 6 | 7 | 8 | 9 | 127);
-        if !valid || !is_item_field {
-            break;
-        }
-        buf = &buf[pos..];
-        pos = 0;
         match wire {
             0 => {
-                let v = read_varint(buf, &mut pos)?;
+                let v = read_varint(buf, &mut offset).ok_or(())?;
                 match field_no {
                     1 => item_id = v as u32,
                     2 => guid = v,
@@ -368,11 +406,12 @@ fn parse_one_item_from_stream(mut buf: &[u8]) -> Option<(usize, ParsedInventoryI
                 }
             }
             2 => {
-                let len = read_varint(buf, &mut pos)? as usize;
-                if buf.len() - pos < len {
-                    return None;
+                let len = read_varint(buf, &mut offset).ok_or(())? as usize;
+                if len > buf.len().saturating_sub(offset) {
+                    return Err(());
                 }
-                let sub = &buf[pos..pos + len];
+                let sub = &buf[offset..offset + len];
+                offset += len;
                 match field_no {
                     5 => {
                         kind = Some(ItemKind::Material {
@@ -384,38 +423,38 @@ fn parse_one_item_from_stream(mut buf: &[u8]) -> Option<(usize, ParsedInventoryI
                             kind = Some(k);
                         }
                     }
-                    7 => {
+                    7 | 8 | 9 | 255 => {
                         kind = Some(ItemKind::Other {
-                            count: first_varint_field(sub, 1).unwrap_or(0),
+                            count: first_varint_field(sub, 1).unwrap_or(1),
                         })
                     }
-                    _ => {
-                        if let Some(c) = first_varint_field(sub, 1) {
-                            kind = Some(ItemKind::Other { count: c });
-                        }
-                    }
+                    _ => {}
                 }
-                pos += len;
             }
-            _ => return None,
+            1 => {
+                if buf.len().saturating_sub(offset) < 8 {
+                    return Err(());
+                }
+                offset += 8;
+            }
+            5 => {
+                if buf.len().saturating_sub(offset) < 4 {
+                    return Err(());
+                }
+                offset += 4;
+            }
+            _ => return Err(()),
         }
-        any = true;
-        buf = &buf[pos..];
     }
 
-    if !any || item_id == 0 {
-        return None;
+    if item_id == 0 {
+        return Ok(None);
     }
-    let consumed = orig_len - buf.len();
-    let kind = kind.unwrap_or(ItemKind::Other { count: 1 });
-    Some((
-        consumed,
-        ParsedInventoryItem {
-            item_id,
-            guid,
-            kind,
-        },
-    ))
+    Ok(Some(ParsedInventoryItem {
+        item_id,
+        guid,
+        kind: kind.unwrap_or(ItemKind::Other { count: 1 }),
+    }))
 }
 
 pub fn parse_store_items(bytes: &[u8]) -> Vec<ParsedInventoryItem> {

@@ -6,7 +6,8 @@ use cpui::{Color, IconName, TableColumn, Ui};
 
 use crate::interchange::{
     delete_achievement_archive, export_uiaf, import_uiaf, list_achievement_archives,
-    merge_achievement_items, save_achievement_archive, AchievementArchive, AchievementRecord,
+    merge_achievement_items_with_mode, save_achievement_archive, AchievementArchive,
+    AchievementRecord,
 };
 use crate::metadata::MetadataStore;
 
@@ -60,7 +61,11 @@ impl HutaoApp {
                                 .find(|a| a.name == target_name)
                                 .map(|a| a.items.clone())
                                 .unwrap_or_default();
-                            let merged = merge_achievement_items(&existing, &items);
+                            let merged = merge_achievement_items_with_mode(
+                                self.achievement_import_mode,
+                                &existing,
+                                &items,
+                            );
                             let archive = AchievementArchive {
                                 name: target_name.clone(),
                                 items: merged.clone(),
@@ -381,9 +386,9 @@ impl HutaoApp {
                     });
                 });
             if ok {
-                let name = self.achievement_new_name.clone();
+                let name = self.achievement_new_name.trim().to_string();
                 self.create_achievement_archive(ui, &name);
-                if self.achievement_archive_sel == name.trim() {
+                if !name.is_empty() && self.achievement_archive_sel == name {
                     close = true;
                 }
             }
@@ -471,19 +476,11 @@ impl HutaoApp {
                                 .find(|a| a.name == target_name)
                                 .map(|a| a.items.clone())
                                 .unwrap_or_default();
-                            let merged = match self.achievement_import_mode {
-                                2 => items.clone(),
-                                1 => {
-                                    let mut m = existing.clone();
-                                    for it in &items {
-                                        if !m.iter().any(|e| e.id == it.id) {
-                                            m.push(it.clone());
-                                        }
-                                    }
-                                    m
-                                }
-                                _ => merge_achievement_items(&existing, &items),
-                            };
+                            let merged = merge_achievement_items_with_mode(
+                                self.achievement_import_mode,
+                                &existing,
+                                &items,
+                            );
                             let archive = AchievementArchive {
                                 name: target_name.clone(),
                                 items: merged.clone(),

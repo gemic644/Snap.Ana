@@ -129,6 +129,7 @@ struct StatCurveBlock {
     hp: Option<f64>,
     attack: Option<f64>,
     defense: Option<f64>,
+    specialized: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -424,23 +425,24 @@ impl MetadataStore {
         let atk_curve = cv(s.curve.attack.as_ref());
         let spec_curve = cv(s.curve.specialized.as_ref());
 
-        // 武器 promotion 表同样是累计附加值，取达到当前等级所需的突破行（level > row.maxlevel 时推进到下一突破）
-        let mut best: Option<&PromotionRow> = None;
-        for row in &s.promotion {
-            if row.maxlevel <= level || (level >= 20 && row.maxlevel == 20) {
-                best = Some(row);
-            }
-            if row.maxlevel > level {
-                break;
-            }
-        }
-        if level >= 90 {
-            best = s.promotion.last().or(best);
-        }
-        let (add_atk, add_spec) = best
-            .map(|r| (r.attack.unwrap_or(0.0), r.specialized.unwrap_or(0.0)))
-            .unwrap_or((0.0, 0.0));
-        let spec_raw = add_spec;
+        // 武器 promotion 表按突破阶 0..=6 存放累计攻击加成（maxlevel 依次为 20/40/50/60/70/80/90）；
+        // 副词条（暴伤/充能/精通等）不随突破增加，只随等级曲线成长：base.specialized × 曲线系数。
+        let asc_idx = match level {
+            0..=20 => 0,
+            21..=40 => 1,
+            41..=50 => 2,
+            51..=60 => 3,
+            61..=70 => 4,
+            71..=80 => 5,
+            _ => 6,
+        };
+        let add_atk = s
+            .promotion
+            .get(asc_idx)
+            .or_else(|| s.promotion.last())
+            .and_then(|r| r.attack)
+            .unwrap_or(0.0);
+        let spec_raw = s.base.specialized.unwrap_or(0.0);
         Some((
             s.base.attack.unwrap_or(0.0) * atk_curve + add_atk,
             if spec_raw.abs() < 1e-9 {

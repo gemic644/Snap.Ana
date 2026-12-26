@@ -61,14 +61,22 @@ impl Default for ExpeditionInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransformerInfo {
+    /// 玩家是否已解锁参量质变仪（对应 API `transformer.obtained`）。
+    #[serde(default = "default_true")]
+    pub obtained: bool,
     pub reached: bool,
     pub recovery_seconds: i64,
     pub obtain_num: i32,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for TransformerInfo {
     fn default() -> Self {
         Self {
+            obtained: true,
             reached: true,
             recovery_seconds: 0,
             obtain_num: 0,
@@ -169,6 +177,9 @@ impl DailyNote {
     }
 
     pub fn transformer_label(&self) -> String {
+        if !self.transformer.obtained {
+            return "尚未获得".to_string();
+        }
         if self.transformer.reached {
             return "可使用".to_string();
         }
@@ -208,8 +219,19 @@ impl DailyNoteClient {
     }
 
     pub fn fetch(&self, uid: &str, cookie: &str) -> AppResult<DailyNote> {
+        self.fetch_from(uid, cookie, CN_ENDPOINT, OS_ENDPOINT)
+    }
+
+    /// 与 `fetch` 相同的请求头与 DS v2 签名逻辑，可指定自定义端点（供本地模拟服务器测试真实 HTTP 契约）。
+    pub fn fetch_from(
+        &self,
+        uid: &str,
+        cookie: &str,
+        cn_endpoint: &str,
+        os_endpoint: &str,
+    ) -> AppResult<DailyNote> {
         let uid = uid.trim();
-        if uid.is_empty() || !uid.chars().all(|c| c.is_ascii_digit()) || uid.len() < 8 {
+        if !(8..=10).contains(&uid.len()) || !uid.chars().all(|c| c.is_ascii_digit()) {
             return Err(AppError::InvalidInput(
                 "UID 格式无效（应为 8~10 位数字）".into(),
             ));
@@ -224,14 +246,14 @@ impl DailyNoteClient {
         let oversea = is_oversea_uid(uid);
         let (endpoint, salt, version, ua) = if oversea {
             (
-                OS_ENDPOINT,
+                os_endpoint,
                 OS_SALT_X4,
                 OS_VERSION,
                 format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBSOversea/{OS_VERSION}"),
             )
         } else {
             (
-                CN_ENDPOINT,
+                cn_endpoint,
                 CN_SALT_X4,
                 CN_VERSION,
                 format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBS/{CN_VERSION}"),
@@ -347,10 +369,15 @@ pub fn parse_daily_note(data: &Value, uid: &str) -> AppResult<DailyNote> {
         remain_resin_discount: get_i32("remain_resin_discount_num"),
         resin_discount_limit: get_i32("resin_discount_num_limit"),
         transformer: TransformerInfo {
-            reached: tr.get("obtained").is_some()
-                || tr
-                    .get("recovery_time")
-                    .is_some_and(|r| r.get("reached").and_then(|b| b.as_bool()).unwrap_or(false)),
+            obtained: tr
+                .get("obtained")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
+            reached: tr
+                .get("recovery_time")
+                .and_then(|r| r.get("reached"))
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
             recovery_seconds,
             obtain_num: tr.get("obtain_num").and_then(value_to_i64).unwrap_or(0) as i32,
         },

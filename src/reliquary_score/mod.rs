@@ -171,6 +171,9 @@ pub fn score_with_weights(subs: &[(String, String)], cfg: &ReliquaryScoreConfig)
     total
 }
 
+/// 按米游社推荐副属性权重评分（对齐原版 `ReliquaryScoreCalculator.GetWeight`）。
+/// - `has_energy_cost`：角色是否消耗常规元素能量（普通角色传 `true`；玛薇卡/丝柯克等特殊能量角色传 `false`）。
+/// - `is_crit_effective`：双爆对该角色是否有效。
 pub fn score_recommended(
     subs: &[(String, String)],
     recommended_props: &[String],
@@ -192,7 +195,12 @@ pub fn score_recommended(
             1.0
         } else if prop == ReliquaryProp::EnergyRecharge && !is_rec {
             if !has_energy_cost {
-                1.0
+                // 特殊能量角色（如玛薇卡/丝柯克）：双爆有效时充能无效（0 权重）
+                if has_crit_hurt {
+                    0.0
+                } else {
+                    1.0
+                }
             } else if has_crit_hurt {
                 0.2
             } else {

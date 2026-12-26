@@ -76,10 +76,16 @@ fn finalize_items(meta: &MetadataStore, map: &CostMap) -> Vec<CultivationItem> {
     map.iter()
         .map(|(id, (name, count, cat))| {
             let real_name = meta.material_name_by_id(*id);
-            let final_name = if name.is_empty() || name == &real_name {
-                real_name
+            // 周本材料项是通用汇总占位（item_id 非具体某一种周本材料），保留显式说明名称；
+            // 其余材料统一使用元数据官方名称（如「繁荣」的教导），避免显示不带书名号的别名
+            let final_name = if cat == "周本材料" || real_name.starts_with("材料#") {
+                if name.is_empty() {
+                    real_name
+                } else {
+                    name.clone()
+                }
             } else {
-                name.clone()
+                real_name
             };
             CultivationItem {
                 item_id: *id,
@@ -255,16 +261,21 @@ pub fn calc_talent_materials(
         "须弥" => "诤言",
         "枫丹" => "公平",
         "纳塔" => "角逐",
-        _ => "繁荣",
+        "挪德卡莱" => "月光",
+        _ => region_hint,
     };
+    // 内嵌材料名称带中文书名号（如「自由」的教导），匹配关键词必须兼容书名号，否则会全部回退成「自由」系列
     let b3 = meta
-        .find_material_id_by_keyword(&format!("{series}的教导"))
+        .find_material_id_by_keyword(&format!("「{series}」的教导"))
+        .or_else(|| meta.find_material_id_by_keyword(&format!("{series}的教导")))
         .unwrap_or(104301);
     let b2 = meta
-        .find_material_id_by_keyword(&format!("{series}的指引"))
+        .find_material_id_by_keyword(&format!("「{series}」的指引"))
+        .or_else(|| meta.find_material_id_by_keyword(&format!("{series}的指引")))
         .unwrap_or(b3 + 1);
     let b1 = meta
-        .find_material_id_by_keyword(&format!("{series}的哲学"))
+        .find_material_id_by_keyword(&format!("「{series}」的哲学"))
+        .or_else(|| meta.find_material_id_by_keyword(&format!("{series}的哲学")))
         .unwrap_or(b3 + 2);
 
     const TABLE: [(u32, u32, u32, u32, u32, u32); 9] = [
@@ -325,10 +336,15 @@ pub fn calc_avatar_talent_materials(
     from_level: u32,
     to_level: u32,
 ) -> Vec<CultivationItem> {
-    let region = meta
-        .avatar_by_id(avatar_id)
-        .map(|a| a.region.as_str())
-        .unwrap_or("璃月");
+    let avatar = meta.avatar_by_id(avatar_id);
+    // 已确认的官方天赋书系列归属（其余角色回退到所属地区默认系列，不再全部错算成「自由」）
+    let region = match avatar.map(|a| a.name.as_str()) {
+        Some("胡桃" | "香菱" | "蓝砚") => "勤劳",
+        Some("钟离" | "凝光" | "行秋" | "重云") => "黄金",
+        Some("迪卢克" | "班尼特" | "诺艾尔" | "雷泽") => "抗争",
+        Some("甘雨" | "刻晴" | "申鹤") => "繁荣",
+        _ => avatar.map(|a| a.region.as_str()).unwrap_or("璃月"),
+    };
     calc_talent_materials(meta, from_level, to_level, region)
 }
 
@@ -391,8 +407,18 @@ pub fn save_plan(conn: &Connection, plan: &CultivationPlan) -> AppResult<()> {
     };
     if plan.id > 0 {
         conn.execute(
-            "UPDATE cultivation_plans SET kind=?1, target_name=?2, target_id=?3, from_level=?4, to_level=?5, items_json=?6 WHERE id=?7",
-            params![plan.kind, plan.target_name, plan.target_id as i64, plan.from_level as i64, plan.to_level as i64, items_json, plan.id],
+            "UPDATE cultivation_plans SET kind=?1, target_name=?2, target_id=?3, from_level=?4, to_level=?5, second_from=?6, second_to=?7, items_json=?8 WHERE id=?9",
+            params![
+                plan.kind,
+                plan.target_name,
+                plan.target_id as i64,
+                plan.from_level as i64,
+                plan.to_level as i64,
+                plan.second_from as i64,
+                plan.second_to as i64,
+                items_json,
+                plan.id
+            ],
         )?;
     } else {
         conn.execute(

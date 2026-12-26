@@ -14,18 +14,19 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AppError, AppResult};
 
 pub fn default_plugins_dir() -> PathBuf {
-    let base = dirs::data_local_dir()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("SnapAna").join("plugins")
+    crate::storage::default_data_dir().join("plugins")
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginManifest {
     pub id: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub version: String,
+    #[serde(default)]
     pub author: String,
+    #[serde(default)]
     pub description: String,
     #[serde(default)]
     pub entry: String,
@@ -103,8 +104,10 @@ pub fn scan_plugins(dir: &Path) -> Vec<PluginInfo> {
                     m.name = m.id.clone();
                 }
                 manifest = Some(m);
-            } else {
-                // 目录中查找任意 .dll
+            }
+
+            // 若无有效 manifest（不存在、JSON 损坏或缺字段解析失败），回退扫描目录中的 .dll 作为入口
+            if manifest.is_none() {
                 if let Ok(files) = std::fs::read_dir(&path) {
                     for f in files.flatten() {
                         if f.path()

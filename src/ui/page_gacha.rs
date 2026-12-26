@@ -45,7 +45,8 @@ impl HutaoApp {
         // 处理文件对话框返回
         if let Some(paths) = ui.file_dialog_result("uigf-import") {
             if let Some(p) = paths.first().cloned() {
-                let db_path = crate::storage::default_db_path();
+                // 必须写入当前 App 正在使用的数据库（而非硬编码默认路径，否则 --demo 或自定义数据目录下导入后列表为空）
+                let db_path = self.db.path.clone();
                 self.bridge.start_uigf_import(ui.waker(), p, db_path);
                 ui.toast("正在后台导入 UIGF 文件...").primary();
             }
@@ -110,33 +111,26 @@ impl HutaoApp {
                         self.load_demo_gacha(ui);
                     }
                     let more = ui.button("…").outline().small().tooltip("更多操作").response();
-                    if more.clicked() {
-                        self.gacha_menu_open = !self.gacha_menu_open;
-                    }
-                    if self.gacha_menu_open {
-                        ui.popover(&more).children(|ui| {
-                            if ui.menu_item("导入 UIGF").clicked() {
-                                do_import_dialog = true;
-                                self.gacha_menu_open = false;
-                                ui.close_popover();
-                            }
-                            if ui.menu_item("导出 UIGF v4").clicked() {
-                                do_export_dialog = true;
-                                self.gacha_menu_open = false;
-                                ui.close_popover();
-                            }
-                            if ui.menu_item("导出 CSV").clicked() {
-                                do_csv_dialog = true;
-                                self.gacha_menu_open = false;
-                                ui.close_popover();
-                            }
-                            if ui.menu_item("演示数据").clicked() {
-                                self.load_demo_gacha(ui);
-                                self.gacha_menu_open = false;
-                                ui.close_popover();
-                            }
-                        });
-                    }
+                    // 弹出菜单的开闭完全由 CPUI popover 自身状态管理（点击触发器自动开关、点击外部/Esc 自动关闭），
+                    // 不再叠加手动维护的 gacha_menu_open 布尔值，避免双状态失步导致「第一次点击菜单没反应」。
+                    ui.popover(&more).children(|ui| {
+                        if ui.menu_item("导入 UIGF").clicked() {
+                            do_import_dialog = true;
+                            ui.close_popover();
+                        }
+                        if ui.menu_item("导出 UIGF v4").clicked() {
+                            do_export_dialog = true;
+                            ui.close_popover();
+                        }
+                        if ui.menu_item("导出 CSV").clicked() {
+                            do_csv_dialog = true;
+                            ui.close_popover();
+                        }
+                        if ui.menu_item("演示数据").clicked() {
+                            self.load_demo_gacha(ui);
+                            ui.close_popover();
+                        }
+                    });
                 });
             });
 

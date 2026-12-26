@@ -2,7 +2,7 @@ use thiserror::Error;
 
 pub type AppResult<T> = Result<T, AppError>;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum AppError {
     #[error("参数无效：{0}")]
     InvalidInput(String),

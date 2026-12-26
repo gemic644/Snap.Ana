@@ -56,7 +56,7 @@ pub struct YaeSessionHandle {
     done: Arc<AtomicBool>,
     resume_flag: Arc<AtomicBool>,
     cached_result: Mutex<Option<YaeSessionResult>>,
-    cached_err: Mutex<Option<String>>,
+    cached_err: Mutex<Option<AppError>>,
 }
 
 impl YaeSessionHandle {
@@ -81,8 +81,9 @@ impl YaeSessionHandle {
             }
         }
         if let Ok(g) = self.cached_err.lock() {
-            if let Some(msg) = g.as_ref() {
-                return Some(Err(AppError::Parse(msg.clone())));
+            if let Some(err) = g.as_ref() {
+                // 保留原始 AppError 变体（例如 Cancelled），避免二次读取被包装成 Parse 错误
+                return Some(Err(err.clone()));
             }
         }
         match self.rx.try_recv() {
@@ -93,9 +94,8 @@ impl YaeSessionHandle {
                 Some(Ok(v))
             }
             Ok(Err(e)) => {
-                let msg = e.to_string();
                 if let Ok(mut g) = self.cached_err.lock() {
-                    *g = Some(msg.clone());
+                    *g = Some(e.clone());
                 }
                 Some(Err(e))
             }
@@ -136,8 +136,26 @@ pub fn start_yae_session(cfg: YaeSessionConfig) -> AppResult<YaeSessionHandle> {
         let done = Arc::new(AtomicBool::new(false));
         let resume_flag = Arc::new(AtomicBool::new(false));
 
-        // 预先在主调线程创建管道句柄，若已被占用立即报错返回（避免后台线程静默失败）
-        let server = PipeServer::create(PIPE_NAME)?;
+        // 预先在主调线程创建管道句柄，若已被其它进程长期占用则报错返回；
+        // 若只是上一次会话刚取消/释放中（ERROR_PIPE_BUSY=231 或 ERROR_ALREADY_EXISTS=183），短暂重试等待句柄关闭。
+        let mut last_create_err = None;
+        let mut server_opt = None;
+        for _attempt in 0..120 {
+            match PipeServer::create(PIPE_NAME) {
+                Ok(s) => {
+                    server_opt = Some(s);
+                    break;
+                }
+                Err(e) => {
+                    last_create_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+        }
+        let server = server_opt.ok_or_else(|| {
+            last_create_err
+                .unwrap_or_else(|| AppError::InvalidInput("创建 Yae 命名管道失败".into()))
+        })?;
         let cancel_bg = Arc::clone(&cancel);
         let done_bg = Arc::clone(&done);
         let resume_bg = Arc::clone(&resume_flag);
@@ -279,6 +297,10 @@ impl PipeServer {
                 )));
             }
         }
+        // 自连接唤醒（cancel 时主动连接一次本管道以解除 ConnectNamedPipe 阻塞）也会进入这里，必须检查取消标志
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AppError::Cancelled);
+        }
 
         // 用 ManuallyDrop<File> 包装借用句柄（PipeServer::drop 负责 Disconnect/Close，不重复关闭）
         let mut file =
@@ -297,7 +319,12 @@ impl PipeServer {
             // 读 1 字节命令类型（超时/阻塞由管道自然控制；客户端异常断开返回 UnexpectedEof）
             match file.read_exact(&mut buf1) {
                 Ok(()) => {}
-                Err(_) => break,
+                Err(_) => {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(AppError::Cancelled);
+                    }
+                    break;
+                }
             }
             let kind = buf1[0];
             match kind {
@@ -370,6 +397,10 @@ impl PipeServer {
                     // 未知字节，忽略继续读
                 }
             }
+        }
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AppError::Cancelled);
         }
 
         // 汇总成就与背包解析

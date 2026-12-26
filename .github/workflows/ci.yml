@@ -4,11 +4,39 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# 同一分支（或同一 PR）有新提交时自动取消正在运行的旧检查，避免排队浪费 runner 时间
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
+  format:
+    name: Format Check (rustfmt)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: rustfmt
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
   test-windows:
     name: Build & Test (Windows MSVC)
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -19,12 +47,31 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # 协议契约测试会调用 scripts/generate_update_manifest.py，固定 Python 3 避免镜像别名变动
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
       - name: Build UnlockerIsland DLL and test fixtures
         shell: cmd
         run: scripts\build-native.bat
 
-      - name: cargo fmt --check
-        run: cargo fmt --all -- --check
+      - name: Run all tests (locked dependencies)
+        run: cargo test --all-targets --locked
 
-      - name: cargo test
-        run: cargo test --all-targets
+  msrv-check:
+    name: MSRV Check (Rust 1.89)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install minimum supported Rust toolchain (1.89)
+        uses: dtolnay/rust-toolchain@1.89.0
+
+      - uses: Swatinem/rust-cache@v2
+
+      # 锁定 Cargo.lock 中的依赖版本进行编译检查，防止 PR 升级依赖或语法把最低支持 Rust 版本拉高
+      - name: cargo check --all-targets on MSRV
+        run: cargo check --all-targets --locked

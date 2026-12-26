@@ -157,23 +157,22 @@ impl Database {
              ORDER BY id ASC",
         )?;
         let rows = stmt.query_map(params![uid], |row| {
-            let tz_offset: i32 = row.get(9)?;
+            let tz_offset_raw: i32 = row.get(9)?;
             let unix: i64 = row.get(8)?;
-            let tz = FixedOffset::east_opt(tz_offset * 3600)
+            // tz_offset 列历史上写入的是 `local_minus_utc()`（秒）。兼容极早期按小时写入的小整数，避免二次乘 3600 溢出回退到 UTC+8
+            let tz_seconds = if (-24..=24).contains(&tz_offset_raw) {
+                tz_offset_raw * 3600
+            } else {
+                tz_offset_raw
+            };
+            let tz = FixedOffset::east_opt(tz_seconds)
                 .unwrap_or_else(|| FixedOffset::east_opt(8 * 3600).unwrap());
-            let dt: DateTime<FixedOffset> = tz
-                .from_local_datetime(
-                    &DateTime::<Utc>::from_timestamp(unix, 0)
-                        .unwrap()
-                        .naive_utc(),
-                )
+            // time_unix 存的是 UTC 时间戳秒；先按 UTC 还原再换算到原偏移时区，保持时刻与偏移均不变
+            let dt: DateTime<FixedOffset> = Utc
+                .timestamp_opt(unix, 0)
                 .single()
-                .unwrap_or_else(|| {
-                    Utc.timestamp_opt(unix, 0)
-                        .single()
-                        .unwrap()
-                        .with_timezone(&FixedOffset::east_opt(0).unwrap())
-                });
+                .unwrap_or_else(|| Utc.timestamp_opt(0, 0).single().unwrap())
+                .with_timezone(&tz);
             Ok(GachaItem {
                 id: row.get(0)?,
                 uid: row.get(1)?,

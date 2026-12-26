@@ -21,12 +21,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
       - name: Build UnlockerIsland DLL and test fixtures
         shell: cmd
         run: scripts\build-native.bat
 
       - name: Run tests
-        run: cargo test --all-targets
+        run: cargo test --all-targets --locked
 
       - name: Install cargo-packager
         run: cargo install cargo-packager --version 0.11.8 --locked

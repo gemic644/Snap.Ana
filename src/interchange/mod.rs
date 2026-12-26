@@ -218,28 +218,33 @@ pub fn list_achievement_archives(conn: &Connection) -> AppResult<Vec<Achievement
 
 pub fn save_achievement_archive(conn: &Connection, archive: &AchievementArchive) -> AppResult<()> {
     init_achievement_tables(conn)?;
+    // 删旧记录与写新记录必须在同一事务内完成：中途失败时回滚，避免原存档被清空后未写入新数据
+    let tx = conn.unchecked_transaction()?;
     let now = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    conn.execute(
+    tx.execute(
         "INSERT INTO achievement_archives(name, updated_at) VALUES (?1, ?2)
          ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at",
         params![archive.name, now],
     )?;
-    conn.execute(
+    tx.execute(
         "DELETE FROM achievement_records WHERE archive_name = ?1",
         params![archive.name],
     )?;
-    let mut stmt = conn.prepare(
-        "INSERT INTO achievement_records (archive_name, id, current, status, timestamp) VALUES (?1, ?2, ?3, ?4, ?5)",
-    )?;
-    for it in &archive.items {
-        stmt.execute(params![
-            archive.name,
-            it.id as i64,
-            it.current as i64,
-            it.status,
-            it.timestamp
-        ])?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO achievement_records (archive_name, id, current, status, timestamp) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for it in &archive.items {
+            stmt.execute(params![
+                archive.name,
+                it.id as i64,
+                it.current as i64,
+                it.status,
+                it.timestamp
+            ])?;
+        }
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -345,15 +350,17 @@ pub fn import_uiif(conn: &Connection, bytes: &[u8]) -> AppResult<UiifImportSumma
         .and_then(|v| v.as_array())
         .ok_or_else(|| AppError::InvalidInput("UIIF 缺少 list 字段".into()))?;
 
-    cultivation::get_owned_counts(conn)?;
     let mut counts: HashMap<u32, u32> = cultivation::get_owned_counts(conn)?;
     let mut summary = UiifImportSummary {
         source_app,
         ..Default::default()
     };
 
+    // 先收集全部写入项再开启事务执行，任何解析/SQL 错误都回滚，不留半截导入数据
+    let tx = conn.unchecked_transaction()?;
+
     // 装备记录缓存表（按 guid/index 保存）
-    conn.execute_batch(
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS inventory_equips (
             eq_key TEXT PRIMARY KEY,
             item_id INTEGER NOT NULL,
@@ -362,20 +369,24 @@ pub fn import_uiif(conn: &Connection, bytes: &[u8]) -> AppResult<UiifImportSumma
             detail_json TEXT NOT NULL
         );",
     )?;
-    conn.execute("DELETE FROM inventory_equips", [])?;
+    tx.execute("DELETE FROM inventory_equips", [])?;
 
     for raw in list {
         let item_id = match raw.get("itemId") {
             Some(Value::Number(n)) => n.as_u64().unwrap_or(0) as u32,
-            Some(Value::String(s)) => s.parse::<u32>().unwrap_or(0),
+            Some(Value::String(s)) => s.trim().parse::<u32>().unwrap_or(0),
             _ => 0,
         };
         if item_id == 0 {
             continue;
         }
         if let Some(mat) = raw.get("material").filter(|m| !m.is_null()) {
-            if let Some(c) = mat.get("count").and_then(|v| v.as_u64()) {
-                *counts.entry(item_id).or_insert(0) = c as u32;
+            let c = mat.get("count").and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+            });
+            if let Some(c) = c {
+                *counts.entry(item_id).or_insert(0) = c.min(u32::MAX as u64) as u32;
                 summary.material_kinds += 1;
                 summary.material_total += c;
                 continue;
@@ -390,8 +401,16 @@ pub fn import_uiif(conn: &Connection, bytes: &[u8]) -> AppResult<UiifImportSumma
                     .and_then(|m| m.as_object())
                     .and_then(|o| o.values().filter_map(|v| v.as_u64()).max())
                     .unwrap_or(1) as u32;
-                let key = format!("w-{item_id}-{level}-{promo}");
-                conn.execute(
+                // 相同武器多把并存：主键包含 guid（若有）或序号，避免同等级同突破武器互相覆盖
+                let guid = raw.get("guid").and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                });
+                let key = match guid {
+                    Some(g) => format!("w-{item_id}-{g}"),
+                    None => format!("w-{item_id}-{level}-{promo}-{}", summary.weapons),
+                };
+                tx.execute(
                     "INSERT OR REPLACE INTO inventory_equips(eq_key, item_id, kind, level, detail_json) VALUES (?1, ?2, 'weapon', ?3, ?4)",
                     params![key, item_id as i64, level as i64, serde_json::to_string(&json!({"level": level, "promote": promo, "affix": affix}))?],
                 )?;
@@ -405,15 +424,15 @@ pub fn import_uiif(conn: &Connection, bytes: &[u8]) -> AppResult<UiifImportSumma
                     .and_then(|v| v.as_array())
                     .map(|arr| arr.iter().filter_map(|v| v.as_u64()).collect())
                     .unwrap_or_default();
-                let key = format!(
-                    "r-{item_id}-{level}-{main_id}-{}",
-                    sub_ids
-                        .iter()
-                        .map(|s| s.to_string())
-                        .collect::<Vec<_>>()
-                        .join("_")
-                );
-                conn.execute(
+                let guid = raw.get("guid").and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                });
+                let key = match guid {
+                    Some(g) => format!("r-{item_id}-{g}"),
+                    None => format!("r-{item_id}-{level}-{main_id}-{}", summary.relics),
+                };
+                tx.execute(
                     "INSERT OR REPLACE INTO inventory_equips(eq_key, item_id, kind, level, detail_json) VALUES (?1, ?2, 'reliquary', ?3, ?4)",
                     params![key, item_id as i64, level as i64, serde_json::to_string(&json!({"level": level, "mainPropId": main_id, "appendPropIdList": sub_ids}))?],
                 )?;
@@ -423,7 +442,8 @@ pub fn import_uiif(conn: &Connection, bytes: &[u8]) -> AppResult<UiifImportSumma
         }
         if let Some(fur) = raw.get("furniture").filter(|m| !m.is_null()) {
             if let Some(c) = fur.get("count").and_then(|v| v.as_u64()) {
-                *counts.entry(item_id).or_insert(0) = c as u32;
+                *counts.entry(item_id).or_insert(0) = c.min(u32::MAX as u64) as u32;
+                summary.furniture += 1;
             }
         }
     }
@@ -435,12 +455,13 @@ pub fn import_uiif(conn: &Connection, bytes: &[u8]) -> AppResult<UiifImportSumma
         } else {
             "material"
         };
-        conn.execute(
+        tx.execute(
             "INSERT INTO inventory_items(item_id, count, item_type) VALUES (?1, ?2, ?3)
              ON CONFLICT(item_id) DO UPDATE SET count = excluded.count, item_type = excluded.item_type",
             params![*id as i64, *count as i64, kind],
         )?;
     }
+    tx.commit()?;
     Ok(summary)
 }
 
@@ -469,14 +490,46 @@ pub fn export_uiif_from_inventory(conn: &Connection) -> AppResult<String> {
 
 pub fn save_material_counts(conn: &Connection, items: &[(u32, u32)]) -> AppResult<()> {
     cultivation::get_owned_counts(conn)?;
+    let tx = conn.unchecked_transaction()?;
     for (id, count) in items {
-        conn.execute(
+        tx.execute(
             "INSERT INTO inventory_items(item_id, count, item_type) VALUES (?1, ?2, 'material')
              ON CONFLICT(item_id) DO UPDATE SET count = excluded.count",
             params![*id as i64, *count as i64],
         )?;
     }
+    tx.commit()?;
     Ok(())
+}
+
+/// 按导入模式合并成就档案：
+/// - `0` 贪婪（添加新数据，更新已完成项）：新状态更高时覆盖旧记录；
+/// - `1` 懒惰（添加新数据，跳过已完成项）：只新增本地没有的成就，不动已有记录；
+/// - `2` 覆盖（删除老数据，添加新的数据）：用导入结果完全替换旧档案。
+pub fn merge_achievement_items_with_mode(
+    mode: usize,
+    existing: &[AchievementRecord],
+    incoming: &[AchievementRecord],
+) -> Vec<AchievementRecord> {
+    match mode {
+        2 => {
+            let mut out = incoming.to_vec();
+            out.sort_by_key(|r| r.id);
+            out
+        }
+        1 => {
+            let mut out = existing.to_vec();
+            let known: std::collections::HashSet<u32> = out.iter().map(|r| r.id).collect();
+            for it in incoming {
+                if !known.contains(&it.id) {
+                    out.push(it.clone());
+                }
+            }
+            out.sort_by_key(|r| r.id);
+            out
+        }
+        _ => merge_achievement_items(existing, incoming),
+    }
 }
 
 /// 对 UIIF 中的圣遗物尝试按已知 appendPropId 映射表反推副词条并评分。

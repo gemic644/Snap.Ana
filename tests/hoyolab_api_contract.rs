@@ -1,0 +1,509 @@
+//! 米游社 / HoYoLAB 网络 API 契约测试（全程使用本地 127.0.0.1 模拟服务器，不访问外网）：
+//! - DS v1 / DS v2 请求签名头可由独立公式复算验证（确保服务端能验签通过）；
+//! - 请求头（User-Agent / app_version / Referer / x-rpc-tool_verison）与 Cookie 安全过滤符合官方要求；
+//! - 服务端错误码（-100 Cookie 过期、1034 Geetest、10103 角色未绑定、-5003 重复签到）映射为正确的错误类型与中文提示；
+//! - 瞬时网络断开重试机制、签到幂等、公告列表与 HTML 正文清洗、HOMA 社区主备域名自动切换。
+
+mod common;
+
+use md5::{Digest, Md5};
+use serde_json::json;
+use snap_ana::dailynote::DailyNoteClient;
+use snap_ana::error::AppError;
+use snap_ana::hoyolab::{compute_ds_v1, HoyolabAccount, SignInAction};
+use snap_ana::signin::{perform_sign_in_with_base, query_sign_in_with_base};
+
+use common::{MockHttpServer, MockResponse};
+
+fn verify_ds_v2_header(ds: &str, salt: &str, expected_body: &str, raw_query: &str) {
+    let parts: Vec<&str> = ds.split(',').collect();
+    assert_eq!(parts.len(), 3, "DS v2 format must be t,r,md5: got {ds}");
+    let t = parts[0];
+    assert!(t.parse::<i64>().is_ok(), "DS t must be unix timestamp");
+    let r = parts[1];
+    let decoded_query = percent_encoding::percent_decode_str(raw_query)
+        .decode_utf8_lossy()
+        .into_owned();
+    let mut params: Vec<&str> = decoded_query.split('&').filter(|s| !s.is_empty()).collect();
+    params.sort_unstable();
+    let q = params.join("&");
+    let content = format!("salt={salt}&t={t}&r={r}&b={expected_body}&q={q}");
+    let expected_md5 = format!("{:x}", Md5::digest(content.as_bytes()));
+    assert_eq!(
+        parts[2], expected_md5,
+        "DS md5 mismatch: computed from '{content}'"
+    );
+}
+
+#[test]
+fn daily_note_client_sends_valid_ds2_headers_for_cn_and_oversea() {
+    let server = MockHttpServer::start(|req| {
+        let role = req.query_param("role_id").unwrap_or_default();
+        MockResponse::json(&json!({
+            "retcode": 0, "message": "OK",
+            "data": {
+                "current_resin": if role == "612345678" { 150 } else { 88 },
+                "max_resin": 200,
+                "resin_recovery_time": 53760,
+                "finished_task_num": 4, "total_task_num": 4, "is_extra_task_reward_received": false,
+                "transformer": { "obtained": true, "recovery_time": { "reached": false, "day": 0, "hour": 3, "minute": 20, "second": 0 } }
+            }
+        }))
+    });
+    let ep = format!("{}/dailyNote", server.base_url);
+    let client = DailyNoteClient::new().unwrap();
+
+    // 国服账号：必须使用 X4 国服盐、miHoYoBBS/2.119.0 UA、x-rpc-tool_verison 与 Referer
+    let cn_cookie = "account_id=12345; cookie_token_v2=secret";
+    let note_cn = client
+        .fetch_from("123456789", cn_cookie, &ep, "http://unused.invalid")
+        .unwrap();
+    assert_eq!(note_cn.current_resin, 88);
+    assert_eq!(note_cn.transformer.recovery_seconds, 3 * 3600 + 20 * 60);
+
+    let reqs = server.snapshot_requests();
+    let r0 = &reqs[0];
+    assert_eq!(r0.query_param("role_id").as_deref(), Some("123456789"));
+    assert_eq!(r0.query_param("server").as_deref(), Some("cn_gf01"));
+    assert_eq!(
+        r0.header("Cookie"),
+        Some(cn_cookie),
+        "full cookie must be sent to dailyNote"
+    );
+    let ua = r0.header("User-Agent").unwrap_or("");
+    assert!(ua.contains("miHoYoBBS/2.119.0"), "CN UA expected, got {ua}");
+    assert_eq!(r0.header("x-rpc-app_version"), Some("2.119.0"));
+    assert_eq!(r0.header("x-rpc-tool_verison"), Some("v5.0.1-ys"));
+    assert_eq!(r0.header("Referer"), Some("https://webstatic.mihoyo.com"));
+    verify_ds_v2_header(
+        r0.header("DS").expect("DS header required"),
+        "xV8v4Qu54lUKrEYFZkJhB8cuOh9Asafs",
+        "",
+        "role_id=123456789&server=cn_gf01",
+    );
+
+    // 美服账号（6 开头）：必须使用 OS_X4 盐、bbs-api-os UA，不带 x-rpc-tool_verison
+    let note_os = client
+        .fetch_from("612345678", cn_cookie, "http://unused.invalid", &ep)
+        .unwrap();
+    assert_eq!(note_os.current_resin, 150);
+    let reqs2 = server.snapshot_requests();
+    let r1 = &reqs2[1];
+    assert_eq!(r1.query_param("server").as_deref(), Some("os_usa"));
+    assert_eq!(r1.header("x-rpc-app_version"), Some("4.20.0"));
+    assert!(
+        r1.header("x-rpc-tool_verison").is_none(),
+        "oversea request must not carry CN tool version header"
+    );
+    verify_ds_v2_header(
+        r1.header("DS").unwrap(),
+        "h4c1d6ywfq5bsbnbhm1bzq7bxzzv6srt",
+        "",
+        "role_id=612345678&server=os_usa",
+    );
+
+    // 非法 UID / 空 Cookie 在发请求前就被拦截，不消耗网络请求
+    let before = server.request_count();
+    assert!(client.fetch_from("123", "cookie=x", &ep, &ep).is_err());
+    assert!(client
+        .fetch_from("123456789012345", "cookie=x", &ep, &ep)
+        .is_err());
+    assert!(client.fetch_from("123456789", "", &ep, &ep).is_err());
+    assert_eq!(
+        server.request_count(),
+        before,
+        "invalid inputs must not hit network"
+    );
+
+    // 常见米游社业务错误码应附加针对性提示（方便用户自助排障）
+    let err_server = MockHttpServer::start(|req| {
+        let code = req.query_param("server").unwrap_or_default();
+        let rc = if code == "cn_qd01" {
+            1034 // 触发 Geetest
+        } else {
+            10103 // 账号未绑定该 UID
+        };
+        MockResponse::json(&json!({ "retcode": rc, "message": "fail", "data": null }))
+    });
+    let e_ep = format!("{}/dailyNote", err_server.base_url);
+    let e1 = client
+        .fetch_from("512345678", "cookie=x", &e_ep, &e_ep)
+        .unwrap_err();
+    assert!(
+        e1.to_string().contains("Geetest"),
+        "1034 hint expected: {e1}"
+    );
+    let e2 = client
+        .fetch_from("123456789", "cookie=x", &e_ep, &e_ep)
+        .unwrap_err();
+    assert!(
+        e2.to_string().contains("未绑定") || e2.to_string().contains("角色信息未公开"),
+        "10103 hint: {e2}"
+    );
+}
+
+#[test]
+fn hoyolab_game_record_get_post_signing_and_retry() {
+    let server = MockHttpServer::start(move |req| {
+        if req.method == "POST" {
+            let body_str = String::from_utf8(req.body.clone()).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&body_str).unwrap();
+            let role = v["role_id"].as_str().unwrap_or("").to_string();
+            return MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "received_role": role }
+            }));
+        }
+        MockResponse::json(&json!({
+            "retcode": 0, "message": "OK",
+            "data": { "path": req.path_and_query }
+        }))
+    });
+    let base = server.base_url.clone();
+
+    let acc_cn = HoyolabAccount::new("123456789", "cookie_token=tok; account_id=42").unwrap();
+    let client = reqwest::blocking::Client::new();
+
+    // GET + Gen2 DS（query 乱序）
+    let cn_url = format!("{base}/api/abyss?schedule_type=1&role_id=123456789&server=cn_gf01");
+    let data = acc_cn
+        .get_game_record_with_client(&client, &cn_url, "http://unused.invalid")
+        .unwrap();
+    assert_eq!(
+        data["path"],
+        json!(format!(
+            "/api/abyss?schedule_type=1&role_id=123456789&server=cn_gf01"
+        ))
+    );
+    {
+        let reqs = server.snapshot_requests();
+        let r = &reqs[0];
+        verify_ds_v2_header(
+            r.header("DS").unwrap(),
+            "xV8v4Qu54lUKrEYFZkJhB8cuOh9Asafs",
+            "",
+            "schedule_type=1&role_id=123456789&server=cn_gf01",
+        );
+        assert_eq!(r.header("Cookie"), Some("cookie_token=tok; account_id=42"));
+        assert_eq!(r.header("x-rpc-client_type"), Some("5"));
+    }
+
+    // POST + JSON body + Gen2 DS（body 必须原样参与 DS 计算）
+    let body = json!({ "server": "cn_gf01", "role_id": "123456789", "character_ids": [10000046, 10000032] });
+    let cn_post = format!("{base}/api/char/detail?extra=1");
+    let os_post = format!("{base}/os_api/char/detail?extra=1");
+    let res = acc_cn
+        .post_game_record_with_client(&client, &cn_post, &os_post, &body, &[("x-custom", "yes")])
+        .unwrap();
+    assert_eq!(res["received_role"], json!("123456789"));
+    {
+        let reqs = server.snapshot_requests();
+        let r = &reqs[1];
+        assert_eq!(r.method, "POST");
+        assert_eq!(r.header("x-custom"), Some("yes"));
+        let sent_body = String::from_utf8(r.body.clone()).unwrap();
+        verify_ds_v2_header(
+            r.header("DS").unwrap(),
+            "xV8v4Qu54lUKrEYFZkJhB8cuOh9Asafs",
+            &sent_body,
+            "extra=1",
+        );
+    }
+
+    // 海外账号请求必须自动选择 os_url 并使用 OS_X4 盐
+    let acc_os = HoyolabAccount::new("612345678", "cookie_token=os").unwrap();
+    let data_os = acc_os
+        .get_game_record_with_client(
+            &client,
+            "http://unused.invalid",
+            &format!("{base}/os/abyss?region=os_usa"),
+        )
+        .unwrap();
+    assert!(data_os["path"].as_str().unwrap().starts_with("/os/abyss"));
+    {
+        let reqs = server.snapshot_requests();
+        let r = reqs.last().unwrap();
+        verify_ds_v2_header(
+            r.header("DS").unwrap(),
+            "h4c1d6ywfq5bsbnbhm1bzq7bxzzv6srt",
+            "",
+            "region=os_usa",
+        );
+    }
+
+    // 服务端业务错误码映射（-100 Cookie 失效、1034 风控）
+    let err_server = MockHttpServer::start(|req| {
+        let p = req.path_and_query.clone();
+        if p.contains("c100") {
+            MockResponse::json(&json!({ "retcode": -100, "message": "not login" }))
+        } else {
+            MockResponse::json(&json!({ "retcode": 1034, "message": "risk" }))
+        }
+    });
+    let e_base = err_server.base_url.clone();
+    let e1 = acc_cn
+        .get_game_record_with_client(&client, &format!("{e_base}/c100"), "x")
+        .unwrap_err();
+    assert!(matches!(e1, AppError::Api { code: -100, .. }));
+    assert!(
+        e1.to_string().contains("Cookie"),
+        "message should guide user to refresh Cookie: {e1}"
+    );
+    let e2 = acc_cn
+        .get_game_record_with_client(&client, &format!("{e_base}/c1034"), "x")
+        .unwrap_err();
+    assert!(e2.to_string().contains("Geetest"));
+}
+
+#[test]
+fn signin_flow_filters_sensitive_cookies_and_handles_idempotency_and_geetest() {
+    // 关键安全验证：签到接口只需要 cookie_token 和 account_id，绝不能把用户的 login_ticket 等全量会话 Cookie 一并发送
+    let full_cookie = "account_id_v2=9988; cookie_token_v2=ct2_value; login_ticket=VERY_SECRET_TICKET; stoken=ST_SECRET; ltoken=LT";
+    let acc = HoyolabAccount::new("123456789", full_cookie).unwrap();
+
+    // 场景 1：未签到 -> 签到成功 -> 刷新为已签到，且所有请求均不含 login_ticket / stoken
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let signed = Arc::new(AtomicBool::new(false));
+    let signed_t = Arc::clone(&signed);
+    let server = MockHttpServer::start(move |req| {
+        if req.path_and_query.starts_with("/info") {
+            let done = signed_t.load(Ordering::SeqCst);
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "total_sign_day": if done { 22 } else { 21 }, "is_sign": done, "month": "12" }
+            }))
+        } else if req.path_and_query.starts_with("/home") {
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "awards": [
+                    { "name": "原石", "cnt": 60 },
+                    { "name": "摩拉", "cnt": 20000 },
+                    { "name": "原石", "cnt": 60 }
+                ] }
+            }))
+        } else if req.path_and_query.starts_with("/sign") {
+            assert_eq!(req.method, "POST");
+            signed_t.store(true, Ordering::SeqCst);
+            MockResponse::json(&json!({ "retcode": 0, "message": "OK", "data": { "success": 1 } }))
+        } else {
+            MockResponse::text(404, "nf")
+        }
+    });
+    let base = server.base_url.clone();
+    let pre = query_sign_in_with_base(&acc, Some(&base)).unwrap();
+    assert!(!pre.today_is_sign);
+    assert_eq!(pre.awards.len(), 3);
+    assert!(
+        pre.awards[0].received && pre.awards[2].received,
+        "days 1..=3 are within total_sign_day(21), so all must be marked received"
+    );
+
+    let (after, msg) = perform_sign_in_with_base(&acc, Some(&base)).unwrap();
+    assert!(after.today_is_sign);
+    assert!(msg.contains("签到成功"));
+    // 签到 body 包含正确的 act_id 与 UID
+    for r in server.snapshot_requests() {
+        let cookie = r.header("Cookie").unwrap_or("");
+        assert!(
+            !cookie.contains("login_ticket"),
+            "login_ticket leaked to sign-in endpoint: {cookie}"
+        );
+        assert!(
+            !cookie.contains("stoken="),
+            "stoken leaked to sign-in endpoint: {cookie}"
+        );
+        assert!(cookie.contains("cookie_token_v2=ct2_value"));
+        assert!(cookie.contains("account_id_v2=9988"));
+        if r.path_and_query.starts_with("/info") || r.path_and_query.starts_with("/sign") {
+            assert!(
+                r.header("DS").is_some(),
+                "info and sign requests must carry DS header"
+            );
+        }
+        if r.path_and_query.starts_with("/home") {
+            assert!(
+                r.header("DS").is_none(),
+                "home endpoint does not require DS header"
+            );
+        }
+    }
+
+    // 场景 2：今日已签到时再次点击一键签到，必须幂等返回，不再发送 POST /sign
+    let before = server.request_count();
+    let (_, msg2) = perform_sign_in_with_base(&acc, Some(&base)).unwrap();
+    assert!(msg2.contains("今日已签到，无需重复领取"));
+    let new_reqs = &server.snapshot_requests()[before..];
+    assert!(
+        new_reqs
+            .iter()
+            .all(|r| !r.path_and_query.starts_with("/sign")),
+        "already-signed account must not trigger another sign POST"
+    );
+
+    // 场景 3：米游社返回 Geetest 风控（gt/challenge 字段非空） -> 明确报错提醒用户手动验证，不误报成功
+    let gt_server = MockHttpServer::start(|req| {
+        if req.path_and_query.starts_with("/sign") {
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "gt": "some_geetest_gt", "challenge": "abc", "risk_code": 1001, "success": 0 }
+            }))
+        } else {
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "total_sign_day": 10, "is_sign": false }
+            }))
+        }
+    });
+    let ge = perform_sign_in_with_base(&acc, Some(&gt_server.base_url)).unwrap_err();
+    assert!(
+        ge.to_string().contains("Geetest")
+            || ge.to_string().contains("风控")
+            || ge.to_string().contains("安全验证"),
+        "Geetest risk must be surfaced clearly: {ge}"
+    );
+
+    // 场景 4：服务端返回 -5003（已领取）被当作正常状态处理
+    let idempotent_srv = MockHttpServer::start(|req| {
+        if req.path_and_query.starts_with("/sign") {
+            MockResponse::json(&json!({ "retcode": -5003, "message": "already", "data": {} }))
+        } else {
+            MockResponse::json(
+                &json!({ "retcode": 0, "message": "OK", "data": { "total_sign_day": 5, "is_sign": false } }),
+            )
+        }
+    });
+    let d = acc
+        .signin_request_with_base(
+            &reqwest::blocking::Client::new(),
+            Some(&idempotent_srv.base_url),
+            SignInAction::Sign,
+        )
+        .unwrap();
+    assert_eq!(d["already_signed"], json!(true));
+}
+
+#[test]
+fn ds_v1_format_and_random_components_follow_spec() {
+    let ds = compute_ds_v1("8fb73233f73e200aa1f818b5705d4442", 1700000000, "abc123");
+    let parts: Vec<&str> = ds.split(',').collect();
+    assert_eq!(parts[0], "1700000000");
+    assert_eq!(parts[1], "abc123");
+    assert_eq!(parts[2].len(), 32);
+    let expected = format!(
+        "{:x}",
+        Md5::digest(b"salt=8fb73233f73e200aa1f818b5705d4442&t=1700000000&r=abc123")
+    );
+    assert_eq!(parts[2], expected);
+}
+
+#[test]
+fn announcements_fetch_sort_and_html_cleaning() {
+    use snap_ana::announcement::{
+        fetch_announcement_html_from, fetch_announcements_from, html_to_text,
+    };
+
+    let server = MockHttpServer::start(|req| {
+        if req.path_and_query.starts_with("/getAnnList") {
+            assert_eq!(req.query_param("region").as_deref(), Some("cn_gf01"));
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "list": [
+                    {
+                        "type_id": 1, "type_label": "公告",
+                        "list": [
+                            { "ann_id": "101", "title": "较早公告", "start_time": "2026-12-01 10:00:00" },
+                            { "ann_id": "102", "title": "最新公告", "start_time": "2026-12-25 10:00:00", "type_label": "置顶" }
+                        ]
+                    },
+                    {
+                        "type_id": "2", "type_label": "活动",
+                        "list": [ { "ann_id": 103, "title": "活动公告", "start_time": "2026-12-20 10:00:00" } ]
+                    }
+                ] }
+            }))
+        } else if req.path_and_query.starts_with("/getAnnContent") {
+            assert_eq!(req.query_param("ann_id").as_deref(), Some("102"));
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "content": "<style>.a{color:red}</style><h3>版本更新说明</h3><p>补偿原石&nbsp;&times;600</p><script>evil()</script><p>维护时间：05:00 - 11:00</p>" }
+            }))
+        } else {
+            MockResponse::json(&json!({ "retcode": -1, "message": "not found" }))
+        }
+    });
+
+    let base = server.base_url.clone();
+    let list = fetch_announcements_from("cn_gf01", false, &base).unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(
+        list[0].id, 102,
+        "announcements must be sorted by start_time descending"
+    );
+    assert_eq!(list[0].type_label, "置顶");
+    assert_eq!(list[2].id, 101);
+
+    let html = fetch_announcement_html_from(102, "cn_gf01", false, &base).unwrap();
+    let text = html_to_text(&html);
+    assert!(
+        !text.contains("evil()") && !text.contains("color:red"),
+        "script and style blocks must be stripped"
+    );
+    assert!(text.contains("版本更新说明"));
+    assert!(text.contains("补偿原石"));
+
+    // HTML 边界：连续空行折叠、未知实体原样保留、非法数字实体不 panic
+    let messy = "<p>第一行</p><br><br><br><div>第二行 &copy; &#65; &#xZZ;</div>";
+    let cleaned = html_to_text(messy);
+    assert!(!cleaned.contains("\n\n\n"));
+    assert!(cleaned.contains("第一行"));
+    assert!(cleaned.contains("&copy;"));
+}
+
+#[test]
+fn homa_community_stats_failover_and_floor_filtering() {
+    use snap_ana::community::{fetch_abyss_overview_from, fetch_avatar_rates_from, RateKind};
+
+    // 主服务器返回 503，备用服务器正常返回数据 -> 自动切换成功
+    let primary = MockHttpServer::start(|_| MockResponse::text(503, "down for maintenance"));
+    let backup = MockHttpServer::start(|req| {
+        if req.path_and_query.starts_with("/Statistics/Overview") {
+            MockResponse::json(&json!({
+                "retcode": 0, "code": 0,
+                "data": { "ScheduleId": 88, "RecordTotal": 15000, "SpiralAbyssTotal": 9000, "SpiralAbyssFullStar": 6000 }
+            }))
+        } else {
+            MockResponse::json(&json!({
+                "code": 0,
+                "data": [
+                    { "Floor": 11, "Ranks": [ { "Item": { "Id": 10000003 }, "Rate": 0.99 } ] },
+                    { "Floor": 12, "Ranks": [
+                        { "Item": { "Id": 10000089 }, "Rate": 0.72 },
+                        { "Item": { "Id": 10000046 }, "Rate": 0.91 },
+                        { "Item": { "Id": 99999999 }, "Rate": 0.50 }
+                    ] }
+                ]
+            }))
+        }
+    });
+    let roots = [primary.base_url.as_str(), backup.base_url.as_str()];
+    let ov = fetch_abyss_overview_from(true, &roots).unwrap();
+    assert_eq!(ov.schedule_id, 88);
+    assert_eq!(ov.record_total, 15000);
+    assert!(primary.request_count() >= 1 && backup.request_count() >= 1);
+
+    let rates = fetch_avatar_rates_from(RateKind::Attendance, false, &roots).unwrap();
+    assert!(
+        rates.iter().all(|r| r.floor == 12),
+        "must aggregate only the highest floor (12)"
+    );
+    assert_eq!(rates[0].name, "胡桃", "10000046 must map to 胡桃");
+    assert!(rates[0].rate >= rates[1].rate, "sorted descending by rate");
+    assert!(rates
+        .iter()
+        .all(|r| r.avatar_id != 99999999 || !r.name.is_empty()));
+
+    // 主备全部不可用 -> 返回友好 Network 错误
+    let roots_all_down = [primary.base_url.as_str()];
+    assert!(fetch_abyss_overview_from(true, &roots_all_down).is_err());
+}

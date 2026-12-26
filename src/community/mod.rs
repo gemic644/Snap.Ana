@@ -35,13 +35,13 @@ pub struct TeamRankItem {
     pub count: i64,
 }
 
-fn get_homa_json(path: &str) -> AppResult<Value> {
+fn get_homa_json_from(path: &str, roots: &[&str]) -> AppResult<Value> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .user_agent(format!("Snap.Ana/{}", crate::VERSION))
         .build()?;
-    for root in [HOMA_PRIMARY, HOMA_BACKUP] {
-        let url = format!("{root}{path}");
+    for root in roots {
+        let url = format!("{}{}", root.trim_end_matches('/'), path);
         if let Ok(resp) = client.get(&url).send() {
             if resp.status().is_success() {
                 if let Ok(json) = resp.json::<Value>() {
@@ -62,10 +62,17 @@ fn get_homa_json(path: &str) -> AppResult<Value> {
 }
 
 pub fn fetch_abyss_overview(last: bool) -> AppResult<AbyssOverview> {
-    let d = get_homa_json(&format!(
-        "/Statistics/Overview?Last={}",
-        if last { "true" } else { "false" }
-    ))?;
+    fetch_abyss_overview_from(last, &[HOMA_PRIMARY, HOMA_BACKUP])
+}
+
+pub fn fetch_abyss_overview_from(last: bool, roots: &[&str]) -> AppResult<AbyssOverview> {
+    let d = get_homa_json_from(
+        &format!(
+            "/Statistics/Overview?Last={}",
+            if last { "true" } else { "false" }
+        ),
+        roots,
+    )?;
     Ok(AbyssOverview {
         schedule_id: d.get("ScheduleId").and_then(|v| v.as_i64()).unwrap_or(0),
         record_total: d.get("RecordTotal").and_then(|v| v.as_i64()).unwrap_or(0),
@@ -82,6 +89,14 @@ pub fn fetch_abyss_overview(last: bool) -> AppResult<AbyssOverview> {
 }
 
 pub fn fetch_avatar_rates(mode: RateKind, last: bool) -> AppResult<Vec<AvatarRateItem>> {
+    fetch_avatar_rates_from(mode, last, &[HOMA_PRIMARY, HOMA_BACKUP])
+}
+
+pub fn fetch_avatar_rates_from(
+    mode: RateKind,
+    last: bool,
+    roots: &[&str],
+) -> AppResult<Vec<AvatarRateItem>> {
     let path = match mode {
         RateKind::Attendance => format!("/Statistics/Avatar/AttendanceRate?Last={}", last as u8),
         RateKind::Utilization => format!("/Statistics/Avatar/UtilizationRate?Last={}", last as u8),
@@ -91,7 +106,7 @@ pub fn fetch_avatar_rates(mode: RateKind, last: bool) -> AppResult<Vec<AvatarRat
     let path = path
         .replace("Last=1", "Last=true")
         .replace("Last=0", "Last=false");
-    let d = get_homa_json(&path)?;
+    let d = get_homa_json_from(&path, roots)?;
     let meta = MetadataStore::get();
     let mut out = Vec::new();
 

@@ -33,8 +33,11 @@ cd /d "%~dp0\.."
 set "ROOT=%CD%"
 set "OUT=%ROOT%\native\prebuilt"
 set "TMP=%ROOT%\target\native-build"
+set "UOBJ=%TMP%\obj"
 if not exist "%OUT%" mkdir "%OUT%"
-if not exist "%TMP%\obj" mkdir "%TMP%\obj"
+if exist "%UOBJ%" rmdir /s /q "%UOBJ%"
+if not exist "%UOBJ%" mkdir "%UOBJ%"
+if not exist "%ROOT%\tests\fixtures" mkdir "%ROOT%\tests\fixtures"
 
 set "INC=/I"%ROOT%\native\unlocker-island\src" /I"%ROOT%\native\minhook\include" /I"%ROOT%\native\minhook\src" /I"%ROOT%\native\minhook\src\hde""
 set "CFLAGS=/nologo /std:c++20 /EHsc /utf-8 /O2 /MT /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /c"
@@ -58,8 +61,11 @@ link /nologo /DLL /OUT:"%OUT%\UnlockerIsland.dll" %OBJS% user32.lib comctl32.lib
 
 echo [3/3] Compiling test fixtures...
 cl /nologo /O2 /MT "%ROOT%\native\test_target\child_sleep.c" /Fo"%TMP%\child_sleep.obj" /Fe"%TMP%\child_sleep.exe" /link user32.lib || exit /b 1
-if not exist "%ROOT%\tests\fixtures" mkdir "%ROOT%\tests\fixtures"
 copy /Y "%TMP%\child_sleep.exe" "%ROOT%\tests\fixtures\child_sleep.exe" >nul
+
+cl /nologo /O2 /MT /LD "%ROOT%\native\test_target\test_island_mock.c" /Fo"%TMP%\test_island_mock.obj" /Fe"%TMP%\test_island_mock.dll" /link user32.lib /IMPLIB:"%TMP%\test_island_mock.lib" || exit /b 1
+
+cl /nologo /O2 /MT /LD "%ROOT%\native\test_target\mock_plugin.c" /Fo"%TMP%\mock_plugin.obj" /Fe"%TMP%\mock_plugin.dll" /link /IMPLIB:"%TMP%\mock_plugin.lib" || exit /b 1
 
 echo Built UnlockerIsland.dll and test fixtures successfully.
 exit /b 0

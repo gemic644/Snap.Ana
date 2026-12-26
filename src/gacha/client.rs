@@ -32,22 +32,48 @@ impl GachaQuery {
         if trimmed.is_empty() {
             return Err(AppError::InvalidInput("祈愿链接不能为空".into()));
         }
-        let query_part = if let Some((_, q)) = trimmed.split_once('?') {
-            q
-        } else if trimmed.contains('=') {
+        // 若整串被 percent-encoded（含 '=' 被编码为 %3D、'?' 被编码为 %3F），先整体解码一次再提取 query
+        let fully_decoded;
+        let working = if !trimmed.contains('?') && !trimmed.contains('=') {
+            let dec = percent_encoding::percent_decode_str(trimmed)
+                .decode_utf8_lossy()
+                .into_owned();
+            if dec.contains("authkey=") || dec.contains('?') {
+                fully_decoded = dec;
+                fully_decoded.trim()
+            } else {
+                trimmed
+            }
+        } else {
             trimmed
+        };
+
+        let raw_query_part = if let Some((_, q)) = working.split_once('?') {
+            q
+        } else if working.contains('=') {
+            working
         } else {
             return Err(AppError::InvalidInput(
                 "未找到 query 参数，请粘贴以 http 开头且包含 authkey= 的完整祈愿链接".into(),
             ));
         };
+        // 去除浏览器地址栏复制时可能附带的 URL fragment（#...）
+        let query_part = raw_query_part
+            .split_once('#')
+            .map(|(head, _)| head)
+            .unwrap_or(raw_query_part);
 
         // 原项目从 Chromium 缓存提取的链接可能是 percent-encoded 整个字符串的形式
         let decoded = percent_encoding::percent_decode_str(query_part)
             .decode_utf8_lossy()
             .into_owned();
         let source = if decoded.contains("authkey=") && !query_part.contains("authkey=") {
-            decoded.as_str()
+            // 解码后若仍是完整 URL（含 ? 或 = 前缀），只取其 query 部分，避免把 `https://...?k` 当作参数名
+            let s = decoded
+                .split_once('?')
+                .map(|(_, q)| q)
+                .unwrap_or(decoded.as_str());
+            s.split_once('#').map(|(h, _)| h).unwrap_or(s)
         } else {
             query_part
         };
@@ -280,29 +306,45 @@ pub fn find_url_in_bytes(bytes: &[u8]) -> Option<String> {
     const CN_MARK: &[u8] = b"https://webstatic.mihoyo.com/hk4e/event/e20190909gacha";
     const OS_MARK: &[u8] = b"https://gs.hoyoverse.com/genshin/event/e20190909gacha";
 
+    // 缓存中可能先写入国服、后写入国际服（或相反），按在整个文件中最后出现的位置选取最新记录，
+    // 与原版 LastIndexOf 一致；若最新一条是未写完的截断记录，再向前回退查找更早的完整记录。
+    let mut positions: Vec<(usize, &[u8])> = Vec::new();
     for marker in [CN_MARK, OS_MARK] {
-        if let Some(pos) = rfind_subslice(bytes, marker) {
-            let tail = &bytes[pos..];
-            let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
-            if let Ok(s) = std::str::from_utf8(&tail[..end]) {
-                let cleaned =
-                    s.trim_end_matches(|c: char| c.is_whitespace() || c == '"' || c == '\'');
-                if cleaned.contains("authkey=") {
-                    return Some(cleaned.to_string());
-                }
+        let mut from = 0usize;
+        while let Some(pos) = find_subslice(&bytes[from..], marker) {
+            positions.push((from + pos, marker));
+            from += pos + marker.len();
+            if from > bytes.len() {
+                break;
+            }
+        }
+    }
+    positions.sort_by_key(|(pos, _)| std::cmp::Reverse(*pos));
+
+    for (pos, _) in positions {
+        let tail = &bytes[pos..];
+        // Chromium 缓存条目以 NUL 结尾；无 NUL 终止符说明 URL 尚未完整写入，跳过
+        let Some(end) = tail.iter().position(|&b| b == 0) else {
+            continue;
+        };
+        if let Ok(s) = std::str::from_utf8(&tail[..end]) {
+            let cleaned = s.trim_end_matches(|c: char| c.is_whitespace() || c == '"' || c == '\'');
+            if cleaned
+                .split_once("authkey=")
+                .is_some_and(|(_, k)| !k.is_empty())
+            {
+                return Some(cleaned.to_string());
             }
         }
     }
     None
 }
 
-fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.len() > haystack.len() {
         return None;
     }
-    (0..=haystack.len() - needle.len())
-        .rev()
-        .find(|&i| &haystack[i..i + needle.len()] == needle)
+    (0..=haystack.len() - needle.len()).find(|&i| &haystack[i..i + needle.len()] == needle)
 }
 
 pub struct GachaLogClient {
@@ -311,10 +353,16 @@ pub struct GachaLogClient {
 
 impl GachaLogClient {
     pub fn new() -> AppResult<Self> {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBS/2.119.0")
-            .build()?;
+        Self::with_client(
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBS/2.119.0")
+                .build()?,
+        )
+    }
+
+    /// 允许测试或调用方注入自定义 `reqwest::blocking::Client`（例如指向本地模拟服务器）。
+    pub fn with_client(client: reqwest::blocking::Client) -> AppResult<Self> {
         Ok(Self { client })
     }
 
@@ -324,10 +372,13 @@ impl GachaLogClient {
         gacha_type: u32,
         end_id: i64,
     ) -> AppResult<(String, Vec<GachaItem>)> {
-        let url = query.page_url(gacha_type, end_id);
+        self.fetch_page_from_url(&query.page_url(gacha_type, end_id))
+    }
+
+    fn fetch_page_from_url(&self, url: &str) -> AppResult<(String, Vec<GachaItem>)> {
         let resp = self
             .client
-            .get(&url)
+            .get(url)
             .header("Referer", "https://webstatic.mihoyo.com/")
             .send()?;
         if !resp.status().is_success() {
@@ -385,6 +436,29 @@ impl GachaLogClient {
         should_cancel: &Arc<AtomicBool>,
         on_progress: &mut dyn FnMut(FetchProgress),
     ) -> AppResult<Vec<GachaItem>> {
+        self.fetch_all_with_base_url(
+            query,
+            only_type,
+            lazy,
+            known_newest_id,
+            should_cancel,
+            on_progress,
+            None,
+        )
+    }
+
+    /// 与 `fetch_all` 相同的翻页逻辑，但允许测试传入本地模拟服务器的基础 URL（避免外网请求与真实账号依赖）。
+    /// 真实调用传 `None` 时使用 `query.endpoint` 与 `PAGE_SIZE` 分页大小。
+    pub fn fetch_all_with_base_url(
+        &self,
+        query: &GachaQuery,
+        only_type: Option<u32>,
+        lazy: bool,
+        known_newest_id: &dyn Fn(u32) -> Option<i64>,
+        should_cancel: &Arc<AtomicBool>,
+        on_progress: &mut dyn FnMut(FetchProgress),
+        base_url_override: Option<(&str, usize)>,
+    ) -> AppResult<Vec<GachaItem>> {
         let types: Vec<u32> = match only_type {
             Some(t) => vec![t],
             None => QUERY_TYPES.to_vec(),
@@ -407,12 +481,20 @@ impl GachaLogClient {
                 if should_cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let (_, page) = self.fetch_page(query, qtype, end_id)?;
+                let page_url = match base_url_override {
+                    Some((base, page_size)) => {
+                        format!("{base}?gacha_type={qtype}&size={page_size}&end_id={end_id}")
+                    }
+                    None => query.page_url(qtype, end_id),
+                };
+                let (_, page) = self.fetch_page_from_url(&page_url)?;
                 progress.pages_fetched += 1;
                 let count = page.len();
+                let mut hit_known = false;
 
                 for item in page {
                     if lazy && item.id <= db_end {
+                        hit_known = true;
                         break;
                     }
                     end_id = item.id;
@@ -428,19 +510,22 @@ impl GachaLogClient {
                 );
                 on_progress(progress.clone());
 
-                if count < PAGE_SIZE || should_cancel.load(Ordering::Relaxed) {
+                let page_size = base_url_override.map(|(_, s)| s).unwrap_or(PAGE_SIZE);
+                if hit_known || count < page_size || should_cancel.load(Ordering::Relaxed) {
                     break;
                 }
                 if end_id == 0 {
                     break;
                 }
 
-                // 限速随机休眠 0.8~1.4 秒，与原项目的 1~2 秒策略一致
-                let sleep_ms = rand::thread_rng().gen_range(800..1400);
-                std::thread::sleep(Duration::from_millis(sleep_ms));
+                // 限速随机休眠 0.8~1.4 秒，与原项目的 1~2 秒策略一致（本地模拟端点跳过限速）
+                if base_url_override.is_none() {
+                    let sleep_ms = rand::thread_rng().gen_range(800..1400);
+                    std::thread::sleep(Duration::from_millis(sleep_ms));
+                }
             }
 
-            if type_index + 1 < types.len() {
+            if type_index + 1 < types.len() && base_url_override.is_none() {
                 std::thread::sleep(Duration::from_millis(
                     rand::thread_rng().gen_range(800..1200),
                 ));

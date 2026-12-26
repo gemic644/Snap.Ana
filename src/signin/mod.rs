@@ -39,7 +39,15 @@ fn as_i64(v: Option<&Value>) -> i64 {
 }
 
 pub fn query_sign_in(acc: &HoyolabAccount) -> AppResult<SignInStatus> {
-    let info = acc.signin_request(SignInAction::Info)?;
+    query_sign_in_with_base(acc, None)
+}
+
+pub fn query_sign_in_with_base(
+    acc: &HoyolabAccount,
+    base: Option<&str>,
+) -> AppResult<SignInStatus> {
+    let client = acc.client()?;
+    let info = acc.signin_request_with_base(&client, base, SignInAction::Info)?;
     let total_sign_day = as_i64(info.get("total_sign_day")) as i32;
     let today_is_sign = info
         .get("is_sign")
@@ -53,7 +61,7 @@ pub fn query_sign_in(acc: &HoyolabAccount) -> AppResult<SignInStatus> {
 
     // 奖励列表来自 Home 接口（失败不阻断核心状态显示）
     let mut awards = Vec::new();
-    if let Ok(home) = acc.signin_request(SignInAction::Home) {
+    if let Ok(home) = acc.signin_request_with_base(&client, base, SignInAction::Home) {
         if let Some(arr) = home.get("awards").and_then(|v| v.as_array()) {
             for (idx, item) in arr.iter().enumerate() {
                 let name = item
@@ -96,12 +104,20 @@ pub fn query_sign_in(acc: &HoyolabAccount) -> AppResult<SignInStatus> {
 }
 
 pub fn perform_sign_in(acc: &HoyolabAccount) -> AppResult<(SignInStatus, String)> {
-    let pre = query_sign_in(acc)?;
+    perform_sign_in_with_base(acc, None)
+}
+
+pub fn perform_sign_in_with_base(
+    acc: &HoyolabAccount,
+    base: Option<&str>,
+) -> AppResult<(SignInStatus, String)> {
+    let client = acc.client()?;
+    let pre = query_sign_in_with_base(acc, base)?;
     if pre.today_is_sign {
         return Ok((pre, "今日已签到，无需重复领取".to_string()));
     }
 
-    let res = acc.signin_request(SignInAction::Sign)?;
+    let res = acc.signin_request_with_base(&client, base, SignInAction::Sign)?;
     let gt = res.get("gt").and_then(|v| v.as_str()).unwrap_or("");
     let challenge = res.get("challenge").and_then(|v| v.as_str()).unwrap_or("");
     let risk_code = as_i64(res.get("risk_code"));
@@ -117,8 +133,10 @@ pub fn perform_sign_in(acc: &HoyolabAccount) -> AppResult<(SignInStatus, String)
     }
 
     // 签到请求后稍作延迟再查询最新天数（米游社部分节点异步刷新）
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let mut after = query_sign_in(acc)?;
+    if base.is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let mut after = query_sign_in_with_base(acc, base)?;
     let msg = if after.today_is_sign {
         "签到成功！原石与每日奖励已发放到游戏邮箱".to_string()
     } else {

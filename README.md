@@ -225,14 +225,20 @@ native/
 
 ## 测试与验证
 
-仓库包含 33+ 项自动化测试（全部纳入 GitHub Actions Windows CI）：
+GitHub Actions CI（`.github/workflows/ci.yml`）在每次 Push 到 `main` 与每次 PR 时并行执行三项检查：
 
-- 核心逻辑：DS 签名、UIGF 时区无损往返、SQLite 去重与覆盖保护、米游社各接口解析、圣遗物评分系数（精确校验评分公式）、UIAF 合并保护与状态字符串兼容、UIIF 库存往返、元数据加载与成长曲线精确值（如胡桃 90 级满突破生命值 `15552`、攻击 `106`、暴伤 `38.4%`）。
-- 图鉴与养成：突破材料区间覆盖、天赋皇冠统计、计划存取。
-- Yae 协议：手写 Protobuf 编解码、打乱字段号后的成就字段自动推断、背包物品（武器精炼、圣遗物主副词条与 packed repeated 编码）解析。
-- **自动更新端到端测试 (`tests/updater_e2e.rs`)**：启动本地 HTTP 服务模拟 GitHub Releases，真实 minisign 密钥签名安装包 → 验证检测更高版本、下载与签名校验通过；篡改一个字节的安装包必须验签失败并拒绝安装。
-- **真实远程注入端到端测试 (`tests/injector_e2e.rs`)**：挂起启动真实子进程 `child_sleep.exe` → `VirtualAllocEx` + `WriteProcessMemory` + `CreateRemoteThread(LoadLibraryW)` 注入真实编译的测试 DLL → 验证 DLL 在目标进程内回写 `Started` 与 UID，以及宿主修改 FOV/帧率后**在目标进程内部**被注入线程实时读取生效。
-- UI 测试：15 个页面在「空库/有数据 × 深/浅色」下的 CPUI 离屏像素渲染测试，以及 `cpui-test` 真实鼠标点击侧边栏 15 项导航、开关切换、Tab 切换与双击表格行的交互测试。
+1. **Format Check (`rustfmt`)**：`cargo fmt --all -- --check` 格式门禁。
+2. **Build & Test (Windows MSVC)**：先执行 `scripts\build-native.bat` 编译解锁器 DLL 与原生测试桩，再运行 `cargo test --all-targets --locked` 全量测试；固定 Python 3 以保证发布清单脚本契约测试可运行。
+3. **MSRV Check (Rust 1.89)**：在 `Cargo.toml` 声明的最低支持版本 `1.89` 上执行 `cargo check --all-targets --locked`，防止依赖升级或新语法悄悄抬高构建门槛。
+
+Release 工作流（`.github/workflows/release.yml`）在打包 NSIS 安装器前同样执行全量 `--locked` 测试。
+
+测试用例按真实场景组织，全部离线可重复执行（网络测试使用 `127.0.0.1` 本地模拟服务器，不访问外网、不需要真实 Cookie）：
+
+- **核心逻辑与跨工具互导（`tests/core_tests.rs`、`tests/business_scenarios.rs`、`tests/system_and_tools_tests.rs`）**：DS 签名复算、国服/美服/欧服多账号 SQLite 跨时区往返、懒更新翻页在已知边界停止、UIGF v2/v3/v4 与 CSV 互导、UIAF 三种导入模式（贪婪/懒惰/覆盖）与事务原子性回滚、UIIF 部分合并与养成缺口扣减、突破档位边界与天赋皇冠统计、武器与角色 90 级面板白值（如护摩之杖暴伤 `66.2%`、胡桃生命 `15552`）、圣遗物推荐评分与特殊能量角色规则、Cookie 隐私落盘保护（子进程隔离环境变量测试）。
+- **米游社真实接口 DTO 与 API 契约（`tests/business_scenarios.rs`、`tests/hoyolab_api_contract.rs`）**：按官方 C# DTO 字段结构构造深渊、幻想真境剧诗、幽境危战、角色列表/详情/玩家档案、活动日历响应验证解析；本地 HTTP 服务验证请求头 `DS` 独立验签、国服/海外盐差异、签到 Cookie 过滤（不发送 `login_ticket`/`stoken`）、签到幂等与 Geetest 风控提示、公告 HTML 清洗、HOMA 主备域名切换。
+- **协议与原生二进制端到端（`tests/protocol_and_api_e2e.rs`、`tests/injector_e2e.rs`、`tests/updater_e2e.rs`）**：Yae 命名管道真实客户端连接完成 `0xFA/0xFB/0xFD/0xFE/0x04/0x03/0xFF` 协议握手与抓包、取消唤醒与断连清理、损坏/截断 Protobuf 字节安全处理；真实编译并 `LoadLibraryW` 加载插件桩 DLL 调用 `info`/`invoke`/`free` ABI 并验证内存安全与多线程并发；`generate_update_manifest.py` 生成结果与客户端更新器验签全链路契约；真实远程线程注入子进程；minisign 签名安装包验签拒绝篡改。
+- **UI 交互与完整工作流（`tests/ui_interaction.rs`、`tests/ui_workflows.rs`、`tests/ui_smoke.rs`、`tests/login_dialog.rs`）**：15 个页面在「空库/演示数据 × 深浅主题」下离屏渲染；`cpui-test` 真实鼠标键盘与文件对话框模拟驱动完整工作流：祈愿导出 → 二次确认清空 → UIGF 导入恢复、设置页按 UID 查看/删除档案、养成计划新建（库存抵扣）与删除、成就存档空名校验/导入模式/导出/删除、启动预设保存/应用/删除与剪贴板复制、真实子进程启动与反馈诊断报告导出。
 
 ## 许可证与致谢
 

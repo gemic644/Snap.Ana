@@ -459,7 +459,7 @@ impl HutaoApp {
 
 fn level_bounds(kind: usize) -> (i64, i64) {
     match kind {
-        1 => (1, 15),
+        1 => (1, 10),
         _ => (1, 90),
     }
 }

@@ -64,13 +64,21 @@ fn ann_query(region: &str, is_oversea: bool) -> String {
 }
 
 pub fn fetch_announcements(region: &str, is_oversea: bool) -> AppResult<Vec<AnnouncementItem>> {
+    fetch_announcements_from(region, is_oversea, base_url(is_oversea))
+}
+
+pub fn fetch_announcements_from(
+    region: &str,
+    is_oversea: bool,
+    base: &str,
+) -> AppResult<Vec<AnnouncementItem>> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
         .build()?;
     let url = format!(
-        "{}getAnnList?{}",
-        base_url(is_oversea),
+        "{}/getAnnList?{}",
+        base.trim_end_matches('/'),
         ann_query(region, is_oversea)
     );
     let resp = client.get(&url).send()?;
@@ -167,13 +175,22 @@ pub fn fetch_announcements(region: &str, is_oversea: bool) -> AppResult<Vec<Anno
 }
 
 pub fn fetch_announcement_html(ann_id: i64, region: &str, is_oversea: bool) -> AppResult<String> {
+    fetch_announcement_html_from(ann_id, region, is_oversea, base_url(is_oversea))
+}
+
+pub fn fetch_announcement_html_from(
+    ann_id: i64,
+    region: &str,
+    is_oversea: bool,
+    base: &str,
+) -> AppResult<String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
         .build()?;
     let url = format!(
-        "{}getAnnContent?{}&ann_id={ann_id}",
-        base_url(is_oversea),
+        "{}/getAnnContent?{}&ann_id={ann_id}",
+        base.trim_end_matches('/'),
         ann_query(region, is_oversea)
     );
     let resp = client.get(&url).send()?;

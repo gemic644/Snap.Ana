@@ -62,33 +62,43 @@ pub fn fetch_player_index(acc: &HoyolabAccount) -> AppResult<PlayerProfile> {
     let cn = format!("https://api-takumi-record.mihoyo.com/game_record/app/genshin/api/index?{q}");
     let os = format!("https://bbs-api-os.hoyolab.com/game_record/app/genshin/api/index?{q}");
     let data = acc.get_game_record(&cn, &os)?;
+    parse_player_index_data(&data, &acc.uid)
+}
+
+/// 解析米游社 `index` 接口返回的 `data`（字段与原版 `PlayerInfo` DTO 对齐）。
+pub fn parse_player_index_data(data: &Value, uid: &str) -> AppResult<PlayerProfile> {
     if data.is_null() || !data.is_object() {
         return Err(AppError::Parse("玩家档案返回空数据".into()));
     }
     let stats = data.get("stats").unwrap_or(&Value::Null);
+    let role = data.get("role").unwrap_or(&Value::Null);
     let nickname = {
-        let n = str_of(&data, &["nickname", "name"]);
+        let n = str_of(role, &["nickname", "name"]);
         if n.is_empty() {
-            str_of(stats, &["nickname"])
+            str_of(&data, &["nickname", "name"])
         } else {
             n
         }
     };
     let mut regions = Vec::new();
-    if let Some(arr) = data.get("explorations").and_then(|v| v.as_array()) {
+    // 真实接口字段为 `world_explorations`（兼容旧版 `explorations`）；
+    // `exploration_percentage` 单位是千分比（1000 = 100%）。
+    let expl = data
+        .get("world_explorations")
+        .or_else(|| data.get("explorations"))
+        .and_then(|v| v.as_array());
+    if let Some(arr) = expl {
         for r in arr {
             let name = str_of(r, &["name", "region_name"]);
             let pct = r
                 .get("exploration_percentage")
                 .and_then(|v| v.as_f64())
-                .unwrap_or_else(|| {
-                    let raw = r.get("percentage").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    if raw > 1.0 {
-                        raw / 100.0
-                    } else {
-                        raw
-                    }
-                });
+                .map(|raw| raw / 1000.0)
+                .or_else(|| {
+                    let raw = r.get("percentage").and_then(|v| v.as_f64())?;
+                    Some(if raw > 1.0 { raw / 100.0 } else { raw })
+                })
+                .unwrap_or(0.0);
             if !name.is_empty() {
                 regions.push((name, pct.clamp(0.0, 1.0)));
             }
@@ -96,15 +106,57 @@ pub fn fetch_player_index(acc: &HoyolabAccount) -> AppResult<PlayerProfile> {
     }
     Ok(PlayerProfile {
         nickname,
-        level: u32_of(&data, &["level"]),
-        world_level: u32_of(&data, &["world_level"]),
-        uid: acc.uid.clone(),
+        level: u32_of(role, &["level"]).max(u32_of(&data, &["level"])),
+        world_level: u32_of(stats, &["world_level"]).max(u32_of(&data, &["world_level"])),
+        uid: uid.to_string(),
         avatar_count: u32_of(stats, &["avatar_number"]),
         achievement_count: u32_of(stats, &["achievement_number"]),
         abyss_floor: str_of(stats, &["spiral_abyss"]),
         active_days: u32_of(stats, &["active_day_number"]),
         regions,
     })
+}
+
+/// 将米游社元素标识（中文、数字枚举或英文元素名）转换为中文属性名。
+pub fn element_label(v: &Value) -> String {
+    let raw = str_of(&serde_json::json!({ "v": v }), &["v"]);
+    match raw.trim().to_lowercase().as_str() {
+        "1" | "pyro" | "fire" | "火" | "火元素" => "火".to_string(),
+        "2" | "hydro" | "water" | "水" | "水元素" => "水".to_string(),
+        "3" | "dendro" | "grass" | "wood" | "草" | "草元素" => "草".to_string(),
+        "4" | "electro" | "electric" | "雷" | "雷元素" => "雷".to_string(),
+        "5" | "cryo" | "ice" | "冰" | "冰元素" => "冰".to_string(),
+        "7" | "anemo" | "wind" | "风" | "风元素" => "风".to_string(),
+        "8" | "geo" | "rock" | "岩" | "岩元素" => "岩".to_string(),
+        _ => {
+            if raw.is_empty() || raw == "0" {
+                String::new()
+            } else {
+                raw
+            }
+        }
+    }
+}
+
+fn rarity_of(v: &Value) -> u32 {
+    let raw = str_of(&serde_json::json!({ "v": v }), &["v"]);
+    if let Ok(n) = raw.trim().parse::<u32>() {
+        return if n == 105 { 5 } else { n };
+    }
+    let u = raw.trim().to_uppercase();
+    if u.contains("ORANGE") || u.contains("GOLD") || u.contains("RED") {
+        5
+    } else if u.contains("PURPLE") {
+        4
+    } else if u.contains("BLUE") {
+        3
+    } else if u.contains("GREEN") {
+        2
+    } else if u.contains("WHITE") {
+        1
+    } else {
+        0
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -126,6 +178,12 @@ pub fn fetch_character_list(acc: &HoyolabAccount) -> AppResult<Vec<CharacterSumm
         &body,
         &[],
     )?;
+    Ok(parse_character_list_data(&data))
+}
+
+/// 解析 `character/list` 返回的 `data`（含 `list` 数组）。
+pub fn parse_character_list_data(data: &Value) -> Vec<CharacterSummary> {
+    let meta = crate::metadata::MetadataStore::get();
     let arr = data
         .get("list")
         .and_then(|v| v.as_array())
@@ -139,17 +197,38 @@ pub fn fetch_character_list(acc: &HoyolabAccount) -> AppResult<Vec<CharacterSumm
             name = avatar_name_fallback(id);
         }
         let weapon_name = match c.get("weapon") {
-            Some(Value::Object(_)) => str_of(&c["weapon"], &["name", "title"]),
+            Some(w @ Value::Object(_)) => {
+                let n = str_of(w, &["name", "title"]);
+                if n.is_empty() {
+                    let wid = u32_of(w, &["id"]);
+                    if wid > 0 {
+                        meta.weapon_name_by_id(wid)
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    n
+                }
+            }
             Some(Value::String(s)) => s.clone(),
             _ => str_of(c, &["weapon_name"]),
         };
+        let icon = str_of(c, &["icon", "side_icon"]);
         out.push(CharacterSummary {
             id,
             name,
             level: u32_of(c, &["level"]),
-            rarity: u32_of(c, &["rarity", "quality"]),
-            element: str_of(c, &["element_attr_name", "element", "element_type"]),
-            icon: str_of(c, &["icon", "side_icon"]),
+            rarity: rarity_of(
+                c.get("rarity")
+                    .or_else(|| c.get("quality"))
+                    .unwrap_or(&Value::Null),
+            ),
+            element: element_label(
+                c.get("element")
+                    .or_else(|| c.get("element_attr_name"))
+                    .unwrap_or(&Value::Null),
+            ),
+            icon,
             weapon_name,
         });
     }
@@ -159,7 +238,7 @@ pub fn fetch_character_list(acc: &HoyolabAccount) -> AppResult<Vec<CharacterSumm
             .then(b.level.cmp(&a.level))
             .then(a.id.cmp(&b.id))
     });
-    Ok(out)
+    out
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -202,26 +281,188 @@ pub struct CharacterDetail {
     pub properties: Vec<FightPropertyEntry>,
 }
 
-fn parse_property(p: &Value) -> (String, String) {
-    let name = str_of(p, &["property_name", "name", "property_type"]);
-    let value = match p
-        .get("value")
-        .or_else(|| p.get("final_value"))
-        .or_else(|| p.get("base_value"))
-    {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => {
-            if let Some(f) = n.as_f64() {
-                if f > 0.0 && f < 1.0 {
-                    format!("{:.1}%", f * 100.0)
-                } else {
-                    format!("{f:.1}")
-                }
+/// 把米游社 `property_type`（数字枚举如 20/2000 或字符串 `FIGHT_PROP_CRITICAL`）映射为中文词条名。
+/// 百分比词条统一带 `%` 后缀（如 `攻击力%`），与圣遗物评分器的词条解析保持一致。
+pub fn fight_property_name(v: &Value) -> String {
+    let code: i64 = match v {
+        Value::Number(n) => n.as_i64().unwrap_or(-1),
+        Value::String(s) => {
+            let t = s.trim();
+            if let Ok(n) = t.parse::<i64>() {
+                n
             } else {
-                n.to_string()
+                return match t.to_uppercase().as_str() {
+                    "FIGHT_PROP_BASE_HP" => "基础生命值",
+                    "FIGHT_PROP_HP" => "生命值",
+                    "FIGHT_PROP_HP_PERCENT" => "生命值%",
+                    "FIGHT_PROP_BASE_ATTACK" => "基础攻击力",
+                    "FIGHT_PROP_ATTACK" => "攻击力",
+                    "FIGHT_PROP_ATTACK_PERCENT" => "攻击力%",
+                    "FIGHT_PROP_BASE_DEFENSE" => "基础防御力",
+                    "FIGHT_PROP_DEFENSE" => "防御力",
+                    "FIGHT_PROP_DEFENSE_PERCENT" => "防御力%",
+                    "FIGHT_PROP_CRITICAL" => "暴击率",
+                    "FIGHT_PROP_CRITICAL_HURT" => "暴击伤害",
+                    "FIGHT_PROP_CHARGE_EFFICIENCY" => "元素充能效率",
+                    "FIGHT_PROP_HEAL_ADD" => "治疗加成",
+                    "FIGHT_PROP_HEALED_ADD" => "受治疗加成",
+                    "FIGHT_PROP_ELEMENT_MASTERY" => "元素精通",
+                    "FIGHT_PROP_PHYSICAL_SUB_HURT" => "物理抗性",
+                    "FIGHT_PROP_PHYSICAL_ADD_HURT" => "物理伤害加成",
+                    "FIGHT_PROP_FIRE_ADD_HURT" => "火元素伤害加成",
+                    "FIGHT_PROP_ELEC_ADD_HURT" => "雷元素伤害加成",
+                    "FIGHT_PROP_WATER_ADD_HURT" => "水元素伤害加成",
+                    "FIGHT_PROP_GRASS_ADD_HURT" => "草元素伤害加成",
+                    "FIGHT_PROP_WIND_ADD_HURT" => "风元素伤害加成",
+                    "FIGHT_PROP_ROCK_ADD_HURT" => "岩元素伤害加成",
+                    "FIGHT_PROP_ICE_ADD_HURT" => "冰元素伤害加成",
+                    "FIGHT_PROP_MAX_HP" => "生命值上限",
+                    "FIGHT_PROP_CUR_ATTACK" => "攻击力上限",
+                    "FIGHT_PROP_CUR_DEFENSE" => "防御力上限",
+                    _ => return t.to_string(),
+                }
+                .to_string();
+            }
+        }
+        _ => -1,
+    };
+    match code {
+        1 => "基础生命值",
+        2 => "生命值",
+        3 => "生命值%",
+        4 => "基础攻击力",
+        5 => "攻击力",
+        6 => "攻击力%",
+        7 => "基础防御力",
+        8 => "防御力",
+        9 => "防御力%",
+        20 => "暴击率",
+        22 => "暴击伤害",
+        23 => "元素充能效率",
+        26 => "治疗加成",
+        27 => "受治疗加成",
+        28 => "元素精通",
+        29 => "物理抗性",
+        30 => "物理伤害加成",
+        40 => "火元素伤害加成",
+        41 => "雷元素伤害加成",
+        42 => "水元素伤害加成",
+        43 => "草元素伤害加成",
+        44 => "风元素伤害加成",
+        45 => "岩元素伤害加成",
+        46 => "冰元素伤害加成",
+        50 => "火元素抗性",
+        51 => "雷元素抗性",
+        52 => "水元素抗性",
+        53 => "草元素抗性",
+        54 => "风元素抗性",
+        55 => "岩元素抗性",
+        56 => "冰元素抗性",
+        2000 => "生命值上限",
+        2001 => "攻击力",
+        2002 => "防御力",
+        _ => return String::new(),
+    }
+    .to_string()
+}
+
+fn is_percent_prop(v: &Value) -> bool {
+    matches!(
+        fight_property_name(v).as_str(),
+        "生命值%"
+            | "攻击力%"
+            | "防御力%"
+            | "暴击率"
+            | "暴击伤害"
+            | "元素充能效率"
+            | "治疗加成"
+            | "受治疗加成"
+            | "物理伤害加成"
+            | "火元素伤害加成"
+            | "雷元素伤害加成"
+            | "水元素伤害加成"
+            | "草元素伤害加成"
+            | "风元素伤害加成"
+            | "岩元素伤害加成"
+            | "冰元素伤害加成"
+            | "物理抗性"
+            | "火元素抗性"
+            | "雷元素抗性"
+            | "水元素抗性"
+            | "草元素抗性"
+            | "风元素抗性"
+            | "岩元素抗性"
+            | "冰元素抗性"
+    )
+}
+
+fn format_prop_value(raw: &Value, percent_prop: bool) -> String {
+    match raw {
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return String::new();
+            }
+            if percent_prop && !t.ends_with('%') {
+                if let Ok(f) = t.parse::<f64>() {
+                    // API 对 BaseProperty.final 与 ReliquaryProperty.value 均返回百分数数值字符串（如 "67.4"）
+                    let scaled = if f.abs() < 1.0 && f != 0.0 {
+                        f * 100.0
+                    } else {
+                        f
+                    };
+                    return format!("{scaled:.1}%");
+                }
+            }
+            t.to_string()
+        }
+        Value::Number(n) => {
+            let f = n.as_f64().unwrap_or(0.0);
+            if percent_prop {
+                let scaled = if f.abs() < 1.0 { f * 100.0 } else { f };
+                format!("{scaled:.1}%")
+            } else if f.fract().abs() < 1e-6 {
+                format!("{}", f.round() as i64)
+            } else {
+                format!("{f:.1}")
             }
         }
         _ => String::new(),
+    }
+}
+
+fn parse_property(p: &Value) -> (String, String) {
+    let explicit = str_of(p, &["property_name", "name"]);
+    let pt = p.get("property_type").unwrap_or(&Value::Null);
+    let is_pct = is_percent_prop(pt);
+    let name = if !explicit.is_empty() {
+        explicit
+    } else {
+        fight_property_name(pt)
+    };
+
+    // `ReliquaryProperty` 有 `value`；`BaseProperty` 面板属性有 `final` / `base` / `add`（不含 `value`）
+    let value = if let Some(val) = p.get("value").or_else(|| p.get("final_value")) {
+        format_prop_value(val, is_pct)
+    } else if let Some(fin) = p.get("final") {
+        let f_str = format_prop_value(fin, is_pct);
+        let base_str = p
+            .get("base")
+            .map(|v| format_prop_value(v, is_pct))
+            .unwrap_or_default();
+        let add_str = p
+            .get("add")
+            .map(|v| format_prop_value(v, is_pct))
+            .unwrap_or_default();
+        if !base_str.is_empty() && !add_str.is_empty() && add_str != "0" && add_str != "0.0%" {
+            format!("{f_str} ({base_str}+{add_str})")
+        } else {
+            f_str
+        }
+    } else {
+        p.get("base_value")
+            .map(|v| format_prop_value(v, is_pct))
+            .unwrap_or_default()
     };
     (name, value)
 }
@@ -241,39 +482,68 @@ pub fn fetch_character_details(
         &body,
         &[],
     )?;
+    Ok(parse_character_details_data(&data))
+}
+
+/// 解析 `character/detail` 返回的 `data`（含 `list` 数组）。
+pub fn parse_character_details_data(data: &Value) -> Vec<CharacterDetail> {
     let arr = data
         .get("list")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let mut out = Vec::new();
-    for c in &arr {
-        out.push(parse_character_detail(c));
-    }
-    Ok(out)
+    arr.iter().map(parse_character_detail).collect()
 }
 
-fn parse_character_detail(c: &Value) -> CharacterDetail {
-    let id = u32_of(c, &["id", "avatar_id"]);
-    let mut name = str_of(c, &["name"]);
+/// 解析单个 `DetailedCharacter` 对象（`base` / `weapon` / `relics` / `constellations` / `selected_properties`）。
+pub fn parse_character_detail(c: &Value) -> CharacterDetail {
+    let meta = crate::metadata::MetadataStore::get();
+    let base = c.get("base").filter(|b| b.is_object()).unwrap_or(c);
+    let id = u32_of(base, &["id", "avatar_id"]);
+    let mut name = str_of(base, &["name"]);
     if name.is_empty() {
         name = avatar_name_fallback(id);
     }
+
+    // 真实接口武器字段位于顶层 `weapon`（名称可能为字符串或缺失，需要按武器 ID 查内嵌元数据补齐）
     let weapon_v = c
         .get("weapon")
         .filter(|w| w.is_object())
+        .or_else(|| base.get("weapon").filter(|w| w.is_object()))
         .unwrap_or(&Value::Null);
-    let constellation = u32_of(c, &["constellation"]).max(
-        c.get("constellations")
-            .and_then(|v| v.as_array())
-            .map(|a| a.len() as u32)
-            .unwrap_or(0),
-    );
+    let weapon_id = u32_of(weapon_v, &["id", "weapon_id"]);
+    let mut weapon_name = str_of(weapon_v, &["name", "title"]);
+    if weapon_name.is_empty() && weapon_id > 0 {
+        weapon_name = meta.weapon_name_by_id(weapon_id);
+    }
+    let weapon_rarity = if weapon_v.get("rarity").is_some() {
+        rarity_of(weapon_v.get("rarity").unwrap())
+    } else {
+        meta.weapon_by_id(weapon_id).map(|w| w.rarity).unwrap_or(0)
+    };
+
+    // 命座：真实接口 `base.actived_constellation_num` 或 `constellations` 中 `is_actived == true` 的数量
+    let actived_from_arr = c
+        .get("constellations")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|item| {
+                    item.get("is_actived")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false)
+                })
+                .count() as u32
+        })
+        .unwrap_or(0);
+    let constellation = u32_of(base, &["actived_constellation_num"])
+        .max(u32_of(c, &["constellation"]))
+        .max(actived_from_arr);
 
     let mut relics = Vec::new();
     if let Some(rarr) = c
-        .get("reliquaries")
-        .or_else(|| c.get("relics"))
+        .get("relics")
+        .or_else(|| c.get("reliquaries"))
         .and_then(|v| v.as_array())
     {
         for r in rarr {
@@ -287,8 +557,10 @@ fn parse_character_detail(c: &Value) -> CharacterDetail {
                 )
             };
             let mut subs = Vec::new();
+            // 真实接口副词条字段名为 `sub_property_list`（兼容旧名 `sub_properties`）
             if let Some(sarr) = r
-                .get("sub_properties")
+                .get("sub_property_list")
+                .or_else(|| r.get("sub_properties"))
                 .or_else(|| r.get("sub_props"))
                 .and_then(|v| v.as_array())
             {
@@ -302,10 +574,15 @@ fn parse_character_detail(c: &Value) -> CharacterDetail {
                     }
                 }
             }
+            let rarity = if r.get("rarity").is_some() {
+                rarity_of(r.get("rarity").unwrap())
+            } else {
+                5
+            };
             relics.push(ReliquaryInfo {
                 pos: i32_of(r, &["pos"]),
                 name: str_of(r, &["name"]),
-                rarity: u32_of(r, &["rarity"]),
+                rarity,
                 level: u32_of(r, &["level"]),
                 main_prop_name: mp_name,
                 main_prop_value: mp_val,
@@ -316,8 +593,9 @@ fn parse_character_detail(c: &Value) -> CharacterDetail {
 
     let mut properties = Vec::new();
     if let Some(plist) = c
-        .get("fight_property_list")
+        .get("selected_properties")
         .or_else(|| c.get("properties"))
+        .or_else(|| c.get("fight_property_list"))
         .and_then(|v| v.as_array())
     {
         for p in plist {
@@ -328,21 +606,49 @@ fn parse_character_detail(c: &Value) -> CharacterDetail {
         }
     }
 
-    let set_name = c
-        .get("reliquary_set")
-        .map(|s| str_of(s, &["name"]))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| relics.first().map(|r| r.name.clone()).unwrap_or_default());
+    // 套装名：优先取圣遗物自身 `set.name`（出现最多的一套），兼容顶层 `reliquary_set` 或回退到第一件圣遗物名
+    let set_name = {
+        let mut set_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        if let Some(rarr) = c
+            .get("relics")
+            .or_else(|| c.get("reliquaries"))
+            .and_then(|v| v.as_array())
+        {
+            for r in rarr {
+                if let Some(s) = r.get("set") {
+                    let sn = str_of(s, &["name"]);
+                    if !sn.is_empty() {
+                        *set_counts.entry(sn).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        set_counts
+            .into_iter()
+            .max_by_key(|(_, cnt)| *cnt)
+            .map(|(name, _)| name)
+            .or_else(|| {
+                c.get("reliquary_set")
+                    .map(|s| str_of(s, &["name"]))
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| relics.first().map(|r| r.name.clone()).unwrap_or_default())
+    };
 
     CharacterDetail {
         id,
         name,
-        level: u32_of(c, &["level"]),
-        ascension: u32_of(c, &["act_level"]),
-        rarity: u32_of(c, &["rarity", "quality"]),
+        level: u32_of(base, &["level"]),
+        ascension: u32_of(base, &["promote_level", "act_level"]),
+        rarity: if base.get("rarity").is_some() {
+            rarity_of(base.get("rarity").unwrap())
+        } else {
+            u32_of(base, &["quality"])
+        },
         constellation,
-        weapon_name: str_of(weapon_v, &["name"]),
-        weapon_rarity: u32_of(weapon_v, &["rarity"]),
+        weapon_name,
+        weapon_rarity,
         weapon_level: u32_of(weapon_v, &["level"]),
         weapon_affix_level: u32_of(weapon_v, &["affix_level"]),
         relic_set_name: set_name,

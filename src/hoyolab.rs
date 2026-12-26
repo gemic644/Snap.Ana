@@ -196,6 +196,17 @@ impl HoyolabAccount {
         extra_headers: &[(&str, &str)],
     ) -> AppResult<Value> {
         let client = self.client()?;
+        self.post_game_record_with_client(&client, cn_url, os_url, body, extra_headers)
+    }
+
+    pub fn post_game_record_with_client(
+        &self,
+        client: &reqwest::blocking::Client,
+        cn_url: &str,
+        os_url: &str,
+        body: &Value,
+        extra_headers: &[(&str, &str)],
+    ) -> AppResult<Value> {
         let url = if self.is_oversea { os_url } else { cn_url };
         let body_str = serde_json::to_string(body)?;
         let salt = if self.is_oversea { OS_X4 } else { CN_X4 };
@@ -204,7 +215,7 @@ impl HoyolabAccount {
         let r = random_ds_r_num();
         let ds = compute_ds_v2(salt, t, &r, &body_str, raw_query);
         let mut rb = self
-            .base_request(&client, reqwest::Method::POST, url)
+            .base_request(client, reqwest::Method::POST, url)
             .header("DS", ds)
             .header("Content-Type", "application/json")
             .body(body_str);
@@ -219,38 +230,65 @@ impl HoyolabAccount {
     /// 米游社签到奖励查询（Gen1 DS + LK2 盐 + cookie_token，签到接口必须使用 cookie_token 而非 v2）
     pub fn signin_request(&self, action: SignInAction) -> AppResult<Value> {
         let client = self.client()?;
+        self.signin_request_with_base(&client, None, action)
+    }
+
+    /// 与 `signin_request` 相同的签名与 Cookie 过滤逻辑，可选传入自定义基础 URL（如 `http://127.0.0.1:port`）供本地模拟测试。
+    pub fn signin_request_with_base(
+        &self,
+        client: &reqwest::blocking::Client,
+        base_override: Option<&str>,
+        action: SignInAction,
+    ) -> AppResult<Value> {
         let act_id: &str = if self.is_oversea {
             "e202102251931481"
         } else {
             "e202311201442471"
         };
         let lang = "zh-cn";
-        let (method, url) = match action {
-            SignInAction::Info => {
-                if self.is_oversea {
-                    (reqwest::Method::GET, format!("https://sg-hk4e-api.hoyoverse.com/event/sol/info?lang={lang}&act_id={act_id}&{}", self.query_uid_region()))
-                } else {
-                    (reqwest::Method::GET, format!("https://api-takumi.mihoyo.com/event/luna/info?lang={lang}&act_id={act_id}&{}", self.query_uid_region()))
-                }
+        let (method, url) = if let Some(b) = base_override {
+            match action {
+                SignInAction::Info => (
+                    reqwest::Method::GET,
+                    format!(
+                        "{b}/info?lang={lang}&act_id={act_id}&{}",
+                        self.query_uid_region()
+                    ),
+                ),
+                SignInAction::Home => (
+                    reqwest::Method::GET,
+                    format!("{b}/home?lang={lang}&act_id={act_id}"),
+                ),
+                SignInAction::Sign => (reqwest::Method::POST, format!("{b}/sign?lang={lang}")),
             }
-            SignInAction::Home => {
-                if self.is_oversea {
-                    (reqwest::Method::GET, format!("https://sg-hk4e-api.hoyoverse.com/event/sol/home?lang={lang}&act_id={act_id}"))
-                } else {
-                    (reqwest::Method::GET, format!("https://api-takumi.mihoyo.com/event/luna/home?lang={lang}&act_id={act_id}"))
+        } else {
+            match action {
+                SignInAction::Info => {
+                    if self.is_oversea {
+                        (reqwest::Method::GET, format!("https://sg-hk4e-api.hoyoverse.com/event/sol/info?lang={lang}&act_id={act_id}&{}", self.query_uid_region()))
+                    } else {
+                        (reqwest::Method::GET, format!("https://api-takumi.mihoyo.com/event/luna/info?lang={lang}&act_id={act_id}&{}", self.query_uid_region()))
+                    }
                 }
-            }
-            SignInAction::Sign => {
-                if self.is_oversea {
-                    (
-                        reqwest::Method::POST,
-                        format!("https://sg-hk4e-api.hoyoverse.com/event/sol/sign?lang={lang}"),
-                    )
-                } else {
-                    (
-                        reqwest::Method::POST,
-                        "https://api-takumi.mihoyo.com/event/luna/sign".to_string(),
-                    )
+                SignInAction::Home => {
+                    if self.is_oversea {
+                        (reqwest::Method::GET, format!("https://sg-hk4e-api.hoyoverse.com/event/sol/home?lang={lang}&act_id={act_id}"))
+                    } else {
+                        (reqwest::Method::GET, format!("https://api-takumi.mihoyo.com/event/luna/home?lang={lang}&act_id={act_id}"))
+                    }
+                }
+                SignInAction::Sign => {
+                    if self.is_oversea {
+                        (
+                            reqwest::Method::POST,
+                            format!("https://sg-hk4e-api.hoyoverse.com/event/sol/sign?lang={lang}"),
+                        )
+                    } else {
+                        (
+                            reqwest::Method::POST,
+                            "https://api-takumi.mihoyo.com/event/luna/sign".to_string(),
+                        )
+                    }
                 }
             }
         };

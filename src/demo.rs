@@ -200,6 +200,7 @@ pub fn sample_daily_note(uid: &str) -> DailyNote {
         remain_resin_discount: 1,
         resin_discount_limit: 3,
         transformer: TransformerInfo {
+            obtained: true,
             reached: false,
             recovery_seconds: 2 * 86400 + 5 * 3600,
             obtain_num: 0,

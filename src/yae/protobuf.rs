@@ -56,7 +56,8 @@ pub fn iter_fields(mut buf: &[u8]) -> impl Iterator<Item = (u32, WireValue<'_>)>
             2 => {
                 let mut lpos = pos;
                 let len = read_varint(buf, &mut lpos)? as usize;
-                if buf.len() < lpos + len {
+                // 先检查 lpos 合法性，再用减法比较长度，避免构造极大 len 触发 usize 加法溢出
+                if lpos > buf.len() || len > buf.len() - lpos {
                     return None;
                 }
                 let s = &buf[lpos..lpos + len];

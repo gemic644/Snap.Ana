@@ -430,16 +430,23 @@ impl HutaoApp {
         }
 
         // 确认弹窗
-        if ui
-            .alert_dialog("confirm-clear-all-gacha", "确定要清空全部祈愿记录吗？")
-            .description(
-                "此操作会删除本地 SQLite 中的所有卡池历史记录，且不可恢复。建议先导出 UIGF 备份。",
-            )
-            .confirm("全部清空")
-            .danger()
-            .confirmed()
-        {
-            clear_db_now = true;
+        if self.confirm_clear_data {
+            ui.open_dialog("confirm-clear-all-gacha");
+            let confirmed = ui
+                .alert_dialog("confirm-clear-all-gacha", "确定要清空全部祈愿记录吗？")
+                .description(
+                    "此操作会删除本地 SQLite 中的所有卡池历史记录，且不可恢复。建议先导出 UIGF 备份。",
+                )
+                .confirm("全部清空")
+                .danger()
+                .confirmed();
+            if confirmed {
+                clear_db_now = true;
+                self.confirm_clear_data = false;
+                ui.close_dialog("confirm-clear-all-gacha");
+            } else if ui.dialog_dismissed("confirm-clear-all-gacha") {
+                self.confirm_clear_data = false;
+            }
         }
 
         let del_label = self.confirm_delete_uid.clone().unwrap_or_default();
@@ -527,7 +534,7 @@ fn db_display_path() -> String {
         }
     }
     p.file_name()
-        .map(|f| format!("%LOCALAPPDATA%\\SnapHutaoRust\\{}", f.to_string_lossy()))
+        .map(|f| format!("%LOCALAPPDATA%\\SnapAna\\{}", f.to_string_lossy()))
         .unwrap_or_else(|| "gacha.sqlite".to_string())
 }
 
