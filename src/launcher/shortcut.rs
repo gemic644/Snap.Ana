@@ -7,6 +7,8 @@ use crate::error::{AppError, AppResult};
 
 /// 管理员模式快捷方式文件名（与安装包创建的普通模式 Snap.Ana.lnk 区分，避免覆盖普通入口）。
 pub const ADMIN_SHORTCUT_FILE_NAME: &str = "Snap.Ana（管理员）.lnk";
+/// 游戏启动快捷方式文件名。
+pub const GAME_SHORTCUT_FILE_NAME: &str = "原神.lnk";
 
 /// 在桌面创建指向当前可执行文件的管理员模式快捷方式（双击经 UAC 以管理员启动）。
 /// 返回生成的 `.lnk` 文件完整路径。
@@ -36,6 +38,39 @@ fn create_admin_shortcut_at(
     #[cfg(not(windows))]
     {
         let _ = (path, target_exe);
+        Err(AppError::InvalidInput(
+            "仅 Windows 支持创建桌面快捷方式".into(),
+        ))
+    }
+}
+
+/// 在桌面创建直接启动游戏本体的 `.lnk`（含工作目录与 Unity 启动参数，并设为以管理员身份运行）。
+/// 返回生成的 `.lnk` 文件完整路径。
+pub fn create_game_desktop_shortcut(
+    target_exe: &std::path::Path,
+    args: &[String],
+) -> AppResult<PathBuf> {
+    let desktop = dirs::desktop_dir().ok_or_else(|| AppError::Io("无法获取系统桌面目录".into()))?;
+    create_game_shortcut_in(&desktop, target_exe, args)
+}
+
+/// 在指定目录创建游戏启动快捷方式（与桌面入口分离，便于测试验证）。
+pub fn create_game_shortcut_in(
+    dir: &std::path::Path,
+    target_exe: &std::path::Path,
+    args: &[String],
+) -> AppResult<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(GAME_SHORTCUT_FILE_NAME);
+    #[cfg(windows)]
+    {
+        windows_shortcut::write_game_shortcut(&path, target_exe, args)?;
+        windows_shortcut::verify_game_shortcut(&path, target_exe)?;
+        Ok(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, target_exe, args);
         Err(AppError::InvalidInput(
             "仅 Windows 支持创建桌面快捷方式".into(),
         ))
@@ -101,9 +136,9 @@ mod windows_shortcut {
         _get_description: usize,
         _set_description: usize,
         _get_working_directory: usize,
-        _set_working_directory: usize,
+        set_working_directory: unsafe extern "system" fn(*mut c_void, *const u16) -> HRESULT,
         _get_arguments: usize,
-        _set_arguments: usize,
+        set_arguments: unsafe extern "system" fn(*mut c_void, *const u16) -> HRESULT,
         _get_hotkey: usize,
         _set_hotkey: usize,
         _get_show_cmd: usize,
@@ -258,6 +293,127 @@ mod windows_shortcut {
         }
     }
 
+    pub(super) fn write_game_shortcut(
+        lnk_path: &Path,
+        target_exe: &Path,
+        args: &[String],
+    ) -> AppResult<()> {
+        let _com = ComScope::enter()?;
+        unsafe {
+            let (link, link_vtbl) = new_shell_link()?;
+            let this = link.0;
+
+            let target_w = wide_str(target_exe.as_os_str());
+            check_hr(
+                "设置快捷方式目标路径",
+                (link_vtbl.set_path)(this, target_w.as_ptr()),
+            )?;
+            check_hr(
+                "设置快捷方式图标",
+                (link_vtbl.set_icon_location)(this, target_w.as_ptr(), 0),
+            )?;
+            if let Some(dir) = target_exe.parent() {
+                let dir_w = wide_str(dir.as_os_str());
+                check_hr(
+                    "设置快捷方式工作目录",
+                    (link_vtbl.set_working_directory)(this, dir_w.as_ptr()),
+                )?;
+            }
+            if !args.is_empty() {
+                let arg_str = args
+                    .iter()
+                    .map(|a| {
+                        if a.contains(' ') || a.contains('"') {
+                            format!("\"{}\"", a.replace('"', "\\\""))
+                        } else {
+                            a.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let args_w: Vec<u16> = arg_str.encode_utf16().chain(Some(0)).collect();
+                check_hr(
+                    "设置快捷方式启动参数",
+                    (link_vtbl.set_arguments)(this, args_w.as_ptr()),
+                )?;
+            }
+
+            let (dl, dl_vtbl) = data_list(this)?;
+            let mut flags = 0u32;
+            check_hr("读取快捷方式标志位", (dl_vtbl.get_flags)(dl.0, &mut flags))?;
+            check_hr(
+                "设置以管理员身份运行标志",
+                (dl_vtbl.set_flags)(dl.0, flags | SLDF_RUNAS_USER),
+            )?;
+
+            let mut pf_raw: *mut c_void = std::ptr::null_mut();
+            check_hr(
+                "查询 IPersistFile 接口",
+                (link_vtbl.base.query_interface)(this, &IID_IPERSIST_FILE, &mut pf_raw),
+            )?;
+            let pf = ComPtr(pf_raw);
+            let pf_vtbl: &PersistFileVtbl = vtbl_of(pf.0);
+            let lnk_w = wide_str(lnk_path.as_os_str());
+            check_hr(
+                "保存游戏快捷方式文件",
+                (pf_vtbl.save)(pf.0, lnk_w.as_ptr(), 1),
+            )?;
+            Ok(())
+        }
+    }
+
+    pub(super) fn verify_game_shortcut(lnk_path: &Path, expected_target: &Path) -> AppResult<()> {
+        let _com = ComScope::enter()?;
+        unsafe {
+            let (link, link_vtbl) = new_shell_link()?;
+            let mut pf_raw: *mut c_void = std::ptr::null_mut();
+            check_hr(
+                "查询 IPersistFile 接口",
+                (link_vtbl.base.query_interface)(link.0, &IID_IPERSIST_FILE, &mut pf_raw),
+            )?;
+            let pf = ComPtr(pf_raw);
+            let pf_vtbl: &PersistFileVtbl = vtbl_of(pf.0);
+            let lnk_w = wide_str(lnk_path.as_os_str());
+            check_hr(
+                "加载已保存的游戏快捷方式",
+                (pf_vtbl.load)(pf.0, lnk_w.as_ptr(), STGM_READ),
+            )?;
+
+            let (dl, dl_vtbl) = data_list(link.0)?;
+            let mut flags = 0u32;
+            check_hr("回读快捷方式标志位", (dl_vtbl.get_flags)(dl.0, &mut flags))?;
+            if flags & SLDF_RUNAS_USER == 0 {
+                return Err(AppError::Io(
+                    "游戏快捷方式未包含「以管理员身份运行」标志".into(),
+                ));
+            }
+            let mut buf = [0u16; 260];
+            check_hr(
+                "回读游戏快捷方式目标路径",
+                (link_vtbl.get_path)(
+                    link.0,
+                    buf.as_mut_ptr(),
+                    buf.len() as i32,
+                    std::ptr::null_mut(),
+                    0,
+                ),
+            )?;
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let got = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+            if !got
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&expected_target.to_string_lossy())
+            {
+                return Err(AppError::Io(format!(
+                    "游戏快捷方式目标路径不一致：期望 {}，实际 {}",
+                    expected_target.display(),
+                    got.display()
+                )));
+            }
+            Ok(())
+        }
+    }
+
     pub(super) fn verify_admin_shortcut(lnk_path: &Path, expected_target: &Path) -> AppResult<()> {
         let _com = ComScope::enter()?;
         unsafe {
@@ -335,5 +491,23 @@ mod tests {
         let wrong_target = std::env::temp_dir().join("definitely-not-target.exe");
         let err = windows_shortcut::verify_admin_shortcut(&lnk, &wrong_target);
         assert!(err.is_err(), "mismatched target must fail verification");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn writes_and_verifies_game_launch_shortcut_with_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = std::env::current_exe().unwrap();
+        let lnk = create_game_shortcut_in(
+            dir.path(),
+            &target,
+            &["-screen-width".into(), "1920".into(), "-popupwindow".into()],
+        )
+        .expect("create game launch shortcut");
+        assert!(lnk.is_file());
+        assert!(lnk.file_name().unwrap().to_string_lossy().contains("原神"));
+
+        let wrong_target = std::env::temp_dir().join("not-the-game-exe.exe");
+        assert!(windows_shortcut::verify_game_shortcut(&lnk, &wrong_target).is_err());
     }
 }

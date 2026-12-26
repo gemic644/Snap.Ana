@@ -121,9 +121,18 @@ fn launch_page_preset_updates_config() {
     let mut h = make_harness(true);
     h.click(Role::Link, "启动游戏");
     h.settle();
-    h.click(Role::Button, "1920×1080 无边框");
+    h.click(Role::Switch, "-popupwindow");
+    h.settle();
     assert!(h.app.settings.launch.is_borderless);
-    assert!(!h.app.settings.launch.is_fullscreen);
+
+    // 将「快捷设置分辨率」下拉滚入可视区后选择 1920 × 1080
+    h.scroll_at((680.0, 500.0), 0.0, 700.0);
+    h.settle();
+    h.click(Role::ComboBox, "快捷设置分辨率");
+    h.settle();
+    h.click(Role::ListBoxOption, "1920 × 1080");
+    h.settle();
+    assert!(h.app.settings.launch.is_borderless);
     assert_eq!(h.app.settings.launch.width, 1920);
     assert_eq!(h.app.settings.launch.height, 1080);
 }
@@ -155,19 +164,27 @@ fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
         );
     }
 
-    // 在解锁器页切换“去雾”开关，验证写入 UnlockerOptions 并持久化到 SQLite kv_settings
-    h.app.page = Page::Unlocker;
-    h.frame();
+    // 注入解锁已并入「启动游戏 → 注入选项」标签：开启「注入」总开关后切换「移除迷雾」
+    h.click(Role::Link, "启动游戏");
+    h.settle();
+    assert_eq!(h.app.page, Page::Launch);
+    h.click(Role::Tab, "注入选项");
+    h.settle();
+    assert_eq!(h.app.launch_tab, 2);
+    h.click(Role::Switch, "注入");
+    h.settle();
+    assert!(h.app.unlocker_options.enabled);
     assert!(!h.app.unlocker_options.disable_fog);
-    if let Some(sw) = h.find(Role::Switch, "去雾") {
-        let (x, y) = sw.center();
-        h.click_at((x, y));
-        h.settle();
-        assert!(
-            h.app.unlocker_options.disable_fog,
-            "clicking 去雾 switch must toggle disable_fog to true"
-        );
-    }
+    let fog_sw = h
+        .find(Role::Switch, "移除迷雾")
+        .expect("移除迷雾 switch must exist on injection options tab");
+    let (x, y) = fog_sw.center();
+    h.click_at((x, y));
+    h.settle();
+    assert!(
+        h.app.unlocker_options.disable_fog,
+        "clicking 移除迷雾 switch must toggle disable_fog to true"
+    );
     // 验证侧栏「数据」三项切换角色资料 / 武器资料 / 怪物资料
     h.click(Role::Link, "角色资料");
     h.settle();

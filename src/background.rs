@@ -236,10 +236,11 @@ impl TaskBridge {
         });
     }
 
-    pub fn start_launch(&self, waker: Waker, cfg: LaunchConfig) {
+    pub fn start_launch(&self, waker: Waker, mut cfg: LaunchConfig, hoyolab_cookie: String) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let res = crate::launcher::launch_game(&cfg);
+            let res = crate::launcher::prepare_launch_config(&mut cfg, &hoyolab_cookie)
+                .and_then(|_| crate::launcher::launch_game(&cfg));
             let _ = tx.send(TaskEvent::GameLaunched(res));
             waker.wake();
         });
@@ -667,8 +668,9 @@ impl TaskBridge {
         waker: Waker,
         launch_cfg: LaunchConfig,
         unlocker_cfg: UnlockerOptions,
+        hoyolab_cookie: String,
     ) {
-        self.launch_and_inject(waker, launch_cfg, unlocker_cfg, false);
+        self.launch_and_inject(waker, launch_cfg, unlocker_cfg, false, hoyolab_cookie);
     }
 
     pub fn start_attach_inject(
@@ -677,19 +679,29 @@ impl TaskBridge {
         launch_cfg: LaunchConfig,
         unlocker_cfg: UnlockerOptions,
     ) {
-        self.launch_and_inject(waker, launch_cfg, unlocker_cfg, true);
+        self.launch_and_inject(waker, launch_cfg, unlocker_cfg, true, String::new());
     }
 
     fn launch_and_inject(
         &self,
         waker: Waker,
-        launch_cfg: LaunchConfig,
+        mut launch_cfg: LaunchConfig,
         unlocker_cfg: UnlockerOptions,
         attach_running: bool,
+        hoyolab_cookie: String,
     ) {
         let tx = self.tx.clone();
         let holder = Arc::clone(&self.injection_session);
         std::thread::spawn(move || {
+            if !attach_running {
+                if let Err(e) =
+                    crate::launcher::prepare_launch_config(&mut launch_cfg, &hoyolab_cookie)
+                {
+                    let _ = tx.send(TaskEvent::InjectionStarted(Err(e)));
+                    waker.wake();
+                    return;
+                }
+            }
             if let Ok(mut guard) = holder.lock() {
                 if let Some(old) = guard.take() {
                     old.stop();
