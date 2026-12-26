@@ -33,5 +33,5 @@ pub mod updater;
 pub mod yae;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const APP_NAME: &str = "Snap.Ana · 安娜斯塔夏工具箱";
+pub const APP_NAME: &str = "Snap.Ana · 安娜丝塔夏工具箱";
 pub const EXPORT_APP: &str = "Snap.Ana";

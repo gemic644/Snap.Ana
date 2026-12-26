@@ -240,6 +240,9 @@ fn sidebar_user_card_shows_profile_only_when_logged_in_or_offline_demo() {
     }
 
     let mut h = make_harness(true);
+    // 关闭离线开关仅验证已有 player_profile 的展示，预置自动加载标记避免测试发起真实网络请求
+    h.app.home_ann_auto_loaded = true;
+    h.app.startup_update_checked = true;
     h.app.offline_mode = false;
     h.app.player_profile = Some(snap_ana::account::demo_profile());
     h.settle();
@@ -265,6 +268,7 @@ fn sidebar_user_card_shows_profile_only_when_logged_in_or_offline_demo() {
     // 退出离线且补齐 UID + Cookie：显示已登录玩家资料
     h.app.offline_mode = false;
     h.app.settings.cookie = "cookie_token_v2=test".into();
+    h.app.home_auto_loaded_for = h.app.home_auto_key();
     h.settle();
     assert!(sidebar_has_label(&h, "胡桃本桃"));
     assert!(!sidebar_has_label(&h, "未登录"));

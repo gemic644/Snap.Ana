@@ -529,7 +529,10 @@ impl HutaoApp {
             match result {
                 Ok(path) => {
                     ui.toast("已创建管理员桌面快捷方式")
-                        .description(format!("双击即可经 UAC 以管理员身份启动：\n{}", path.display()))
+                        .description(format!(
+                            "双击即可经 UAC 以管理员身份启动：\n{}",
+                            path.display()
+                        ))
                         .success()
                         .duration(std::time::Duration::from_secs(8));
                 }

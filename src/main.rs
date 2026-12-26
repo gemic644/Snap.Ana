@@ -99,14 +99,14 @@ fn main() {
                     if stdout_h as isize != -1 && GetFileType(stdout_h) != 0 {
                         use std::io::Write;
                         let mut out = std::io::stdout();
-                        let _ = writeln!(out, "Snap.Ana · 安娜斯塔夏工具箱 (Rust + CPUI)");
+                        let _ = writeln!(out, "Snap.Ana · 安娜丝塔夏工具箱 (Rust + CPUI)");
                         let _ = writeln!(out, "\n用法:\n  snap-ana                 正常启动桌面应用（数据保存在 %LOCALAPPDATA%\\SnapAna）\n  snap-ana --demo          使用临时演示数据启动桌面应用（不影响真实数据）\n  snap-ana --shots [目录]  离屏渲染各主页面为 PNG 图片（默认 docs/screenshots）");
                     }
                 }
             }
             #[cfg(not(windows))]
             {
-                println!("Snap.Ana · 安娜斯塔夏工具箱");
+                println!("Snap.Ana · 安娜丝塔夏工具箱");
             }
         }
         _ => {
