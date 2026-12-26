@@ -109,12 +109,21 @@ pub fn is_valid_game_uid(uid: &str) -> bool {
     (8..=10).contains(&u.len()) && u.chars().all(|c| c.is_ascii_digit())
 }
 
-/// 登录成功判定与 `index` 战绩接口解耦：优先用概览接口结果；
+/// 登录成功判定与 `index` 战绩接口解耦：优先用概览接口结果（`fetch_player_index` 已附带社区头像）；
 /// 若概览查询失败但已通过 stoken 获取到匹配 `uid` 的绑定角色，则用绑定角色昵称/等级兜底完成登录。
 pub fn resolve_login_profile(
     queried: crate::error::AppResult<crate::account::PlayerProfile>,
     roles: &[crate::hoyolab::GameRole],
     uid: &str,
+) -> crate::error::AppResult<crate::account::PlayerProfile> {
+    resolve_login_profile_inner(queried, roles, uid, None)
+}
+
+fn resolve_login_profile_inner(
+    queried: crate::error::AppResult<crate::account::PlayerProfile>,
+    roles: &[crate::hoyolab::GameRole],
+    uid: &str,
+    acc: Option<&crate::hoyolab::HoyolabAccount>,
 ) -> crate::error::AppResult<crate::account::PlayerProfile> {
     match queried {
         Ok(p) => Ok(p),
@@ -122,6 +131,15 @@ pub fn resolve_login_profile(
             .iter()
             .find(|r| r.game_uid == uid)
             .map(crate::account::profile_from_game_role)
+            .map(|mut p| {
+                if let Some(avatar) = acc
+                    .and_then(|a| crate::account::fetch_bbs_avatar_url(a).ok())
+                    .filter(|u| !u.is_empty())
+                {
+                    p.avatar_url = avatar;
+                }
+                p
+            })
             .map(Ok)
             .unwrap_or(Err(e)),
     }
@@ -547,14 +565,16 @@ impl TaskBridge {
                 }
             }
             let profile = if is_valid_game_uid(&uid) {
-                let queried = crate::hoyolab::HoyolabAccount::new(&uid, &cookie)
-                    .map(|mut acc| {
-                        acc.is_oversea = is_oversea;
-                        acc.timeout_secs = 8;
-                        acc
-                    })
-                    .and_then(|acc| crate::account::fetch_player_index(&acc));
-                resolve_login_profile(queried, &roles, &uid)
+                let acc = crate::hoyolab::HoyolabAccount::new(&uid, &cookie).map(|mut acc| {
+                    acc.is_oversea = is_oversea;
+                    acc.timeout_secs = 8;
+                    acc
+                });
+                let queried = acc
+                    .as_ref()
+                    .map_err(|e| e.clone())
+                    .and_then(|acc| crate::account::fetch_player_index(acc));
+                resolve_login_profile_inner(queried, &roles, &uid, acc.as_ref().ok())
             } else {
                 Err(AppError::InvalidInput("未能自动获取游戏 UID".into()))
             };
@@ -609,14 +629,17 @@ impl TaskBridge {
 
             let has_token = crate::qrcode_login::cookie_has_session_token(&cookie);
             let profile = if is_valid_game_uid(&uid_final) {
-                let queried = crate::hoyolab::HoyolabAccount::new(&uid_final, &cookie)
-                    .map(|mut acc| {
+                let acc =
+                    crate::hoyolab::HoyolabAccount::new(&uid_final, &cookie).map(|mut acc| {
                         acc.is_oversea = is_oversea;
                         acc.timeout_secs = 8;
                         acc
-                    })
-                    .and_then(|acc| crate::account::fetch_player_index(&acc));
-                resolve_login_profile(queried, &roles, &uid_final)
+                    });
+                let queried = acc
+                    .as_ref()
+                    .map_err(|e| e.clone())
+                    .and_then(|acc| crate::account::fetch_player_index(acc));
+                resolve_login_profile_inner(queried, &roles, &uid_final, acc.as_ref().ok())
             } else {
                 Err(AppError::InvalidInput(
                     "未能查询到该 Cookie 绑定的原神角色，且未填写有效 UID。请确认 Cookie 来自米游社（bbs.mihoyo.com）或手动填写 UID。"

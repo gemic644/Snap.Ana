@@ -990,3 +990,205 @@ fn login_profile_decouples_index_failure_from_role_verification() {
         resolve_login_profile(Ok(snap_ana::account::demo_profile()), &roles, "104430566").unwrap();
     assert!(!p_ok.stats_unavailable);
 }
+
+#[test]
+fn bbs_avatar_url_prefers_hd_then_avatar_url_then_default() {
+    use snap_ana::account::{
+        parse_bbs_avatar_url, parse_player_index_data, parse_role_basic_info_data,
+    };
+
+    // 1. 优先 avatar_ext.hd_resources 中静态 PNG(4)/WebP(1) 资源，跳过 GIF(3)/APNG(2) 动图
+    let u = json!({
+        "avatar_url": "https://upload-bbs.miyoushe.com/avatar/normal.png",
+        "avatar": "10",
+        "avatar_ext": {
+            "avatar_type": 3,
+            "hd_resources": [
+                { "format": 3, "url": "https://upload-bbs.miyoushe.com/avatar/hd.gif" },
+                { "format": 1, "url": "https://upload-bbs.miyoushe.com/avatar/hd.webp" },
+                { "format": 4, "url": "https://upload-bbs.miyoushe.com/avatar/hd.png" }
+            ]
+        }
+    });
+    assert_eq!(
+        parse_bbs_avatar_url(&u, false),
+        "https://upload-bbs.miyoushe.com/avatar/hd.png"
+    );
+
+    // 动图头像且只有 GIF 高清资源时，回退普通 avatar_url（静态 PNG）
+    let u_gif = json!({
+        "avatar_url": "https://upload-bbs.miyoushe.com/avatar/normal.png",
+        "avatar": "10",
+        "avatar_ext": {
+            "avatar_type": 3,
+            "hd_resources": [{ "format": 3, "url": "https://upload-bbs.miyoushe.com/avatar/hd.gif" }]
+        }
+    });
+    assert_eq!(
+        parse_bbs_avatar_url(&u_gif, false),
+        "https://upload-bbs.miyoushe.com/avatar/normal.png"
+    );
+
+    // 2. 无匹配 hd_resources 时回退 avatar_url
+    let u2 = json!({ "avatar_url": "https://upload-bbs.miyoushe.com/avatar/normal.png", "avatar": "10" });
+    assert_eq!(
+        parse_bbs_avatar_url(&u2, false),
+        "https://upload-bbs.miyoushe.com/avatar/normal.png"
+    );
+
+    // 3. 都无则回退默认头像（国服 bbs-static / 海外 img-os-static）
+    assert_eq!(
+        parse_bbs_avatar_url(&json!({ "avatar": "12" }), false),
+        "https://bbs-static.miyoushe.com/avatar/avatar12.png"
+    );
+    assert_eq!(
+        parse_bbs_avatar_url(&json!({ "avatar": "12" }), true),
+        "https://img-os-static.hoyolab.com/avatar/avatar12.png"
+    );
+
+    // 战绩头像写入 game_avatar_url：cur_head_icon_url 优先于 role.AvatarUrl，roleBasicInfo 回退顶层 AvatarUrl
+    let idx = parse_player_index_data(
+        &json!({
+            "cur_head_icon_url": "https://bbs-static.mihoyo.com/cur.png",
+            "role": { "nickname": "胡桃", "level": 60, "AvatarUrl": "https://bbs-static.mihoyo.com/role.png" }
+        }),
+        "123456789",
+    )
+    .unwrap();
+    assert_eq!(idx.game_avatar_url, "https://bbs-static.mihoyo.com/cur.png");
+    assert!(idx.avatar_url.is_empty());
+
+    let basic = parse_role_basic_info_data(
+        &json!({ "nickname": "胡桃", "level": 60, "AvatarUrl": "https://bbs-static.mihoyo.com/basic.png" }),
+        "123456789",
+    )
+    .unwrap();
+    assert_eq!(
+        basic.game_avatar_url,
+        "https://bbs-static.mihoyo.com/basic.png"
+    );
+}
+
+#[test]
+fn bbs_avatar_fetch_cn_stoken_signs_k2_and_filters_cookie() {
+    use snap_ana::account::fetch_bbs_avatar_url_with_base;
+
+    let srv = MockHttpServer::start(|req| {
+        if req.path_and_query.contains("/cn_full") {
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "user_info": { "uid": "33668899", "nickname": "测试米游社用户", "avatar_url": "https://upload-bbs.miyoushe.com/avatar/mys_user.png" } }
+            }))
+        } else {
+            MockResponse::json(
+                &json!({ "retcode": -100, "message": "unexpected fallback", "data": null }),
+            )
+        }
+    });
+    let ck = "stuid=33668899; mid=abc123; stoken=STOKEN_VAL==; cookie_token_v2=v2_CT; account_id_v2=33668899; DEVICEFP=fp_cookie_1";
+    let mut acc = HoyolabAccount::new("123456789", ck)
+        .unwrap()
+        .with_device_info("did-bbs", "fp_explicit");
+    acc.timeout_secs = 5;
+
+    let url = fetch_bbs_avatar_url_with_base(&acc, Some(&srv.base_url)).unwrap();
+    assert_eq!(url, "https://upload-bbs.miyoushe.com/avatar/mys_user.png");
+
+    let reqs = srv.snapshot_requests();
+    assert_eq!(reqs.len(), 1, "stoken 接口成功后不应再回退 wapi");
+    let r = &reqs[0];
+    assert_eq!(r.query_param("uid").as_deref(), Some("33668899"));
+    assert_eq!(r.header("x-rpc-client_type"), Some("2"));
+    assert_eq!(
+        r.header("User-Agent"),
+        Some("Mozilla/5.0 (Linux; Android 13) Mobile miHoYoBBS/2.119.0")
+    );
+    assert_eq!(r.header("Referer"), Some("https://bbs.mihoyo.com/"));
+    assert_eq!(r.header("x-rpc-device_id"), Some("did-bbs"));
+    assert_eq!(r.header("x-rpc-device_fp"), Some("fp_explicit"));
+
+    // Cookie 只含 stoken/stuid/mid，绝不向社区接口泄漏 cookie_token_v2
+    let hdr_ck = r.header("Cookie").unwrap_or("");
+    assert!(hdr_ck.contains("stoken=STOKEN_VAL=="));
+    assert!(hdr_ck.contains("stuid=33668899"));
+    assert!(hdr_ck.contains("mid=abc123"));
+    assert!(!hdr_ck.contains("cookie_token"));
+    assert!(!hdr_ck.contains("DEVICEFP"));
+
+    // Gen1 DS 可由 K2 盐复算校验
+    let ds = r.header("DS").unwrap();
+    let parts: Vec<&str> = ds.split(',').collect();
+    assert_eq!(parts.len(), 3);
+    let t: i64 = parts[0].parse().unwrap();
+    let expect = compute_ds_v1("24cf11fb14a84f0683e7cadf7c788ba2", t, parts[1]);
+    assert_eq!(ds, expect);
+    acc.is_oversea = false;
+}
+
+#[test]
+fn bbs_avatar_fetch_cn_wapi_and_oversea_fallbacks() {
+    use snap_ana::account::fetch_bbs_avatar_url_with_base;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // 场景 A：有 stoken 但 App 接口失败 -> 回退网页 wapi（CookieToken + Gen2 DS）
+    let cn_hits = Arc::new(AtomicUsize::new(0));
+    let app_hits = Arc::new(AtomicUsize::new(0));
+    let (c1, c2) = (Arc::clone(&cn_hits), Arc::clone(&app_hits));
+    let srv = MockHttpServer::start(move |req| {
+        if req.path_and_query.contains("/cn_full") {
+            c2.fetch_add(1, Ordering::SeqCst);
+            MockResponse::json(&json!({ "retcode": -100, "message": "app reject", "data": null }))
+        } else if req.path_and_query.contains("/cn_wapi_full") {
+            c1.fetch_add(1, Ordering::SeqCst);
+            MockResponse::json(&json!({
+                "retcode": 0, "data": { "user_info": { "avatar_url": "https://upload-bbs.mihoyo.com/wapi.png", "nickname": "网页用户" } }
+            }))
+        } else {
+            MockResponse::text(404, "nf")
+        }
+    });
+    let acc = HoyolabAccount::new(
+        "123456789",
+        "account_id_v2=33668899; cookie_token_v2=CT2; stoken=ST; stuid=33668899; mid=MID",
+    )
+    .unwrap()
+    .with_device_info("did", "fp");
+    let u = fetch_bbs_avatar_url_with_base(&acc, Some(&srv.base_url)).unwrap();
+    assert_eq!(u, "https://upload-bbs.mihoyo.com/wapi.png");
+    assert_eq!(app_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(cn_hits.load(Ordering::SeqCst), 1);
+    let wapi_req = srv
+        .snapshot_requests()
+        .into_iter()
+        .find(|r| r.path_and_query.contains("/cn_wapi_full"))
+        .unwrap();
+    assert!(wapi_req
+        .header("Cookie")
+        .unwrap_or("")
+        .contains("cookie_token_v2=CT2"));
+    assert_eq!(wapi_req.header("x-rpc-client_type"), Some("5"));
+    let ds = wapi_req.header("DS").unwrap();
+    verify_ds_v2_header(ds, "xV8v4Qu54lUKrEYFZkJhB8cuOh9Asafs", "", "uid=33668899");
+
+    // 场景 B：海外账号走 community/painter 等价端点（LToken Cookie、无 DS）
+    let os_srv = MockHttpServer::start(|req| {
+        assert!(req.path_and_query.contains("/os_full"));
+        MockResponse::json(&json!({
+            "retcode": 0, "data": { "user_info": { "nickname": "Traveler", "avatar_url": "https://img-os-bbs.hoyolab.com/os_avatar.png" } }
+        }))
+    });
+    let mut os_acc = HoyolabAccount::new("612345678", "ltoken=V1; ltuid=778899; account_id=778899")
+        .unwrap()
+        .with_device_info("did-os", "fp-os");
+    os_acc.is_oversea = true;
+    let os_url = fetch_bbs_avatar_url_with_base(&os_acc, Some(&os_srv.base_url)).unwrap();
+    assert_eq!(os_url, "https://img-os-bbs.hoyolab.com/os_avatar.png");
+    let os_reqs = os_srv.snapshot_requests();
+    assert_eq!(os_reqs.len(), 1);
+    assert_eq!(os_reqs[0].header("DS"), None);
+    assert!(os_reqs[0]
+        .header("Cookie")
+        .unwrap_or("")
+        .contains("ltoken=V1"));
+}

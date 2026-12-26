@@ -10,6 +10,9 @@ use snap_ana::config::AppSettings;
 use snap_ana::storage::Database;
 use snap_ana::ui::{GachaTab, HutaoApp, Page};
 
+#[path = "common/mod.rs"]
+mod avatar_mock;
+
 fn isolate_data_dir() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
@@ -333,4 +336,104 @@ fn sidebar_user_card_shows_profile_only_when_logged_in_or_offline_demo() {
         !avatar_has_brand_bg(&h, unauth_avatar_center),
         "logged-out sidebar avatar must use guest icon circle instead of brand logo"
     );
+}
+
+#[test]
+fn logged_in_sidebar_shows_miyoushe_avatar_not_brand_icon() {
+    use avatar_mock::{MockHttpServer, MockResponse};
+
+    fn solid_png(r: u8, g: u8, b: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, 64, 64);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            let mut rgba = vec![0u8; 64 * 64 * 4];
+            for px in rgba.chunks_exact_mut(4) {
+                px.copy_from_slice(&[r, g, b, 255]);
+            }
+            w.write_image_data(&rgba).unwrap();
+        }
+        out
+    }
+
+    fn avatar_center_pixel(h: &Harness<HutaoApp>) -> u32 {
+        let nick = h
+            .all(Role::Label)
+            .into_iter()
+            .find(|el| el.rect().x < 206.0 && el.name() == Some("米游社旅行者"))
+            .expect("sidebar nickname label")
+            .rect();
+        // 头像容器 32×32，中心位于昵称左侧约 16+8+4 = 28px 处
+        let cx = (nick.x - 28.0).round() as i32;
+        let cy = (nick.y + nick.h / 2.0).round() as i32;
+        let snap = h.snapshot();
+        let w = snap.width as i32;
+        snap.pixels[(cy * w + cx) as usize] & 0x00ff_ffff
+    }
+
+    let mys_png = std::sync::Arc::new(solid_png(0x2e, 0xc4, 0x6a)); // 社区头像：鲜绿
+    let game_png = std::sync::Arc::new(solid_png(0x2a, 0x6f, 0xe8)); // 战绩头像：蓝
+    let (m1, m2) = (
+        std::sync::Arc::clone(&mys_png),
+        std::sync::Arc::clone(&game_png),
+    );
+    let srv = MockHttpServer::start(move |req| {
+        if req.path_and_query.contains("game.png") {
+            MockResponse {
+                status: 200,
+                content_type: "image/png",
+                body: (*m2).clone(),
+                close_without_response: false,
+            }
+        } else if req.path_and_query.contains("mys.png") {
+            MockResponse {
+                status: 200,
+                content_type: "image/png",
+                body: (*m1).clone(),
+                close_without_response: false,
+            }
+        } else {
+            MockResponse::text(404, "nf")
+        }
+    });
+
+    let mut h = make_harness(true);
+    h.app.home_ann_auto_loaded = true;
+    h.app.startup_update_checked = true;
+    h.app.offline_mode = false;
+    h.app.settings.cookie = "cookie_token_v2=test".into();
+    h.app.home_auto_loaded_for = h.app.home_auto_key();
+
+    let mut p = snap_ana::account::demo_profile();
+    p.nickname = "米游社旅行者".into();
+    p.avatar_url = format!("{}/mys.png", srv.base_url);
+    p.game_avatar_url = format!("{}/game.png", srv.base_url);
+    h.app.player_profile = Some(p.clone());
+    h.settle();
+
+    // 等待社区头像下载并渲染：中心像素应变为鲜绿，不再是品牌色
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut last = avatar_center_pixel(&h);
+    while std::time::Instant::now() < deadline && last != 0x002ec46a {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        h.frame();
+        last = avatar_center_pixel(&h);
+    }
+    assert_eq!(last, 0x002ec46a, "左下角头像应渲染米游社社区头像像素");
+
+    // 换一个 URL：社区头像 404，回退战绩头像（蓝色）
+    let mut p2 = p;
+    p2.avatar_url = format!("{}/missing_{}.png", srv.base_url, std::process::id());
+    h.app.player_profile = Some(p2);
+    h.frame();
+    let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut last2 = avatar_center_pixel(&h);
+    while std::time::Instant::now() < deadline2 && last2 != 0x002a6fe8 {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        h.frame();
+        last2 = avatar_center_pixel(&h);
+    }
+    assert_eq!(last2, 0x002a6fe8, "社区头像失败时应回退战绩头像像素");
 }

@@ -34,7 +34,7 @@ impl HutaoApp {
                         }
                     }
                     if self.game_record_loading {
-                        ui.spinner();
+                        super::assets::loading_spinner(ui, 18.0);
                     }
                     if self.endgame_tab <= 1
                         && ui
