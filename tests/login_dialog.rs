@@ -31,7 +31,9 @@ fn make_harness(size: (f32, f32)) -> Harness<HutaoApp> {
     settings.cookie = "cookie_token_v2=initial-cookie; account_id_v2=1".into();
     settings.remember_cookie = false;
     let mut app = HutaoApp::new(db, settings);
-    // 默认在线模式但预设二维码已就绪，避免自动出码线程真的请求米游社服务器
+    // 必须在首帧渲染前开启离线模式，否则首帧会发起真实 HTTP 请求并卡住 loading spinner
+    app.offline_mode = true;
+    // 预设二维码已就绪，避免手动开启扫码时请求米游社服务器
     app.qr_session = Some(dummy_session());
     app.qr_bitmap = cpui::Bitmap::from_png(&app.qr_session.as_ref().unwrap().png_bytes).ok();
     app.qr_stage = QrStage::Waiting;
@@ -39,7 +41,6 @@ fn make_harness(size: (f32, f32)) -> Harness<HutaoApp> {
     app.qr_last_poll = Instant::now();
 
     let mut h = Harness::with(Setup::new().size(size.0, size.1), app);
-    h.app.offline_mode = true; // 离线模式阻止自动发起真实 HTTP 请求
     h.settle();
     h
 }
