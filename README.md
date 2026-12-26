@@ -15,9 +15,7 @@
 
 ## 项目说明
 
-**产品命名与图标**：自 v0.4.0 起，产品正式更名为 **Snap.Ana**，以《原神》角色「安娜丝塔夏」（Anastasya，称号「霜冕昭苏」）为主题，应用图标采用安娜丝塔夏主题头像（`assets/icon.png` / `assets/icon.ico`）。本地 Git 仓库目录与 GitHub 仓库均已同步更名为 `Snap.Ana`。内核采用 **Rust + CPUI** 原生桌面实现，基于 **MIT License** 发布（见 [`LICENSE`](LICENSE) 与 [`LICENSE.upstream-mit`](LICENSE.upstream-mit)）。
-
-v0.2.0 起补齐了游戏内解锁器注入功能：解锁器 DLL 本体采用 MIT 开源许可的 **`UnlockerIsland`**（源码 vendored 于 `native/unlocker-island/`），配合自编译的 **MinHook**（`native/minhook/`）在构建时一起编译成 `UnlockerIsland.dll`。主程序通过 Win32 API 完成挂起启动、远程线程注入、共享内存实时参数同步。
+Snap.Ana 以《原神》角色「安娜丝塔夏」（Anastasya，称号「霜冕昭苏」）为主题，应用图标采用安娜丝塔夏主题头像（`assets/icon.png` / `assets/icon.ico`）。内核采用 **Rust + CPUI** 原生桌面实现，基于 **MIT License** 发布（见 [`LICENSE`](LICENSE) 与 [`LICENSE.upstream-mit`](LICENSE.upstream-mit)）。
 
 > **安全与合规警告**：注入解锁器会 Hook 游戏客户端进程内函数，可能违反米哈游用户协议并被反作弊系统检测导致**账号封禁**。本工具仅供学习研究使用，请自行评估并承担风险。注入功能默认关闭，使用前请确保工具以**管理员权限**运行。
 
