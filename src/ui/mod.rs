@@ -14,7 +14,6 @@ mod page_launch;
 mod page_note;
 mod page_services;
 mod page_settings;
-mod page_unlocker;
 mod page_wiki;
 pub mod shots;
 
@@ -137,7 +136,8 @@ impl NavKey {
                 4 => Self::WikiMonster,
                 _ => Self::WikiAvatar,
             }),
-            Page::Services | Page::Unlocker => return None,
+            Page::Unlocker => Some(Self::Launch),
+            Page::Services => return None,
             Page::Settings => Some(Self::Settings),
         }
     }
@@ -147,7 +147,10 @@ impl NavKey {
             Self::Home => app.page = Page::Home,
             Self::Feedback => app.page = Page::Feedback,
             Self::Plugin => app.page = Page::Plugins,
-            Self::Launch => app.page = Page::Launch,
+            Self::Launch => {
+                app.page = Page::Launch;
+                app.launch_tab = 0;
+            }
             Self::Gacha => app.page = Page::Gacha,
             Self::Achievements => app.page = Page::Achievements,
             Self::DailyNote => app.page = Page::DailyNote,
@@ -185,7 +188,10 @@ impl NavKey {
                 app.page = Page::Services;
                 app.services_tab = 0;
             }
-            Self::Unlocker => app.page = Page::Unlocker,
+            Self::Unlocker => {
+                app.page = Page::Launch;
+                app.launch_tab = 2;
+            }
             Self::Settings => app.page = Page::Settings,
         }
     }
@@ -352,6 +358,13 @@ pub struct HutaoApp {
     pub playtime_tracker: crate::launcher::extras::PlaytimeTracker,
     pub playtime_live_secs: u64,
     pub playtime_poll_tick: Instant,
+    /// 启动游戏页内标签：0 = 游戏选项，1 = 自定义启动，2 = 注入选项
+    pub launch_tab: usize,
+    pub launch_args_expanded: bool,
+    pub launch_num_drafts: std::collections::HashMap<String, String>,
+    pub resin_prompt_open: bool,
+    pub launch_delayed: crate::launcher::extras::LaunchDelayedConfig,
+    pub delayed_pick_index: Option<usize>,
 
     // 深渊社区使用率 (HOMA)
     pub community_rates: Vec<crate::community::AvatarRateItem>,
@@ -399,6 +412,9 @@ impl HutaoApp {
         let initial_playtime = db
             .with_conn(crate::launcher::extras::playtime_stats)
             .unwrap_or((0, 0));
+        let initial_delayed_cfg = db
+            .with_conn(crate::launcher::extras::load_delayed_config)
+            .unwrap_or_default();
         let mut app = Self {
             db,
             settings,
@@ -553,6 +569,12 @@ impl HutaoApp {
             playtime_tracker: crate::launcher::extras::PlaytimeTracker::default(),
             playtime_live_secs: 0,
             playtime_poll_tick: Instant::now(),
+            launch_tab: 0,
+            launch_args_expanded: true,
+            launch_num_drafts: std::collections::HashMap::new(),
+            resin_prompt_open: false,
+            launch_delayed: initial_delayed_cfg,
+            delayed_pick_index: None,
             community_rates: Vec::new(),
             community_rate_mode: 0,
             community_loading: false,
@@ -2749,17 +2771,15 @@ impl App for HutaoApp {
                                 Page::Services => {
                                     ("签到与公告", "每日签到、官方公告与前瞻直播兑换码")
                                 }
-                                Page::Launch => ("启动游戏", "Unity 启动参数、预设与游戏时长统计"),
-                                Page::Unlocker => {
-                                    ("游戏注入解锁", "解锁帧率、FOV、去雾等画面与功能参数")
+                                Page::Launch | Page::Unlocker => {
+                                    ("启动游戏", "Unity 启动参数、预设与游戏时长统计")
                                 }
                                 Page::Plugins => ("插件管理", "本地插件扫描、启停与插件目录"),
                                 Page::Feedback => ("反馈中心", "环境诊断、日志导出与问题排查"),
                                 Page::Settings => ("设置", "外观主题、主页卡片与本地数据档案"),
                                 Page::Home => ("主页", ""),
                             };
-                            let show_page_header =
-                                matches!(other, Page::Launch | Page::Services | Page::Unlocker);
+                            let show_page_header = matches!(other, Page::Services);
                             if show_page_header {
                                 ui.row()
                                     .w_fill()
@@ -2783,7 +2803,12 @@ impl App for HutaoApp {
                                 Page::DailyNote => self.render_note(ui),
                                 Page::Services => self.render_services(ui),
                                 Page::Launch => self.render_launch(ui),
-                                Page::Unlocker => self.render_unlocker(ui),
+                                Page::Unlocker => {
+                                    // 兼容旧入口：注入解锁页已并入「启动游戏 → 注入选项」标签
+                                    self.page = Page::Launch;
+                                    self.launch_tab = 2;
+                                    self.render_launch(ui);
+                                }
                                 Page::Plugins => self.render_plugins_page(ui),
                                 Page::Feedback => self.render_feedback(ui),
                                 Page::Settings => self.render_settings(ui),

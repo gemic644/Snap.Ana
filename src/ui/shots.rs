@@ -49,15 +49,25 @@ pub fn render_screenshots(
         (Page::DailyNote, "09-daily-note"),
         (Page::Services, "10-services"),
         (Page::Launch, "12-launch"),
-        (Page::Unlocker, "13-unlocker"),
+        (Page::Unlocker, "13-injection"),
         (Page::Plugins, "14-plugins"),
         (Page::Feedback, "15-feedback"),
         (Page::Settings, "16-settings"),
     ];
 
     let mut written = Vec::new();
+    let saved_island_enabled = app.unlocker_options.enabled;
     for (page, stem) in pages {
         app.page = page;
+        match page {
+            Page::Launch => app.launch_tab = 0,
+            Page::Unlocker => {
+                // 截图展示「注入」开启后的完整可交互网格（仅内存态，不落库）
+                app.launch_tab = 2;
+                app.unlocker_options.enabled = true;
+            }
+            _ => {}
+        }
         for _ in 0..6 {
             ctx.frame(&mut target, app);
         }
@@ -65,7 +75,21 @@ pub fn render_screenshots(
         let path = out_dir.join(format!("{stem}.png"));
         write_snapshot_png(snap, &path)?;
         written.push(path);
+
+        if page == Page::Unlocker {
+            // 额外导出「自定义启动」标签截图
+            app.page = Page::Launch;
+            app.launch_tab = 1;
+            for _ in 0..6 {
+                ctx.frame(&mut target, app);
+            }
+            let snap = target.snapshot();
+            let path = out_dir.join("12b-custom-launch.png");
+            write_snapshot_png(snap, &path)?;
+            written.push(path);
+        }
     }
+    app.unlocker_options.enabled = saved_island_enabled;
 
     Ok(written)
 }

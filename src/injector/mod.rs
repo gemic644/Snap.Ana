@@ -251,7 +251,7 @@ impl Default for UnlockerOptions {
             background_fps_enabled: false,
             background_target_fps: 30,
             enable_fov: true,
-            target_fov: 55.0,
+            target_fov: 45.0,
             disable_player_perspective: false,
             disable_fog: false,
             disable_dive_mosaic: false,
@@ -285,6 +285,46 @@ impl Default for UnlockerOptions {
 impl UnlockerOptions {
     pub fn is_oversea(&self) -> bool {
         false
+    }
+
+    /// 按「注入」总开关过滤后实际下发到共享内存的配置：总开关关闭时下发全中性配置，
+    /// 使已注入的会话停止覆盖视野、帧率与各交互开关。
+    pub fn for_island(&self, island_enabled: bool) -> Self {
+        if island_enabled {
+            return self.clone();
+        }
+        Self {
+            enabled: false,
+            enable_fps: false,
+            background_fps_enabled: false,
+            enable_fov: false,
+            disable_player_perspective: false,
+            disable_fog: false,
+            disable_dive_mosaic: false,
+            hide_grass: false,
+            remove_open_team_progress: false,
+            hide_quest_banner: false,
+            disable_event_camera_move: false,
+            disable_show_damage_text: false,
+            using_touch_screen: false,
+            redirect_combine_entry: false,
+            display_paimon: false,
+            hide_player_info: false,
+            gamepad_hot_switch: false,
+            clock_page_speed_up: false,
+            weak_map_check: false,
+            fast_skip_talk: false,
+            redirect_catherine: false,
+            legacy_paimon_menu: false,
+            resin_000106_allowed: true,
+            resin_000201_allowed: true,
+            resin_107009_allowed: true,
+            resin_107012_allowed: true,
+            resin_220007_allowed: true,
+            combine_hotkey: 0,
+            debug_mode: false,
+            ..self.clone()
+        }
     }
 
     pub fn apply_to(&self, env: &mut IslandEnvironment, is_oversea: bool, target_fps: i32) {
@@ -1008,7 +1048,8 @@ impl InjectionSession {
             let is_oversea =
                 launch_cfg.scheme == crate::launcher::LaunchSchemeKind::OverseaOfficial;
             let mut env = IslandEnvironment::default();
-            unlocker_cfg.apply_to(&mut env, is_oversea, unlocker_cfg.target_fps);
+            let initial_cfg = unlocker_cfg.for_island(unlocker_cfg.enabled);
+            initial_cfg.apply_to(&mut env, is_oversea, initial_cfg.target_fps);
             mapping.write_full(&env);
 
             // 注入 DLL
@@ -1105,16 +1146,17 @@ impl InjectionSession {
                         }
                     }
                     if let Ok(cfg) = config_bg.lock() {
+                        let effective = cfg.for_island(cfg.enabled);
                         let fps = select_target_fps(
-                            cfg.enable_fps,
-                            cfg.target_fps,
-                            cfg.background_fps_enabled,
-                            cfg.background_target_fps,
+                            effective.enable_fps,
+                            effective.target_fps,
+                            effective.background_fps_enabled,
+                            effective.background_target_fps,
                             pid_bg,
                             fg_pid,
                         );
                         let mut updated = IslandEnvironment::default();
-                        cfg.apply_to(&mut updated, is_oversea, fps);
+                        effective.apply_to(&mut updated, is_oversea, fps);
                         mapping.write_env(&updated);
                     }
 

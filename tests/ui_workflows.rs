@@ -462,12 +462,20 @@ fn launch_presets_save_apply_switch_delete_and_copy_arguments() {
     let mut t = TestApp::fresh(AppSettings::default());
     t.navigate("启动游戏");
 
-    t.h.click(Role::Button, "2560×1440 无边框");
+    // 在新「游戏选项 → 启动参数」面板中设置 2560×1440 无边框
+    t.h.click(Role::Switch, "-popupwindow");
     t.settle();
-    assert_eq!(t.h.app.settings.launch.width, 2560);
     assert!(t.h.app.settings.launch.is_borderless);
+    t.h.click(Role::Switch, "-screen-fullscreen");
+    t.settle();
     assert!(!t.h.app.settings.launch.is_fullscreen);
+    t.h.app.settings.launch.width = 2560;
+    t.h.app.settings.launch.height = 1440;
+    t.h.frame();
 
+    // 预设编辑入口位于顶栏齿轮按钮「管理启动预设与命令行」打开的对话框中
+    t.h.click(Role::Button, "管理启动预设与命令行");
+    t.settle();
     t.h.app.new_preset_name = "2K无边框".into();
     t.h.frame();
     t.h.click(Role::Button, "保存预设");
@@ -475,11 +483,18 @@ fn launch_presets_save_apply_switch_delete_and_copy_arguments() {
     assert_eq!(t.h.app.launch_presets.len(), 1);
     assert_eq!(t.h.app.launch_presets[0].name, "2K无边框");
 
-    t.h.click(Role::Button, "1920×1080 窗口");
+    t.h.click(Role::Button, "完成");
     t.settle();
+    t.h.click(Role::Switch, "-popupwindow");
+    t.settle();
+    t.h.app.settings.launch.width = 1920;
+    t.h.app.settings.launch.height = 1080;
+    t.h.frame();
     assert_eq!(t.h.app.settings.launch.width, 1920);
     assert!(!t.h.app.settings.launch.is_borderless);
 
+    t.h.click(Role::Button, "管理启动预设与命令行");
+    t.settle();
     t.h.app.selected_preset_index = Some(0);
     t.h.frame();
     t.h.click(Role::Button, "应用");

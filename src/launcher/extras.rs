@@ -7,7 +7,50 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 use super::LaunchConfig;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
+
+/// 自定义启动「延时启动程序列表」中的一项（对应原版 `AdvancedStartDelayedProgramEntry`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DelayedProgram {
+    pub name: String,
+    pub path: String,
+    pub delay_seconds: u32,
+}
+
+/// 延时启动列表与「连带启动」开关的持久化配置。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LaunchDelayedConfig {
+    #[serde(default)]
+    pub entries: Vec<DelayedProgram>,
+    #[serde(default)]
+    pub co_start_custom: bool,
+    #[serde(default)]
+    pub co_start_game: bool,
+}
+
+const DELAYED_PROGRAMS_KV_KEY: &str = "launch_delayed_programs_v1";
+
+pub fn load_delayed_config(conn: &Connection) -> AppResult<LaunchDelayedConfig> {
+    let mut stmt = conn.prepare("SELECT value FROM kv_settings WHERE key = ?1")?;
+    let mut rows = stmt.query(params![DELAYED_PROGRAMS_KV_KEY])?;
+    if let Some(row) = rows.next()? {
+        let text: String = row.get(0)?;
+        serde_json::from_str(&text)
+            .map_err(|e| AppError::Parse(format!("延时启动配置解析失败：{e}")))
+    } else {
+        Ok(LaunchDelayedConfig::default())
+    }
+}
+
+pub fn save_delayed_config(conn: &Connection, cfg: &LaunchDelayedConfig) -> AppResult<()> {
+    let text = serde_json::to_string(cfg)?;
+    conn.execute(
+        "INSERT INTO kv_settings(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![DELAYED_PROGRAMS_KV_KEY, text],
+    )?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchPreset {

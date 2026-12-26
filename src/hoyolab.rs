@@ -538,6 +538,78 @@ fn extract_single(cookie: &str, key: &str) -> Option<String> {
     None
 }
 
+/// 用当前登录 Cookie 中的 `stoken` 向米哈游 Passport 换取 `login_auth_ticket`（对应原版 `HoyoPlayPassportClient.CreateAuthTicketAsync`）。
+pub fn create_login_auth_ticket(cookie: &str, oversea: bool) -> AppResult<String> {
+    let kv = parse_cookie_kv(cookie);
+    let pick = |keys: &[&str]| -> Option<String> {
+        keys.iter()
+            .filter_map(|k| kv.get(*k))
+            .find(|v| !v.trim().is_empty())
+            .cloned()
+    };
+    let stoken = pick(&["stoken", "stoken_v2"]).ok_or_else(|| {
+        AppError::InvalidInput(
+            "当前 Cookie 不含 stoken，请先在左下角头像处使用「扫码登录」或填写包含 stoken 的 Cookie".into(),
+        )
+    })?;
+    let mid = pick(&["mid", "account_mid_v2", "stmid"]).ok_or_else(|| {
+        AppError::InvalidInput("当前 Cookie 缺少 mid 字段，无法生成登录票据".into())
+    })?;
+    let aid = pick(&["account_id_v2", "stuid", "account_id", "ltuid_v2", "ltuid"])
+        .ok_or_else(|| AppError::InvalidInput("当前 Cookie 缺少 account_id 字段".into()))?;
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()?;
+
+    let (url, body) = if oversea {
+        (
+            "https://sg-public-api.hoyoverse.com/account/ma-verifier/api/createAuthTicketBySToken",
+            serde_json::json!({ "biz_name": "hk4e_global", "mid": mid, "stoken": stoken }),
+        )
+    } else {
+        let uid_num: u64 = aid
+            .parse()
+            .map_err(|_| AppError::InvalidInput("account_id 非数字，无法生成登录票据".into()))?;
+        (
+            "https://passport-api.mihoyo.com/account/ma-cn-verifier/app/createAuthTicketByGameBiz",
+            serde_json::json!({ "game_biz": "hk4e_cn", "mid": mid, "stoken": stoken, "uid": uid_num }),
+        )
+    };
+
+    let resp: Value = client
+        .post(url)
+        .header("User-Agent", "HYPContainer/1.1.4.133")
+        .header("Accept", "application/json")
+        .header("x-rpc-app_id", "ddxf5dufpuyo")
+        .header("x-rpc-client_type", "3")
+        .header("Cookie", format!("stoken={stoken}; mid={mid}; stuid={aid}"))
+        .json(&body)
+        .send()?
+        .json()
+        .map_err(|e| AppError::Parse(format!("解析登录票据响应失败：{e}")))?;
+
+    let retcode = resp.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-999) as i32;
+    if retcode != 0 {
+        let msg = resp
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("未知错误")
+            .to_string();
+        return Err(AppError::Api {
+            code: retcode,
+            msg: format!("获取登录票据失败：{msg}"),
+        });
+    }
+
+    resp.get("data")
+        .and_then(|d| d.get("ticket"))
+        .and_then(|t| t.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .ok_or_else(|| AppError::Parse("登录票据接口未返回 ticket 字段".into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
