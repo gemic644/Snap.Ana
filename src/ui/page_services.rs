@@ -60,7 +60,7 @@ impl HutaoApp {
                 self.bridge.start_load_demo_sign_in(ui.waker());
             }
             if loading {
-                ui.spinner();
+                super::assets::loading_spinner(ui, 18.0);
             }
         });
 
@@ -162,7 +162,7 @@ impl HutaoApp {
                 self.bridge.start_load_demo_announcements(ui.waker());
             }
             if self.ann_loading {
-                ui.spinner();
+                super::assets::loading_spinner(ui, 18.0);
             }
             ui.text("官方公告由米哈游公开接口提供，无需 Cookie 即可实时查看版本更新与活动说明。")
                 .text_sm()

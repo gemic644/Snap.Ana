@@ -355,3 +355,132 @@ fn expired_qr_stops_polling_and_offers_one_click_refresh() {
     h.settle();
     assert_eq!(h.app.login_tab, 1);
 }
+
+#[test]
+fn login_dialog_panel_is_opaque_from_first_frame_without_popup_fade() {
+    // 开启 CPUI 动效（cpui-test 默认关闭动效），验证登录弹窗跳过默认的半透明淡入过渡：
+    // 弹窗面板内容区域在打开后第 1 帧即达到最终像素，与稳定后一致（不再出现淡入重绘帧）。
+    let dir = std::env::temp_dir().join(format!("snap-ana-login-opaque-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok();
+    std::env::set_var("SNAP_HUTAO_DATA_DIR", &dir);
+    let db = Arc::new(Database::open(&dir.join("ui.sqlite")).unwrap());
+    let mut settings = AppSettings::default();
+    settings.auto_check_update = false;
+    settings.uid_input = "123456789".into();
+    settings.cookie = "cookie_token_v2=initial".into();
+    let mut app = HutaoApp::new(db, settings);
+    app.offline_mode = true;
+    app.home_ann_auto_loaded = true;
+    app.startup_update_checked = true;
+
+    let mut h = Harness::with(Setup::new().size(1360.0, 860.0).motion(true), app);
+    h.settle();
+
+    // 直接调用弹窗打开接口后只画 1 帧
+    h.press_at((90.0, 740.0));
+    h.release_at((90.0, 740.0));
+    if !h.app.login_dialog_was_open {
+        // 若侧栏按钮位置不同，回退到直接查找弹窗入口的坐标
+        let target = h
+            .all(Role::Label)
+            .into_iter()
+            .filter(|el| el.rect().x < 206.0)
+            .filter(|el| matches!(el.name(), Some("点击查看账号信息" | "点击登录米游社")))
+            .max_by(|a, b| a.rect().y.partial_cmp(&b.rect().y).unwrap())
+            .expect("sidebar user card subtitle");
+        let c = target.center();
+        h.press_at(c);
+        h.release_at(c);
+    }
+    assert!(h.app.login_dialog_was_open);
+
+    let r = h.get(Role::Dialog, "米游社登录").rect();
+    // 取面板内空白标题区附近的像素点（避开文本笔画），比较第 1 帧和后续帧
+    let sample = |h: &Harness<HutaoApp>| -> Vec<u32> {
+        let snap = h.snapshot();
+        let w = snap.width as usize;
+        let mut out = Vec::new();
+        for dy in 40..70 {
+            for dx in [20, 100, 300, 420] {
+                let x = (r.x + dx as f32) as usize;
+                let y = (r.y + dy as f32) as usize;
+                out.push(snap.pixels[y * w + x] & 0x00ff_ffff);
+            }
+        }
+        out
+    };
+    // release_at 会画一帧，随后推进若干 16ms 时间步；若无弹窗动画，像素应完全不变
+    let p0 = sample(&h);
+    for i in 1..=5 {
+        h.ctx.input.time = Some(h.now() + Duration::from_millis(16 * i));
+        h.frame();
+    }
+    let p1 = sample(&h);
+    assert_eq!(
+        p0, p1,
+        "登录弹窗面板像素不应随帧数渐变（不应存在半透明淡入过渡）"
+    );
+
+    // 开启真实动效下，点击「完成」按钮与 Esc 关闭也应立即生效、不残留淡出层
+    h.click(Role::Button, "完成");
+    h.settle();
+    assert!(
+        h.find(Role::Dialog, "米游社登录").is_none(),
+        "关闭登录弹窗后 Dialog 应立即从辅助功能树移除（不留淡出残影）"
+    );
+    assert!(!h.app.login_dialog_was_open);
+}
+
+#[test]
+fn qr_loading_state_uses_static_indicator_not_spinning_repaint_loop() {
+    let mut h = make_harness((1360.0, 860.0));
+    // 让弹窗打开后不触发新的后台拉取：预设 cookie 非空或 offline 状态受控
+    h.app.settings.cookie = "cookie_token_v2=existing".into();
+    h.app.settings.uid_input = "123456789".into();
+    h.app.home_auto_loaded_for = h.app.home_auto_key();
+    h.app.home_profile_loading = false;
+    h.app.qr_session = None;
+    h.app.qr_bitmap = None;
+    h.app.qr_stage = QrStage::Creating;
+    h.app.qr_loading = true;
+    h.app.qr_status_text = "正在向米游社服务器申请二维码…".into();
+
+    // 点击左下角已登录用户卡片打开弹窗（subtitle 为「点击查看账号信息」）
+    let subtitle = h.get(Role::Label, "点击查看账号信息");
+    let c = subtitle.center();
+    h.press_at(c);
+    h.release_at(c);
+    assert!(h.find(Role::Dialog, "米游社登录").is_some());
+
+    // 点击后弹窗的打开分支不会改 cookie 非空时的 qr_loading，保持 qr_loading=true
+    h.app.qr_loading = true;
+    h.app.qr_bitmap = None;
+    h.app.qr_stage = QrStage::Creating;
+    h.frame();
+
+    // 鼠标移到侧栏空白区域，避免 hover 反馈动画
+    h.move_to((120.0, 200.0));
+    h.ctx.profile_frames(true);
+    let mut repaints = 0;
+    for _ in 0..10 {
+        h.ctx.input.time = Some(h.now() + Duration::from_millis(500));
+        if h.frame().repaint {
+            repaints += 1;
+        }
+    }
+    assert_eq!(
+        repaints, 0,
+        "二维码加载中不应每帧触发 repaint 空转（实际 10 帧内重绘 {repaints} 次）"
+    );
+    assert!(h.find(Role::Label, "正在获取…").is_some());
+
+    // 底层页面的 loading_spinner 在登录弹窗打开期间必须停转：10 帧内重绘次数保持 0
+    // （关闭登录弹窗后 loading_spinner 只会 request_repaint_after(120ms) 定时唤醒，不会置 repaint=true）
+    for _ in 0..5 {
+        h.ctx.input.time = Some(h.now() + Duration::from_millis(120));
+        assert!(
+            !h.frame().repaint,
+            "loading_spinner 定时刷新不应强制满帧率 repaint"
+        );
+    }
+}

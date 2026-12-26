@@ -1698,7 +1698,7 @@ impl HutaoApp {
                         !p.nickname.is_empty() && (has_credentials || self.offline_mode)
                     });
                     let show_profile = profile.is_some();
-                    let (nickname, subtitle) = match profile {
+                    let (nickname, subtitle, avatar_url, game_avatar_url) = match profile {
                         Some(p) => (
                             p.nickname.clone(),
                             format!(
@@ -1706,15 +1706,32 @@ impl HutaoApp {
                                 page_home::server_display_name(&p.uid),
                                 p.level
                             ),
+                            p.avatar_url.clone(),
+                            p.game_avatar_url.clone(),
                         ),
                         None if has_credentials => {
                             if self.home_profile_loading {
-                                ("正在加载…".to_string(), "同步中".to_string())
+                                (
+                                    "正在加载…".to_string(),
+                                    "同步中".to_string(),
+                                    String::new(),
+                                    String::new(),
+                                )
                             } else {
-                                ("已登录".to_string(), "点击查看账号信息".to_string())
+                                (
+                                    "已登录".to_string(),
+                                    "点击查看账号信息".to_string(),
+                                    String::new(),
+                                    String::new(),
+                                )
                             }
                         }
-                        None => ("未登录".to_string(), "点击登录米游社".to_string()),
+                        None => (
+                            "未登录".to_string(),
+                            "点击登录米游社".to_string(),
+                            String::new(),
+                            String::new(),
+                        ),
                     };
                     let user_card = ui
                         .row()
@@ -1724,27 +1741,13 @@ impl HutaoApp {
                         .gap(8)
                         .items_center()
                         .children_with_response(|ui| {
-                            let avatar_bg = if show_profile {
-                                Color::hex(0xdab79b)
-                            } else {
-                                ui.theme().muted
-                            };
-                            ui.column()
-                                .w(32)
-                                .h(32)
-                                .center()
-                                .rounded(16)
-                                .bg(avatar_bg)
-                                .children(|ui| {
-                                    if show_profile {
-                                        if let Some(b) = assets::bitmap("brand:logo") {
-                                            ui.image(&b).size(28, 28);
-                                        }
-                                    } else {
-                                        let fg = ui.theme().muted_foreground;
-                                        ui.icon(IconName::User).size(18).text_color(fg);
-                                    }
-                                });
+                            assets::user_avatar(
+                                ui,
+                                &avatar_url,
+                                &game_avatar_url,
+                                show_profile,
+                                self.offline_mode,
+                            );
                             ui.column().w_fill().min_w(0).gap(1).children(|ui| {
                                 ui.text(nickname)
                                     .text_sm()
@@ -2033,118 +2036,124 @@ impl HutaoApp {
         let accent_c = theme.accent;
         let manual_busy = self.cookie_login_loading || self.qr_stage == QrStage::Finalizing;
 
-        ui.dialog("hoyolab-login")
-            .title("米游社登录")
-            .children(|ui| {
-                ui.column().w_fill().gap(12).children(|ui| {
-                    ui.column().w_fill().gap(6).children(|ui| {
-                        ui.tabs(
-                            &mut self.login_tab,
-                            &[(0usize, "扫码登录"), (1usize, "手动填写 Cookie")],
-                        )
-                        .line();
-                        ui.text(match self.login_tab {
-                            0 => "使用米游社 App 扫码并确认，自动获取完整 Cookie 与绑定 UID。",
-                            _ => "粘贴米游社网页 Cookie，支持自动识别账号并带出绑定角色。",
-                        })
-                        .text_sm()
-                        .muted()
-                        .w_fill();
-                    });
-
-                    if self.login_tab == 0 {
-                        self.render_login_qr_tab(
-                            ui,
-                            border_c,
-                            fg_muted,
-                            success_c,
-                            warn_c,
-                            danger_c,
-                            accent_c,
-                            &mut do_create_qr,
-                            &mut switch_to_manual_for_stoken,
-                            &mut do_fetch_profile,
-                            &mut do_clear,
-                        );
-                    } else {
-                        self.render_login_manual_tab(
-                            ui,
-                            muted_bg,
-                            fg_muted,
-                            danger_c,
-                            &mut do_manual_login,
-                            &mut do_fetch_profile,
-                            &mut do_demo_profile,
-                            &mut do_clear,
-                        );
-                    }
-
-                    ui.separator();
-
-                    // 本机保存开关放在底部公共区，扫码与手动两种方式都生效
-                    ui.row()
-                        .w_fill()
-                        .justify_between()
-                        .items_center()
-                        .children(|ui| {
-                            if ui
-                                .switch(
-                                    &mut self.settings.remember_cookie,
-                                    "在本机记住登录（重启后免登）",
-                                )
-                                .changed()
-                            {
-                                self.apply_manual_credentials(self.settings.remember_cookie);
-                            }
+        // 登录弹窗立即显示/关闭，不走 CPUI 默认 0.2s 半透明淡入+上移动画：
+        // 该动画期间透明度 < 1，会导致每一帧全屏软件重绘（叠加 40px 阴影与遮罩），在桌面上表现为弹出卡顿。
+        // with_theme 仅作用于该弹窗子树，不改变配色，也不影响其它弹窗的动画。
+        let instant_dialog_theme = theme.with_motion_effect(cpui::MotionEffect::Popup, false);
+        ui.with_theme(instant_dialog_theme, |ui| {
+            ui.dialog("hoyolab-login")
+                .title("米游社登录")
+                .children(|ui| {
+                    ui.column().w_fill().gap(12).children(|ui| {
+                        ui.column().w_fill().gap(6).children(|ui| {
+                            ui.tabs(
+                                &mut self.login_tab,
+                                &[(0usize, "扫码登录"), (1usize, "手动填写 Cookie")],
+                            )
+                            .line();
+                            ui.text(match self.login_tab {
+                                0 => "使用米游社 App 扫码并确认，自动获取完整 Cookie 与绑定 UID。",
+                                _ => "粘贴米游社网页 Cookie，支持自动识别账号并带出绑定角色。",
+                            })
+                            .text_sm()
+                            .muted()
+                            .w_fill();
                         });
 
-                    ui.row()
-                        .w_fill()
-                        .justify_between()
-                        .items_center()
-                        .children(|ui| {
-                            if !self.settings.cookie.trim().is_empty() && self.login_tab == 0 {
-                                ui.text(format!(
-                                    "当前已登录：UID {}",
-                                    if self.settings.uid_input.trim().is_empty() {
-                                        "待同步"
-                                    } else {
-                                        self.settings.uid_input.trim()
-                                    }
-                                ))
-                                .text_sm()
-                                .muted();
-                            } else {
-                                ui.text("Cookie 属于敏感凭据，请勿分享给他人")
-                                    .text_size(11.0)
-                                    .muted();
-                            }
-                            ui.row().gap(8).children(|ui| {
-                                if self.login_tab == 1 {
-                                    if ui
-                                        .button(if self.cookie_login_loading {
-                                            "校验中…"
-                                        } else {
-                                            "登录并保存"
-                                        })
-                                        .primary()
-                                        .icon(IconName::Check)
-                                        .disabled(
-                                            self.manual_cookie_input.trim().is_empty()
-                                                || manual_busy,
-                                        )
-                                        .clicked()
-                                    {
-                                        do_manual_login = true;
-                                    }
-                                }
-                                if ui.button("完成").outline().clicked() {
-                                    close = true;
+                        if self.login_tab == 0 {
+                            self.render_login_qr_tab(
+                                ui,
+                                border_c,
+                                fg_muted,
+                                success_c,
+                                warn_c,
+                                danger_c,
+                                accent_c,
+                                &mut do_create_qr,
+                                &mut switch_to_manual_for_stoken,
+                                &mut do_fetch_profile,
+                                &mut do_clear,
+                            );
+                        } else {
+                            self.render_login_manual_tab(
+                                ui,
+                                muted_bg,
+                                fg_muted,
+                                danger_c,
+                                &mut do_manual_login,
+                                &mut do_fetch_profile,
+                                &mut do_demo_profile,
+                                &mut do_clear,
+                            );
+                        }
+
+                        ui.separator();
+
+                        // 本机保存开关放在底部公共区，扫码与手动两种方式都生效
+                        ui.row()
+                            .w_fill()
+                            .justify_between()
+                            .items_center()
+                            .children(|ui| {
+                                if ui
+                                    .switch(
+                                        &mut self.settings.remember_cookie,
+                                        "在本机记住登录（重启后免登）",
+                                    )
+                                    .changed()
+                                {
+                                    self.apply_manual_credentials(self.settings.remember_cookie);
                                 }
                             });
-                        });
+
+                        ui.row()
+                            .w_fill()
+                            .justify_between()
+                            .items_center()
+                            .children(|ui| {
+                                if !self.settings.cookie.trim().is_empty() && self.login_tab == 0 {
+                                    ui.text(format!(
+                                        "当前已登录：UID {}",
+                                        if self.settings.uid_input.trim().is_empty() {
+                                            "待同步"
+                                        } else {
+                                            self.settings.uid_input.trim()
+                                        }
+                                    ))
+                                    .text_sm()
+                                    .muted();
+                                } else {
+                                    ui.text("Cookie 属于敏感凭据，请勿分享给他人")
+                                        .text_size(11.0)
+                                        .muted();
+                                }
+                                ui.row().gap(8).children(|ui| {
+                                    if self.login_tab == 1 {
+                                        if ui
+                                            .button(if self.cookie_login_loading {
+                                                "校验中…"
+                                            } else {
+                                                "登录并保存"
+                                            })
+                                            .primary()
+                                            .icon(IconName::Check)
+                                            .disabled(
+                                                self.manual_cookie_input.trim().is_empty()
+                                                    || manual_busy,
+                                            )
+                                            .clicked()
+                                        {
+                                            do_manual_login = true;
+                                        }
+                                    }
+                                    if ui.button("完成").outline().clicked() {
+                                        close = true;
+                                    }
+                                });
+                            });
+                    });
                 });
-            });
+        });
 
         if close || ui.dialog_dismissed("hoyolab-login") {
             ui.close_dialog("hoyolab-login");
@@ -2286,7 +2295,15 @@ impl HutaoApp {
                         if let Some(bmp) = &bmp {
                             ui.image(bmp).size(172, 172).alt("登录二维码");
                         } else if self.qr_loading {
-                            ui.spinner();
+                            // 不用 ui.spinner()：CPUI spinner 每帧置 repaint=true 强制满帧率重绘整个窗口，
+                            // 网络等待二维码期间会造成持续卡顿。静态图标 + 文字提示足够，请求完成后 waker 会唤醒刷新。
+                            ui.column().gap(8).items_center().children(|ui| {
+                                ui.icon(IconName::Refresh).size(28).text_color(accent_c);
+                                ui.text("正在获取…")
+                                    .text_size(12.0)
+                                    .text_color(Color::hex(0x555555))
+                                    .w_fill();
+                            });
                         } else {
                             ui.text(card_hint)
                                 .text_sm()

@@ -94,7 +94,7 @@ impl HutaoApp {
                     .clearable()
                     .icon(IconName::Search);
                 if self.char_loading {
-                    ui.spinner();
+                    super::assets::loading_spinner(ui, 18.0);
                 }
                 if ui
                     .button("拉取我的角色")

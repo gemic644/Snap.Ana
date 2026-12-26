@@ -173,6 +173,119 @@ pub fn nav_img(ui: &mut Ui<'_>, key: &str, size: f32) {
     }
 }
 
+/// 在 32×32 圆底容器中绘制用户头像：
+/// 优先米游社社区头像 `avatar_url`；其未返回或尚未下载完成时先用战绩头像 `fallback_avatar_url`；
+/// 若都不存在，离线演示模式（`demo_fallback`）使用内嵌角色头像，登录态兜底为品牌圆底，未登录为默认用户图标。
+pub fn user_avatar(
+    ui: &mut Ui<'_>,
+    avatar_url: &str,
+    fallback_avatar_url: &str,
+    fallback_brand: bool,
+    demo_fallback: bool,
+) {
+    let primary = if avatar_url.starts_with("http") {
+        crate::ui::load_icon_cached(ui, avatar_url)
+    } else {
+        None
+    };
+    let fallback = if primary.is_none() && fallback_avatar_url.starts_with("http") {
+        crate::ui::load_icon_cached(ui, fallback_avatar_url)
+    } else {
+        None
+    };
+
+    if primary.is_none() && fallback.is_none() && demo_fallback {
+        if let Some(bmp) = bitmap("brand:anastasya") {
+            ui.container(
+                cpui::Style::column()
+                    .w(32)
+                    .h(32)
+                    .center()
+                    .rounded(16)
+                    .overflow_hidden()
+                    .bg(cpui::Color::hex(0xdab79b)),
+            )
+            .children(|ui| {
+                ui.image(&bmp).size(32, 32);
+            });
+            return;
+        }
+    }
+
+    if let Some(bmp) = primary.or(fallback) {
+        ui.container(
+            cpui::Style::column()
+                .w(32)
+                .h(32)
+                .center()
+                .rounded(16)
+                .overflow_hidden()
+                .bg(ui.theme().muted),
+        )
+        .children(|ui| {
+            ui.image(&bmp).size(32, 32);
+        });
+        return;
+    }
+
+    let avatar_bg = if fallback_brand {
+        cpui::Color::hex(0xdab79b)
+    } else {
+        ui.theme().muted
+    };
+    ui.column()
+        .w(32)
+        .h(32)
+        .center()
+        .rounded(16)
+        .bg(avatar_bg)
+        .children(|ui| {
+            if fallback_brand {
+                if let Some(b) = bitmap("brand:logo") {
+                    ui.image(&b).size(28, 28);
+                }
+            } else {
+                let fg = ui.theme().muted_foreground;
+                ui.icon(cpui::IconName::User).size(18).text_color(fg);
+            }
+        });
+}
+
+/// 低负载加载指示器：替代 `ui.spinner()`。
+/// CPUI 原生 `spinner` 每帧设置 `repaint = true`，强制窗口以显示器刷新率全量重绘；
+/// 在软件渲染的桌面窗口上，后台加载期间会挤占大量 CPU 并拖慢弹窗动画。
+/// 这里改为每 120ms 一次的定时重绘，且在登录弹窗打开期间静止，让弹窗完全流畅。
+pub fn loading_spinner(ui: &mut Ui<'_>, size: f32) {
+    let theme = ui.theme();
+    let color = theme.muted_foreground;
+    let modal_open = ui.is_dialog_open("hoyolab-login");
+    let step = if modal_open {
+        0usize
+    } else {
+        let elapsed_ms = ui.elapsed().as_millis();
+        (elapsed_ms / 120) as usize % 12
+    };
+    ui.canvas(size, size).pointer_events_none().paint(move |p| {
+        let c = size / 2.0;
+        for i in 0..12 {
+            let angle = i as f32 / 12.0 * std::f32::consts::TAU;
+            let (sin, cos) = angle.sin_cos();
+            let at = |r: f32| (c + r * cos, c + r * sin);
+            let age = (step + 12 - i) % 12;
+            let alpha = 1.0 - age as f32 / 12.0 * 0.8;
+            p.line(
+                at(size * 0.24),
+                at(size * 0.46),
+                size * 0.1,
+                color.alpha(alpha),
+            );
+        }
+    });
+    if !modal_open {
+        ui.request_repaint_after(std::time::Duration::from_millis(120));
+    }
+}
+
 /// 放置带品质色圆角边框的物品/角色图标（复刻原版 `ItemIcon` 控件效果）。
 pub fn quality_icon(ui: &mut Ui<'_>, inner: IconSource, quality: u32, box_size: f32) {
     let bg = match quality {

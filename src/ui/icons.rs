@@ -8,10 +8,30 @@ use md5::Digest;
 
 use crate::storage::default_data_dir;
 
+/// 解码网络/磁盘缓存图片字节（米游社头像可能是 PNG、JPEG 或 WebP）。
+fn decode_image_bytes(bytes: &[u8]) -> Option<Bitmap> {
+    Bitmap::from_png(bytes)
+        .ok()
+        .or_else(|| Bitmap::from_jpeg(bytes).ok())
+        .or_else(|| Bitmap::from_webp(bytes).ok())
+}
+
 struct IconCache {
     map: HashMap<String, Option<Bitmap>>,
     queue: Vec<String>,
     pending: std::collections::HashSet<String>,
+    failed_at: HashMap<String, std::time::Instant>,
+}
+
+/// 下载失败后的冷却时间，避免 404 / 网络异常头像每帧重新入队。
+const RETRY_AFTER_FAILURE_SECS: u64 = 120;
+
+fn in_failure_cooldown(url: &str) -> bool {
+    global_cache()
+        .lock()
+        .ok()
+        .and_then(|c| c.failed_at.get(url).copied())
+        .is_some_and(|t| t.elapsed().as_secs() < RETRY_AFTER_FAILURE_SECS)
 }
 
 static OFFLINE_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -27,6 +47,7 @@ fn global_cache() -> &'static Mutex<IconCache> {
             map: HashMap::new(),
             queue: Vec::new(),
             pending: std::collections::HashSet::new(),
+            failed_at: HashMap::new(),
         })
     })
 }
@@ -49,10 +70,7 @@ pub fn load_icon_cached(ui: &mut cpui::Ui<'_>, url: &str) -> Option<Bitmap> {
     let disk_path = cache_dir.join(format!("{key_hash}.png"));
     if disk_path.is_file() {
         if let Ok(bytes) = std::fs::read(&disk_path) {
-            let bmp = Bitmap::from_png(&bytes)
-                .ok()
-                .or_else(|| Bitmap::from_jpeg(&bytes).ok());
-            if let Some(bmp) = bmp {
+            if let Some(bmp) = decode_image_bytes(&bytes) {
                 if let Ok(mut c) = global_cache().lock() {
                     c.map.insert(url.to_string(), Some(bmp.clone()));
                     c.pending.remove(url);
@@ -62,7 +80,7 @@ pub fn load_icon_cached(ui: &mut cpui::Ui<'_>, url: &str) -> Option<Bitmap> {
         }
     }
 
-    if OFFLINE_MODE.load(std::sync::atomic::Ordering::SeqCst) {
+    if OFFLINE_MODE.load(std::sync::atomic::Ordering::SeqCst) || in_failure_cooldown(url) {
         return None;
     }
 
@@ -107,19 +125,14 @@ pub fn load_icon_cached(ui: &mut cpui::Ui<'_>, url: &str) -> Option<Bitmap> {
                             let key_h = format!("{:x}", md5::Md5::digest(url.as_bytes()));
                             let disk = dir.join(format!("{key_h}.png"));
                             if let Ok(bytes) = std::fs::read(&disk) {
-                                bmp_opt = Bitmap::from_png(&bytes)
-                                    .ok()
-                                    .or_else(|| Bitmap::from_jpeg(&bytes).ok());
+                                bmp_opt = decode_image_bytes(&bytes);
                             }
                             if bmp_opt.is_none() {
                                 if let Ok(resp) = client.get(&url).send() {
                                     if resp.status().is_success() {
                                         if let Ok(bytes) = resp.bytes() {
                                             if bytes.len() > 100 && bytes.len() < 5 * 1024 * 1024 {
-                                                if let Ok(bmp) = Bitmap::from_png(&bytes) {
-                                                    bmp_opt = Some(bmp);
-                                                    let _ = std::fs::write(&disk, &bytes);
-                                                } else if let Ok(bmp) = Bitmap::from_jpeg(&bytes) {
+                                                if let Some(bmp) = decode_image_bytes(&bytes) {
                                                     bmp_opt = Some(bmp);
                                                     let _ = std::fs::write(&disk, &bytes);
                                                 }
@@ -131,8 +144,10 @@ pub fn load_icon_cached(ui: &mut cpui::Ui<'_>, url: &str) -> Option<Bitmap> {
                             if let Ok(mut c) = global_cache().lock() {
                                 if let Some(bmp) = bmp_opt {
                                     c.map.insert(url.clone(), Some(bmp));
+                                    c.failed_at.remove(&url);
                                 } else {
                                     c.map.remove(&url);
+                                    c.failed_at.insert(url.clone(), std::time::Instant::now());
                                 }
                                 c.pending.remove(&url);
                             }
