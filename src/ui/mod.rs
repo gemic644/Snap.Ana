@@ -111,6 +111,8 @@ pub enum NavKey {
     Services,
     Unlocker,
     Settings,
+    /// 当前页不在侧边栏项中（如签到公告页）：不高亮任何侧边栏项，且保证点击任一项都能触发跳转
+    Other,
 }
 
 impl NavKey {
@@ -137,7 +139,7 @@ impl NavKey {
                 _ => Self::WikiAvatar,
             }),
             Page::Unlocker => Some(Self::Launch),
-            Page::Services => return None,
+            Page::Services => return Some(Self::Other),
             Page::Settings => Some(Self::Settings),
         }
     }
@@ -193,6 +195,7 @@ impl NavKey {
                 app.launch_tab = 2;
             }
             Self::Settings => app.page = Page::Settings,
+            Self::Other => {}
         }
     }
 }
@@ -381,11 +384,20 @@ pub struct HutaoApp {
     pub show_bg_tasks_panel: bool,
     pub feedback_report: String,
     pub feedback_export_requested: bool,
-    // 原版反馈中心：搜索框、设备信息折叠、功能指南折叠
+    // 反馈中心：FAQ 搜索、客户端信息折叠、功能指南折叠与 Issue 提交表单
     pub feedback_search: String,
     pub feedback_device_id: String,
     pub feedback_info_open: bool,
     pub feedback_guide_open: bool,
+    pub feedback_category: usize,
+    pub feedback_summary: String,
+    pub feedback_desc: String,
+    pub feedback_steps: String,
+    pub feedback_client_info: Option<crate::feedback::ClientInfo>,
+    pub feedback_last_issue: Option<crate::feedback::PreparedIssue>,
+    pub feedback_submit_hint: String,
+    /// 测试注入：非空时 Issue 报告与日志附件写到该目录而非默认数据目录
+    pub feedback_dir_override: Option<std::path::PathBuf>,
     pub launch_count: i64,
     pub theme_needs_reapply: bool,
     pub nav_sel: NavKey,
@@ -591,7 +603,15 @@ impl HutaoApp {
             feedback_search: String::new(),
             feedback_device_id: String::new(),
             feedback_info_open: true,
-            feedback_guide_open: false,
+            feedback_guide_open: true,
+            feedback_category: 0,
+            feedback_summary: String::new(),
+            feedback_desc: String::new(),
+            feedback_steps: String::new(),
+            feedback_client_info: None,
+            feedback_last_issue: None,
+            feedback_submit_hint: String::new(),
+            feedback_dir_override: None,
             launch_count: 1,
             theme_needs_reapply: false,
             nav_sel: NavKey::Home,
@@ -800,6 +820,7 @@ impl HutaoApp {
 
     fn handle_events(&mut self, ui: &mut Ui<'_>) {
         for ev in self.bridge.drain() {
+            log_task_event(&ev);
             match ev {
                 TaskEvent::FetchProgress(p) => self.fetch_progress = Some(p),
                 TaskEvent::FetchDone(res) => {
@@ -2826,7 +2847,7 @@ impl App for HutaoApp {
                 self.feedback_export_requested = false;
                 ui.show_file_dialog(
                     "feedback-diag-export",
-                    cpui::FileDialog::save_file().file_name("hutao_diagnostic.txt"),
+                    cpui::FileDialog::save_file().file_name("snap_ana_diagnostic.txt"),
                 );
             }
             if let Some(paths) = ui.file_dialog_result("feedback-diag-export") {
@@ -2842,6 +2863,78 @@ impl App for HutaoApp {
         if app.windows().is_empty() {
             app.quit();
         }
+    }
+}
+
+/// 在后台事件统一出口集中记录错误与关键状态，避免在每个业务函数中重复埋点。
+fn log_task_event(ev: &TaskEvent) {
+    use crate::logger as log;
+    macro_rules! check {
+        ($res:expr, $label:expr) => {
+            match $res {
+                Ok(_) => {}
+                Err(e) if matches!(e, crate::error::AppError::Cancelled) => {
+                    log::log_warn(&format!("{}已取消", $label))
+                }
+                Err(e) => log::log_error(&format!("{}失败：{e}", $label)),
+            }
+        };
+    }
+    match ev {
+        TaskEvent::FetchDone(r) => check!(r, "祈愿记录抓取"),
+        TaskEvent::UrlExtracted(r) => match r {
+            Ok(_) => log::log_info("已从游戏缓存提取祈愿链接"),
+            Err(e) => log::log_error(&format!("提取祈愿链接失败：{e}")),
+        },
+        TaskEvent::NoteFetched { res, .. } => check!(res, "实时便笺获取"),
+        TaskEvent::GameLaunched(r) => match r {
+            Ok(pid) => log::log_info(&format!("游戏已启动，PID={pid}")),
+            Err(e) => log::log_error(&format!("启动游戏失败：{e}")),
+        },
+        TaskEvent::UigfImported(r) => match r {
+            Ok((count, ver, uids)) => log::log_info(&format!(
+                "UIGF 导入成功：v{ver}，{uids} 个 UID，{count} 条记录"
+            )),
+            Err(e) => log::log_error(&format!("UIGF 导入失败：{e}")),
+        },
+        TaskEvent::UigfExported(r) => match r {
+            Ok(n) => log::log_info(&format!("UIGF 导出成功：{n} 条记录")),
+            Err(e) => log::log_error(&format!("UIGF 导出失败：{e}")),
+        },
+        TaskEvent::AbyssLoaded(r) => check!(r, "深境螺旋查询"),
+        TaskEvent::RoleCombatLoaded(r) => check!(r, "幻想真境剧诗查询"),
+        TaskEvent::HardChallengeLoaded(r) => check!(r, "幽境危战查询"),
+        TaskEvent::LedgerLoaded { res, .. } => check!(res, "旅行者的札记查询"),
+        TaskEvent::CalendarLoaded { res, .. } => check!(res, "活动日历查询"),
+        TaskEvent::CharactersLoaded(r) => check!(r, "角色详情查询"),
+        TaskEvent::PlayerProfileLoaded { res, .. } => check!(res, "玩家概览查询"),
+        TaskEvent::QrCreated(_, r) => check!(r, "扫码登录二维码创建"),
+        TaskEvent::QrPolled(_, r) => check!(r, "扫码状态轮询"),
+        TaskEvent::QrFinalizeDone { profile, .. } => check!(profile, "扫码登录后账号初始化"),
+        TaskEvent::CookieLoginChecked { profile, .. } => {
+            if let Err(e) = profile {
+                log::log_warn(&format!("Cookie 登录校验未完全通过：{e}"));
+            } else {
+                log::log_info("Cookie 登录校验成功");
+            }
+        }
+        TaskEvent::SignInQueried { res, .. } => check!(res, "签到状态查询"),
+        TaskEvent::SignInPerformed(r) => check!(r, "每日签到"),
+        TaskEvent::AnnouncementsLoaded(r) => check!(r, "官方公告拉取"),
+        TaskEvent::AnnContentLoaded(r) => check!(r, "公告正文加载"),
+        TaskEvent::LivestreamCodesLoaded(r) => check!(r, "前瞻直播兑换码查询"),
+        TaskEvent::RatesLoaded(r) => check!(r, "社区出场率查询"),
+        TaskEvent::OverviewLoaded(r) => check!(r, "深渊概览查询"),
+        TaskEvent::InjectionStarted(r) => match r {
+            Ok(msg) => log::log_info(&format!("注入解锁启动：{msg}")),
+            Err(e) => log::log_error(&format!("注入解锁失败：{e}")),
+        },
+        TaskEvent::YaeCaptureDone(r) => check!(r, "Yae 抓包"),
+        TaskEvent::UpdateCheckDone { result, .. } => check!(result, "自动更新检查"),
+        TaskEvent::UpdateInstallFailed(msg) => log::log_error(&format!("自动更新安装失败：{msg}")),
+        TaskEvent::DemoEndgameLoaded { .. }
+        | TaskEvent::FetchProgress(_)
+        | TaskEvent::UpdateDownloadProgress(_, _) => {}
     }
 }
 
