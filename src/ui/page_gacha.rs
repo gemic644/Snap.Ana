@@ -1,7 +1,8 @@
 //! 祈愿记录页（原版 2.0.2.0 页面布局复刻）：
-//! 顶栏 UID 下拉 + 标签「总览 / 历史 / 角色 / 武器 / 计时 / 全球祈愿统计」+ 刷新 / 颂愿 / 胡桃云 / …；
-//! 总览为三列卡池汇总卡；历史为卡池列表 + 物品网格；角色/武器为分组物品网格；
-//! 计时为四列「距离上次 UP 已有 N 天」；全球祈愿统计为加载/未接入状态。
+//! 顶栏 UID 下拉 + 标签「总览 / 历史 / 角色 / 武器 / 计时 / 全球祈愿统计」+ 刷新 / 颂愿 / 演示数据 / …；
+//! 在线抓取默认通过当前登录账号（SToken → genAuthKey）直接获取授权，失败时回退游戏缓存，
+//! 手动链接输入仅作为可选回退；总览为三列卡池汇总卡；历史为卡池列表 + 物品网格；
+//! 角色/武器为分组物品网格；计时为四列「距离上次 UP 已有 N 天」；全球祈愿统计为未接入状态。
 
 use std::collections::HashMap;
 
@@ -65,7 +66,7 @@ impl HutaoApp {
         }
 
         ui.scroll().fill().p(16).gap(12).children(|ui| {
-            // ── 顶栏：UID 下拉 + 标签 + 刷新 / 颂愿 / 胡桃云 / … ────
+            // ── 顶栏：UID 下拉 + 标签 + 刷新 / 颂愿 / 演示数据 / … ────
             ui.card().w_fill().children(|ui| {
                 ui.flow().w_fill().items_center().gap(10).children(|ui| {
                     let mut options: Vec<(Option<String>, String)> =
@@ -95,19 +96,39 @@ impl HutaoApp {
                         ],
                     )
                     .line();
-                    if ui.button("刷新").outline().small().icon(IconName::Refresh).clicked() {
+                    if ui
+                        .button("刷新")
+                        .outline()
+                        .small()
+                        .icon(IconName::Refresh)
+                        .clicked()
+                    {
                         self.gacha_fetch_open = !self.gacha_fetch_open;
                     }
-                    if ui.button("颂愿").outline().small().icon(IconName::Star).clicked() {
-                        ui.toast("颂愿（千星奇域）记录同步需要胡桃云服务").warning();
+                    if ui
+                        .button("颂愿")
+                        .outline()
+                        .small()
+                        .icon(IconName::Star)
+                        .clicked()
+                    {
+                        ui.toast("颂愿（千星奇域）记录同步当前版本未接入").warning();
                     }
-                    if ui.button("胡桃云").outline().small().icon(IconName::Cloud).clicked() {
-                        ui.toast("胡桃云服务当前不可用").warning();
-                    }
-                    if ui.button("演示数据").ghost().small().icon(IconName::Sparkle).clicked() {
+                    if ui
+                        .button("演示数据")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Sparkle)
+                        .clicked()
+                    {
                         self.load_demo_gacha(ui);
                     }
-                    let more = ui.button("…").outline().small().tooltip("更多操作").response();
+                    let more = ui
+                        .button("…")
+                        .outline()
+                        .small()
+                        .tooltip("更多操作")
+                        .response();
                     // 弹出菜单的开闭完全由 CPUI popover 自身状态管理（点击触发器自动开关、点击外部/Esc 自动关闭），
                     // 不再叠加手动维护的 gacha_menu_open 布尔值，避免双状态失步导致「第一次点击菜单没反应」。
                     ui.popover(&more).children(|ui| {
@@ -138,55 +159,86 @@ impl HutaoApp {
                     ui.column().w_fill().p(4).gap(10).children(|ui| {
                         ui.row().w_fill().items_center().gap(8).children(|ui| {
                             ui.text("在线抓取祈愿记录").font_semibold();
-                            ui.text("从游戏缓存提取或粘贴链接").text_sm().muted();
+                            ui.text("默认通过当前登录账号直接拉取，无需粘贴链接")
+                                .text_sm()
+                                .muted();
                             ui.spacer();
                             if ui.button("收起").ghost().small().clicked() {
                                 self.gacha_fetch_open = false;
                             }
                         });
+                        ui.row()
+                            .w_fill()
+                            .justify_between()
+                            .items_center()
+                            .children(|ui| {
+                                ui.row().gap(10).items_center().children(|ui| {
+                                    let type_opts: Vec<(usize, String)> =
+                                        std::iter::once((0usize, "全部 5 类卡池".to_string()))
+                                            .chain(QUERY_TYPES.iter().enumerate().map(|(i, &c)| {
+                                                (
+                                                    i + 1,
+                                                    crate::models::GachaType::from_code(c)
+                                                        .map(|t| t.label())
+                                                        .unwrap_or("")
+                                                        .to_string(),
+                                                )
+                                            }))
+                                            .collect();
+                                    ui.select(&mut self.fetch_type_choice, &type_opts)
+                                        .w(190)
+                                        .disabled(self.fetch_in_flight);
+                                    if ui
+                                        .button("增量更新")
+                                        .primary()
+                                        .disabled(self.fetch_in_flight)
+                                        .icon(IconName::Refresh)
+                                        .clicked()
+                                    {
+                                        do_start_fetch = Some(true);
+                                    }
+                                    if ui
+                                        .button("全量重新拉取")
+                                        .outline()
+                                        .disabled(self.fetch_in_flight)
+                                        .clicked()
+                                    {
+                                        do_start_fetch = Some(false);
+                                    }
+                                    if self.fetch_in_flight && ui.button("取消").danger().clicked()
+                                    {
+                                        do_cancel_fetch = true;
+                                    }
+                                });
+                                ui.text("速度限制约 1s/页，保护账号安全").text_sm().muted();
+                            });
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text("手动链接").text_sm().muted();
                             ui.text_input(&mut self.gacha_url_input)
-                                .placeholder("粘贴祈愿历史记录 URL（含 authkey），或点击右侧“从游戏缓存提取”自动获取")
+                                .placeholder(
+                                    "可选：粘贴祈愿历史记录 URL（留空则自动使用当前账号直接拉取）",
+                                )
                                 .w_fill()
                                 .mono()
                                 .disabled(self.fetch_in_flight);
-                            if ui.button("从游戏缓存提取").outline().disabled(self.fetch_in_flight).clicked() {
+                            if ui
+                                .button("从游戏缓存提取")
+                                .outline()
+                                .disabled(self.fetch_in_flight)
+                                .clicked()
+                            {
                                 do_extract_url = true;
                             }
-                            if ui.button("粘贴剪贴板").ghost().disabled(self.fetch_in_flight).clicked() {
+                            if ui
+                                .button("粘贴剪贴板")
+                                .ghost()
+                                .disabled(self.fetch_in_flight)
+                                .clicked()
+                            {
                                 if let Some(text) = ui.clipboard_text() {
                                     self.gacha_url_input = text;
                                 }
                             }
-                        });
-                        ui.row().w_fill().justify_between().items_center().children(|ui| {
-                            ui.row().gap(10).items_center().children(|ui| {
-                                let type_opts: Vec<(usize, String)> =
-                                    std::iter::once((0usize, "全部 5 类卡池".to_string()))
-                                        .chain(QUERY_TYPES.iter().enumerate().map(|(i, &c)| {
-                                            (
-                                                i + 1,
-                                                crate::models::GachaType::from_code(c)
-                                                    .map(|t| t.label())
-                                                    .unwrap_or("")
-                                                    .to_string(),
-                                            )
-                                        }))
-                                        .collect();
-                                ui.select(&mut self.fetch_type_choice, &type_opts)
-                                    .w(190)
-                                    .disabled(self.fetch_in_flight);
-                                if ui.button("增量更新").primary().disabled(self.fetch_in_flight).icon(IconName::Refresh).clicked() {
-                                    do_start_fetch = Some(true);
-                                }
-                                if ui.button("全量重新拉取").outline().disabled(self.fetch_in_flight).clicked() {
-                                    do_start_fetch = Some(false);
-                                }
-                                if self.fetch_in_flight && ui.button("取消").danger().clicked() {
-                                    do_cancel_fetch = true;
-                                }
-                            });
-                            ui.text("速度限制约 1s/页，保护账号安全").text_sm().muted();
                         });
                         if let Some(p) = &self.fetch_progress {
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -268,32 +320,72 @@ impl HutaoApp {
     }
 
     fn start_fetch_gacha(&mut self, ui: &mut Ui<'_>, lazy: bool) {
-        match GachaQuery::parse(&self.gacha_url_input) {
-            Ok(query) => {
-                let only_type = if self.fetch_type_choice == 0 {
-                    None
-                } else {
-                    QUERY_TYPES.get(self.fetch_type_choice - 1).copied()
-                };
-                self.cancel = crate::background::CancelFlag::default();
-                self.fetch_in_flight = true;
-                self.fetch_progress = None;
-                self.bridge.start_fetch(
-                    ui.waker(),
-                    query,
-                    only_type,
-                    lazy,
-                    std::sync::Arc::clone(&self.db),
-                    self.cancel.clone(),
-                );
+        let only_type = if self.fetch_type_choice == 0 {
+            None
+        } else {
+            QUERY_TYPES.get(self.fetch_type_choice - 1).copied()
+        };
+        let manual = self.gacha_url_input.trim().to_string();
+        if !manual.is_empty() {
+            match GachaQuery::parse(&manual) {
+                Ok(query) => {
+                    self.cancel = crate::background::CancelFlag::default();
+                    self.fetch_in_flight = true;
+                    self.fetch_progress = None;
+                    self.bridge.start_fetch(
+                        ui.waker(),
+                        query,
+                        only_type,
+                        lazy,
+                        std::sync::Arc::clone(&self.db),
+                        self.cancel.clone(),
+                    );
+                }
+                Err(e) => {
+                    ui.toast("链接无效")
+                        .description(e.to_string())
+                        .danger()
+                        .duration(std::time::Duration::from_secs(6));
+                }
             }
-            Err(e) => {
-                ui.toast("链接无效")
-                    .description(e.to_string())
-                    .danger()
-                    .duration(std::time::Duration::from_secs(6));
-            }
+            return;
         }
+
+        let account = if self.settings.cookie.trim().is_empty() {
+            None
+        } else {
+            self.build_hoyolab_account().ok()
+        };
+        let exe = self.settings.launch.game_exe_path.trim();
+        let exe_path = if exe.is_empty() {
+            None
+        } else {
+            Some(std::path::PathBuf::from(exe))
+        };
+        if account.is_none() && exe_path.is_none() {
+            ui.toast("无法直接拉取祈愿记录")
+                .description(
+                    "请先登录账号，或在“游戏启动”页设置游戏路径后重试；也可以粘贴祈愿链接。",
+                )
+                .warning()
+                .duration(std::time::Duration::from_secs(8));
+            return;
+        }
+        self.cancel = crate::background::CancelFlag::default();
+        self.fetch_in_flight = true;
+        self.fetch_progress = Some(crate::gacha::FetchProgress {
+            message: "正在通过当前账号获取祈愿记录授权...".into(),
+            ..Default::default()
+        });
+        self.bridge.start_fetch_auto(
+            ui.waker(),
+            account,
+            exe_path,
+            only_type,
+            lazy,
+            std::sync::Arc::clone(&self.db),
+            self.cancel.clone(),
+        );
     }
 
     // ── 总览：三列卡池汇总卡 ──────────────────────────────────────
@@ -797,7 +889,7 @@ impl HutaoApp {
                     let muted = ui.theme().muted_foreground;
                     ui.icon(IconName::Globe).size(56).text_color(muted);
                     ui.text("全球祈愿统计").font_semibold();
-                    ui.text("需要连接胡桃云服务获取全球统计与武器/角色分布，当前版本未接入。")
+                    ui.text("全球统计与武器/角色分布当前版本未接入。")
                         .text_sm()
                         .muted();
                 });

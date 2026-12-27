@@ -1,4 +1,4 @@
-//! 内嵌原版导航与卡片图标（来自 Snap.Hutao.Remastered 仓库 `Resource/Navigation` 与 `Resource/Icon`，MIT 许可）。
+//! 内嵌导航、卡片与登录方式图标资源。
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -145,12 +145,12 @@ fn assets() -> &'static Assets {
                 include_bytes!("../../assets/brand/hutao_avatar.png"),
             ),
             ("brand:logo", include_bytes!("../../assets/icon.png")),
-            // 原神游戏图标：与原版 `IconGame` 同源（米哈游启动器 CDN 的启动页游戏图标）
+            // 原神游戏图标（米哈游启动器 CDN 的启动页游戏图标）
             (
                 "game:icon",
                 include_bytes!("../../assets/brand/game_icon.png"),
             ),
-            // 账号弹出层的登录方式图标（原版 `Resource/ThirdParty`，MIT 许可）
+            // 账号弹出层的登录方式图标
             (
                 "thirdparty:miyoushe",
                 include_bytes!("../../assets/thirdparty/miyoushe128.png"),

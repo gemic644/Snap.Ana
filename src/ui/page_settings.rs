@@ -397,8 +397,6 @@ impl HutaoApp {
                             if ui.button("赞助我们").link().small().clicked() {
                                 let _ = crate::launcher::open_url("https://github.com/gemic644/Snap.Ana");
                             }
-                            ui.text("Copyright © 2022 - 2025 DGP Studio. All Rights Reserved.").text_size(11.0).muted();
-                            ui.text("Copyright © 2026 SnapHutaoRemasteringProject. All Rights Reserved.").text_size(11.0).muted();
                             ui.text("Snap.Ana · Rust + CPUI 纯 CPU 渲染").text_size(11.0).muted();
                         });
                     });
@@ -480,10 +478,6 @@ impl HutaoApp {
                             ui.badge("MIT License").success();
                             ui.badge("Rust + CPUI 0.4");
                         });
-                        ui.text("本项目是对 Snap.Hutao.Remastered（胡桃工具箱重制版）的 Rust + CPUI 桌面原生重写，基于原项目的 MIT 许可发布，保留原作者版权声明。")
-                            .text_sm()
-                            .muted()
-                            .w_fill();
                         ui.text("游戏和抽卡数据归米哈游所有；使用第三方工具请自行评估官方用户协议。")
                             .text_sm()
                             .w_fill()

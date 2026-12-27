@@ -458,3 +458,44 @@ fn logged_in_sidebar_shows_miyoushe_avatar_not_brand_icon() {
     }
     assert_eq!(last2, 0x002a6fe8, "社区头像失败时应回退战绩头像像素");
 }
+
+#[test]
+fn gacha_cloud_removed_and_direct_fetch_panel_has_no_link_requirement() {
+    let mut h = make_harness(true);
+    h.click(Role::Link, "祈愿记录");
+    h.settle();
+
+    assert!(
+        h.all(Role::Button)
+            .iter()
+            .all(|b| b.name() != Some("胡桃云")),
+        "祈愿记录页不应再出现胡桃云入口"
+    );
+
+    h.click(Role::Button, "刷新");
+    h.settle();
+    assert!(h.app.gacha_fetch_open, "刷新应展开在线抓取面板");
+
+    let buttons: Vec<String> = h
+        .all(Role::Button)
+        .into_iter()
+        .filter_map(|b| b.name().map(str::to_string))
+        .collect();
+    assert!(
+        buttons.iter().any(|b| b == "增量更新") && buttons.iter().any(|b| b == "全量重新拉取"),
+        "抓取面板应提供直接拉取按钮: {buttons:?}"
+    );
+    assert!(
+        buttons.iter().any(|b| b == "从游戏缓存提取"),
+        "应保留游戏缓存回退入口"
+    );
+
+    // 未登录且未配置游戏路径时，直接拉取应给出提示而不是发起请求
+    h.click(Role::Button, "增量更新");
+    h.settle();
+    assert!(
+        !h.app.fetch_in_flight,
+        "没有账号且没有游戏路径时不应开始抓取"
+    );
+    assert!(h.app.gacha_url_input.trim().is_empty());
+}

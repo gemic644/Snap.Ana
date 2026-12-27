@@ -15,9 +15,9 @@ use crate::dailynote::compute_ds_v2;
 use crate::error::{AppError, AppResult};
 use crate::models::{is_oversea_uid, server_region};
 
-const CN_VERSION: &str = "2.119.0";
+pub(crate) const CN_VERSION: &str = "2.119.0";
 const OS_VERSION: &str = "4.20.0";
-const CN_LK2: &str = "8fb73233f73e200aa1f818b5705d4442";
+pub(crate) const CN_LK2: &str = "8fb73233f73e200aa1f818b5705d4442";
 const OS_LK2: &str = "rk4xg2hakoi26nljpr099fv9fck1ah10";
 const CN_X4: &str = "xV8v4Qu54lUKrEYFZkJhB8cuOh9Asafs";
 const OS_X4: &str = "h4c1d6ywfq5bsbnbhm1bzq7bxzzv6srt";

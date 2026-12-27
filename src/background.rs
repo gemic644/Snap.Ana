@@ -10,7 +10,9 @@ use cpui::Waker;
 
 use crate::dailynote::DailyNote;
 use crate::error::{AppError, AppResult};
-use crate::gacha::{extract_url_from_webcache, FetchProgress, GachaLogClient, GachaQuery};
+use crate::gacha::{
+    extract_url_from_webcache, resolve_gacha_query, FetchProgress, GachaLogClient, GachaQuery,
+};
 use crate::injector::{InjectionSession, InjectionStatus, UnlockerOptions};
 use crate::launcher::automation::{AutomationConfig, AutomationOutcome};
 use crate::launcher::LaunchConfig;
@@ -313,6 +315,49 @@ impl TaskBridge {
         let _ = self.tx.send(ev);
     }
 
+    fn execute_gacha_fetch(
+        tx: &mpsc::Sender<TaskEvent>,
+        waker: &Waker,
+        query: GachaQuery,
+        only_type: Option<u32>,
+        lazy: bool,
+        db: Arc<Database>,
+        flag: Arc<AtomicBool>,
+    ) {
+        let result = (|| -> AppResult<Vec<GachaItem>> {
+            let client = GachaLogClient::new()?;
+            let db_for_known = Arc::clone(&db);
+            let items = client.fetch_all(
+                &query,
+                only_type,
+                lazy,
+                &move |t| db_for_known.newest_id_for_type(None, t).ok().flatten(),
+                &flag,
+                &mut |p| {
+                    let _ = tx.send(TaskEvent::FetchProgress(p));
+                    waker.wake();
+                },
+            )?;
+            Ok(items)
+        })();
+        let final_res = match result {
+            Ok(items) => {
+                let n = items.len();
+                match db.upsert_items(&items) {
+                    Ok(_) => {
+                        let uid_filter = items.first().map(|i| i.uid.clone());
+                        let loaded = db.load_items(uid_filter.as_deref()).unwrap_or(items);
+                        Ok((n, loaded))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) => Err(e),
+        };
+        let _ = tx.send(TaskEvent::FetchDone(final_res));
+        waker.wake();
+    }
+
     pub fn start_fetch(
         &self,
         waker: Waker,
@@ -325,38 +370,44 @@ impl TaskBridge {
         let tx = self.tx.clone();
         let flag = cancel.inner();
         std::thread::spawn(move || {
-            let result = (|| -> AppResult<Vec<GachaItem>> {
-                let client = GachaLogClient::new()?;
-                let db_for_known = Arc::clone(&db);
-                let items = client.fetch_all(
-                    &query,
-                    only_type,
-                    lazy,
-                    &move |t| db_for_known.newest_id_for_type(None, t).ok().flatten(),
-                    &flag,
-                    &mut |p| {
-                        let _ = tx.send(TaskEvent::FetchProgress(p));
-                        waker.wake();
-                    },
-                )?;
-                Ok(items)
-            })();
-            let final_res = match result {
-                Ok(items) => {
-                    let n = items.len();
-                    match db.upsert_items(&items) {
-                        Ok(_) => {
-                            let uid_filter = items.first().map(|i| i.uid.clone());
-                            let loaded = db.load_items(uid_filter.as_deref()).unwrap_or(items);
-                            Ok((n, loaded))
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-                Err(e) => Err(e),
-            };
-            let _ = tx.send(TaskEvent::FetchDone(final_res));
+            Self::execute_gacha_fetch(&tx, &waker, query, only_type, lazy, db, flag);
+        });
+    }
+
+    /// 直接抓取：后台先用当前登录账号的 stoken 换取祈愿授权（失败则回退游戏缓存），
+    /// 无需用户先粘贴祈愿链接；最终结果仍走 `FetchProgress` / `FetchDone` 事件。
+    pub fn start_fetch_auto(
+        &self,
+        waker: Waker,
+        account: Option<crate::hoyolab::HoyolabAccount>,
+        exe_path: Option<PathBuf>,
+        only_type: Option<u32>,
+        lazy: bool,
+        db: Arc<Database>,
+        cancel: CancelFlag,
+    ) {
+        let tx = self.tx.clone();
+        let flag = cancel.inner();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::FetchProgress(FetchProgress {
+                message: "正在通过当前账号获取祈愿记录授权...".into(),
+                ..Default::default()
+            }));
             waker.wake();
+            match resolve_gacha_query(account.as_ref(), exe_path.as_deref()) {
+                Ok(query) => {
+                    if flag.load(Ordering::Relaxed) {
+                        let _ = tx.send(TaskEvent::FetchDone(Err(AppError::Cancelled)));
+                        waker.wake();
+                        return;
+                    }
+                    Self::execute_gacha_fetch(&tx, &waker, query, only_type, lazy, db, flag);
+                }
+                Err(e) => {
+                    let _ = tx.send(TaskEvent::FetchDone(Err(e)));
+                    waker.wake();
+                }
+            }
         });
     }
 
