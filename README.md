@@ -120,7 +120,8 @@ python scripts/generate_update_manifest.py --version <版本> --repo gemic644/Sn
 #### 自动更新机制（`cargo-packager-updater` + minisign）
 
 - 客户端使用 crates.io 的 **`cargo-packager-updater`** 0.2.3，内置 minisign 公钥（`src/updater/mod.rs` 的 `UPDATER_PUBKEY`），请求 `https://github.com/gemic644/Snap.Ana/releases/latest/download/latest.json`。
-- `latest.json` 由 GitHub Actions 发布工作流在每次打 `v*.*.*` 标签时生成并上传，格式：
+- `latest.json` 由 GitHub Actions 发布工作流在每次打 `v*.*.*` 标签时生成并上传。
+- 每次发布的更新说明由工作流调用 `git-cliff` 按 Conventional Commits 自动生成（配置见 `cliff.toml`，`feat` → 新功能、`fix` → 问题修复、`chore(release)` 版本提交会跳过），同一份内容写入 GitHub Release 正文与 `latest.json` 的 `notes`（客户端弹窗展示时去掉 Markdown 标题标记）。格式：
 
   ```json
   {
@@ -231,6 +232,7 @@ src/
 ├── gacha/  uigf/  dailynote/  launcher/  storage/  config/  demo/  background/
 └── ui/                     # 13 个 CPUI 页面 + 账号弹出层 + 网络图标缓存加载 + 离屏截图器
 build.rs                    # 调用 Windows SDK rc.exe 将 assets/icon.ico 嵌入 PE 资源
+cliff.toml                  # git-cliff 配置：按 Conventional Commits 生成 Release 更新说明
 scripts/
 ├── build-native.bat        # 编译 UnlockerIsland.dll 与测试夹具
 ├── msvc-cargo.bat          # MSVC 环境下调用 cargo

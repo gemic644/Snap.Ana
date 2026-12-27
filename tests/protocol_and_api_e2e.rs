@@ -637,3 +637,55 @@ fn release_manifest_script_produces_manifest_accepted_by_client_updater() {
         "manifest script must fail when .sig is missing"
     );
 }
+
+#[test]
+fn release_manifest_script_embeds_release_body_file_as_plain_text_notes() {
+    let Some(python) = find_python() else {
+        eprintln!("python not installed; skipping release script contract test");
+        return;
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let pkg_dir = dir.path().join("packager");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    let setup_name = "snap-ana_0.8.0_x64-setup.exe";
+    std::fs::write(pkg_dir.join(setup_name), b"setup").unwrap();
+    std::fs::write(pkg_dir.join(format!("{setup_name}.sig")), "sig").unwrap();
+
+    // 模拟 release.yml 中 git-cliff 生成的 Markdown 更新说明
+    let notes_path = dir.path().join("release-notes.md");
+    std::fs::write(
+        &notes_path,
+        "### 新功能\n- [ui] 新按钮\n\n### 问题修复\n- 修复崩溃\n",
+    )
+    .unwrap();
+
+    let manifest_path = pkg_dir.join("latest.json");
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/generate_update_manifest.py");
+    let output = std::process::Command::new(&python)
+        .arg(&script)
+        .arg("--version")
+        .arg("0.8.0")
+        .arg("--dir")
+        .arg(&pkg_dir)
+        .arg("--out")
+        .arg(&manifest_path)
+        .arg("--notes")
+        .arg("fallback")
+        .env("RELEASE_BODY_FILE", &notes_path)
+        .output()
+        .expect("invoke generate_update_manifest.py");
+    assert!(
+        output.status.success(),
+        "script failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(
+        manifest["notes"], "新功能\n- [ui] 新按钮\n\n问题修复\n- 修复崩溃",
+        "RELEASE_BODY_FILE should take precedence over --notes and drop markdown heading markers"
+    );
+}
