@@ -39,7 +39,7 @@ fn main() {
                 // 截图前预热卡池头像/武器图标磁盘缓存，确保截图里显示真实角色立绘头像
                 prefetch_pool_icons();
             }
-            let app_page = ui::run_desktop(db, settings);
+            let app_page = ui::run_desktop(db, settings, false);
             if let Err(e) = app_page {
                 snap_ana::logger::log_error(&format!("启动演示界面失败: {e}"));
                 eprintln!("启动界面失败: {e}");
@@ -108,7 +108,7 @@ fn main() {
                         use std::io::Write;
                         let mut out = std::io::stdout();
                         let _ = writeln!(out, "Snap.Ana · 安娜丝塔夏工具箱 (Rust + CPUI)");
-                        let _ = writeln!(out, "\n用法:\n  snap-ana                 正常启动桌面应用（数据保存在 %LOCALAPPDATA%\\SnapAna）\n  snap-ana --demo          使用临时演示数据启动桌面应用（不影响真实数据）\n  snap-ana --shots [目录]  离屏渲染各主页面为 PNG 图片（默认 docs/screenshots）");
+                        let _ = writeln!(out, "\n用法:\n  snap-ana                 正常启动桌面应用（数据保存在 %LOCALAPPDATA%\\SnapAna）\n  snap-ana --launch-game   启动后自动按当前配置启动游戏（开启注入时自动注入）\n  snap-ana --demo          使用临时演示数据启动桌面应用（不影响真实数据）\n  snap-ana --shots [目录]  离屏渲染各主页面为 PNG 图片（默认 docs/screenshots）");
                     }
                 }
             }
@@ -127,7 +127,8 @@ fn main() {
                 }
             };
             let settings = AppSettings::load(&db);
-            if let Err(e) = ui::run_desktop(db, settings) {
+            let auto_launch_game = args.iter().any(|a| a == "--launch-game");
+            if let Err(e) = ui::run_desktop(db, settings, auto_launch_game) {
                 snap_ana::logger::log_error(&format!("启动桌面界面失败: {e}"));
                 eprintln!("启动桌面界面失败: {e}");
                 std::process::exit(1);

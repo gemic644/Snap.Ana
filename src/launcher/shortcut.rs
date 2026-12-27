@@ -1,5 +1,9 @@
 //! 桌面快捷方式创建：使用 Windows 原生 `IShellLinkW` / `IShellLinkDataList` COM 接口创建 `.lnk`，
 //! 并通过 `SLDF_RUNAS_USER` 标志实现「双击始终以管理员身份运行」。
+//!
+//! 游戏启动快捷方式指向 Snap.Ana 本体并附带 `--launch-game`：双击经 UAC 提权启动 Ana，
+//! 由 Ana 以当前启动参数自动启动游戏并注入。不能直接指向游戏可执行文件：
+//! 注入方（Ana）必须拥有不低于目标游戏的权限，否则非管理员 Ana 无法注入被提权的游戏。
 
 use std::path::PathBuf;
 
@@ -9,6 +13,8 @@ use crate::error::{AppError, AppResult};
 pub const ADMIN_SHORTCUT_FILE_NAME: &str = "Snap.Ana（管理员）.lnk";
 /// 游戏启动快捷方式文件名。
 pub const GAME_SHORTCUT_FILE_NAME: &str = "原神.lnk";
+/// 游戏启动快捷方式固定参数：启动 Ana 后自动按当前配置启动游戏并注入。
+pub const GAME_SHORTCUT_LAUNCH_ARG: &str = "--launch-game";
 
 /// 在桌面创建指向当前可执行文件的管理员模式快捷方式（双击经 UAC 以管理员启动）。
 /// 返回生成的 `.lnk` 文件完整路径。
@@ -44,33 +50,29 @@ fn create_admin_shortcut_at(
     }
 }
 
-/// 在桌面创建直接启动游戏本体的 `.lnk`（含工作目录与 Unity 启动参数，并设为以管理员身份运行）。
+/// 在桌面创建游戏启动快捷方式：以管理员身份启动 Ana 并自动启动游戏（应用当前启动参数与注入配置）。
 /// 返回生成的 `.lnk` 文件完整路径。
-pub fn create_game_desktop_shortcut(
-    target_exe: &std::path::Path,
-    args: &[String],
-) -> AppResult<PathBuf> {
+pub fn create_game_desktop_shortcut() -> AppResult<PathBuf> {
     let desktop = dirs::desktop_dir().ok_or_else(|| AppError::Io("无法获取系统桌面目录".into()))?;
-    create_game_shortcut_in(&desktop, target_exe, args)
+    create_game_shortcut_in(&desktop)
 }
 
 /// 在指定目录创建游戏启动快捷方式（与桌面入口分离，便于测试验证）。
-pub fn create_game_shortcut_in(
-    dir: &std::path::Path,
-    target_exe: &std::path::Path,
-    args: &[String],
-) -> AppResult<PathBuf> {
+pub fn create_game_shortcut_in(dir: &std::path::Path) -> AppResult<PathBuf> {
     std::fs::create_dir_all(dir)?;
+    let exe =
+        std::env::current_exe().map_err(|e| AppError::Io(format!("无法获取当前程序路径：{e}")))?;
     let path = dir.join(GAME_SHORTCUT_FILE_NAME);
     #[cfg(windows)]
     {
-        windows_shortcut::write_game_shortcut(&path, target_exe, args)?;
-        windows_shortcut::verify_game_shortcut(&path, target_exe)?;
+        let args = [GAME_SHORTCUT_LAUNCH_ARG.to_string()];
+        windows_shortcut::write_game_shortcut(&path, &exe, &args)?;
+        windows_shortcut::verify_game_shortcut(&path, &exe)?;
         Ok(path)
     }
     #[cfg(not(windows))]
     {
-        let _ = (path, target_exe, args);
+        let _ = (path, exe);
         Err(AppError::InvalidInput(
             "仅 Windows 支持创建桌面快捷方式".into(),
         ))
@@ -137,7 +139,7 @@ mod windows_shortcut {
         _set_description: usize,
         _get_working_directory: usize,
         set_working_directory: unsafe extern "system" fn(*mut c_void, *const u16) -> HRESULT,
-        _get_arguments: usize,
+        get_arguments: unsafe extern "system" fn(*mut c_void, *mut u16, i32) -> HRESULT,
         set_arguments: unsafe extern "system" fn(*mut c_void, *const u16) -> HRESULT,
         _get_hotkey: usize,
         _set_hotkey: usize,
@@ -387,6 +389,23 @@ mod windows_shortcut {
                     "游戏快捷方式未包含「以管理员身份运行」标志".into(),
                 ));
             }
+            let mut arg_buf = [0u16; 260];
+            check_hr(
+                "回读游戏快捷方式启动参数",
+                (link_vtbl.get_arguments)(link.0, arg_buf.as_mut_ptr(), arg_buf.len() as i32),
+            )?;
+            let arg_len = arg_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(arg_buf.len());
+            let got_args = String::from_utf16_lossy(&arg_buf[..arg_len]);
+            if got_args != super::GAME_SHORTCUT_LAUNCH_ARG {
+                return Err(AppError::Io(format!(
+                    "游戏快捷方式启动参数不一致：期望 {}，实际 {}",
+                    super::GAME_SHORTCUT_LAUNCH_ARG,
+                    got_args
+                )));
+            }
             let mut buf = [0u16; 260];
             check_hr(
                 "回读游戏快捷方式目标路径",
@@ -495,17 +514,15 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn writes_and_verifies_game_launch_shortcut_with_args() {
+    fn writes_and_verifies_game_launch_shortcut() {
         let dir = tempfile::tempdir().unwrap();
         let target = std::env::current_exe().unwrap();
-        let lnk = create_game_shortcut_in(
-            dir.path(),
-            &target,
-            &["-screen-width".into(), "1920".into(), "-popupwindow".into()],
-        )
-        .expect("create game launch shortcut");
+        let lnk = create_game_shortcut_in(dir.path()).expect("create game launch shortcut");
         assert!(lnk.is_file());
         assert!(lnk.file_name().unwrap().to_string_lossy().contains("原神"));
+
+        // 回读校验：目标为当前 Ana 可执行文件、带管理员标志且参数为 --launch-game
+        windows_shortcut::verify_game_shortcut(&lnk, &target).expect("verify game shortcut");
 
         let wrong_target = std::env::temp_dir().join("not-the-game-exe.exe");
         assert!(windows_shortcut::verify_game_shortcut(&lnk, &wrong_target).is_err());

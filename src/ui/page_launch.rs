@@ -953,7 +953,7 @@ impl HutaoApp {
                     ui.icon(IconName::ArrowUpRight).size(18).text_color(mf);
                     ui.column().w(Sizing::Grow(1.0)).min_w(0).gap(3).children(|ui| {
                         ui.text("在桌面上创建游戏启动快捷方式").font_medium();
-                        ui.text("创建带有当前启动参数的游戏快捷方式（以管理员权限运行）").text_sm().muted();
+                        ui.text("创建以管理员权限启动 Ana 并自动启动游戏的快捷方式（应用当前启动参数与注入配置）").text_sm().muted();
                     });
                     ui.icon(IconName::ChevronRight).size(14).text_color(mf);
                 });
@@ -2264,21 +2264,21 @@ impl HutaoApp {
                 &self.settings.launch.game_exe_path,
                 self.settings.launch.scheme,
             ) {
-                Ok(exe) => {
-                    let args = build_arguments(&self.settings.launch);
-                    match crate::launcher::shortcut::create_game_desktop_shortcut(&exe, &args) {
-                        Ok(p) => {
-                            ui.toast("已创建游戏启动快捷方式")
-                                .description(p.display().to_string())
-                                .success();
-                        }
-                        Err(e) => {
-                            ui.toast("创建快捷方式失败")
-                                .description(e.to_string())
-                                .danger();
-                        }
+                Ok(_) => match crate::launcher::shortcut::create_game_desktop_shortcut() {
+                    Ok(p) => {
+                        ui.toast("已创建游戏启动快捷方式")
+                            .description(format!(
+                                "双击将以管理员身份启动 Ana 并自动启动游戏：\n{}",
+                                p.display()
+                            ))
+                            .success();
                     }
-                }
+                    Err(e) => {
+                        ui.toast("创建快捷方式失败")
+                            .description(e.to_string())
+                            .danger();
+                    }
+                },
                 Err(e) => {
                     ui.toast("无法创建游戏快捷方式")
                         .description(e.to_string())
@@ -2359,6 +2359,24 @@ impl HutaoApp {
         // 确保侧边栏高亮跟随当前页
         if self.page == Page::Unlocker {
             self.page = Page::Launch;
+        }
+    }
+
+    /// 处理桌面快捷方式 `--launch-game` 的自动启动请求（仅在首帧触发一次）。
+    pub fn trigger_pending_launch_game(&mut self, ui: &mut Ui<'_>) {
+        if !self.pending_launch_game {
+            return;
+        }
+        self.pending_launch_game = false;
+        self.page = Page::Launch;
+        if self.game_running {
+            ui.toast("游戏已在运行").warning();
+            return;
+        }
+        if self.should_inject_on_launch() {
+            self.launch_with_injection(ui);
+        } else {
+            self.try_launch_game(ui);
         }
     }
 
