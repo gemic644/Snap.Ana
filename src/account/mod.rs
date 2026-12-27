@@ -3,9 +3,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::dailynote::compute_ds_v2;
 use crate::error::{AppError, AppResult};
 use crate::game_record::avatar_name_fallback;
-use crate::hoyolab::HoyolabAccount;
+use crate::hoyolab::{
+    build_stoken_cookie, compute_ds_v1, filter_cookie_by_type, parse_cookie_kv, parse_retcode_data,
+    random_ds_r_chars, random_ds_r_num, CookieType, HoyolabAccount,
+};
 
 fn as_u32(v: &Value) -> Option<u32> {
     match v {
@@ -58,6 +62,12 @@ pub struct PlayerProfile {
     /// `true` 表示因 `index` 接口返回 5003 风控而降级自 `roleBasicInfo`，统计字段不完整（不能当作真实的 0 展示）。
     #[serde(default)]
     pub stats_unavailable: bool,
+    /// 米游社社区头像 URL（左下角用户卡片主展示）。
+    #[serde(default)]
+    pub avatar_url: String,
+    /// 游戏名片当前头像 URL（来自战绩 `index` 的 `cur_head_icon_url` / `AvatarUrl`，作社区头像失败时的回退）。
+    #[serde(default)]
+    pub game_avatar_url: String,
 }
 
 pub fn fetch_player_index(acc: &HoyolabAccount) -> AppResult<PlayerProfile> {
@@ -70,7 +80,14 @@ pub fn fetch_player_index(acc: &HoyolabAccount) -> AppResult<PlayerProfile> {
     );
     let os_basic =
         format!("https://bbs-api-os.hoyolab.com/game_record/app/genshin/api/roleBasicInfo?{q}");
-    fetch_player_index_from(acc, &cn_index, &os_index, &cn_basic, &os_basic)
+    // 并发拉取社区头像与战绩概览，避免社区接口耗时叠加到战绩查询上；
+    // 左下角用户卡片优先展示社区头像（对齐原版 `UserInfo.AvatarUri`），失败时由界面回退到战绩头像。
+    std::thread::scope(|s| {
+        let bbs_handle = s.spawn(|| fetch_bbs_avatar_url(acc).unwrap_or_default());
+        let mut profile = fetch_player_index_from(acc, &cn_index, &os_index, &cn_basic, &os_basic)?;
+        profile.avatar_url = bbs_handle.join().unwrap_or_default();
+        Ok(profile)
+    })
 }
 
 /// 玩家概览查询（可注入端点便于离线测试）：当 `index` 返回 5003（战绩风控）时，
@@ -94,6 +111,183 @@ pub fn fetch_player_index_from(
             }
         }
     }
+}
+
+/// 从战绩 `index` / `roleBasicInfo` 响应解析角色头像：
+/// 优先游戏名片当前头像 `cur_head_icon_url`，回退 `AvatarUrl` / `game_head_icon`。
+fn avatar_from_game_record_data(data: &Value, role: &Value) -> String {
+    for (obj, keys) in [
+        (data, &["cur_head_icon_url"][..]),
+        (role, &["game_head_icon", "AvatarUrl"]),
+        (data, &["AvatarUrl"]),
+    ] {
+        let s = str_of(obj, keys);
+        if s.starts_with("http://") || s.starts_with("https://") {
+            return s;
+        }
+    }
+    String::new()
+}
+
+/// 从米游社 `getUserFullInfo` 返回的 `user_info` 解析社区头像：
+/// 优先取 `avatar_ext.hd_resources` 中编码为静态 PNG(4) / WebP(1) 的高清资源
+/// （`format` 枚举：1=WebP, 2=APNG, 3=GIF, 4=PNG；GIF/APNG 动图当前位图控件不解码，故跳过）；
+/// 否则回退 `avatar_url`，再回退官方默认头像图床（对齐原版 `UserInfo.AvatarUri`）。
+pub fn parse_bbs_avatar_url(user_info: &Value, is_oversea: bool) -> String {
+    if let Some(ext) = user_info.get("avatar_ext") {
+        if let Some(arr) = ext.get("hd_resources").and_then(|v| v.as_array()) {
+            // 优先 PNG(4)，其次 WebP(1)，保证静态头像一定有可解码的像素
+            for want_fmt in [4, 1] {
+                for r in arr {
+                    if r.get("format").and_then(|v| v.as_i64()) != Some(want_fmt) {
+                        continue;
+                    }
+                    let url = str_of(r, &["url"]);
+                    if url.starts_with("http") {
+                        return url;
+                    }
+                }
+            }
+        }
+    }
+    let avatar_url = str_of(user_info, &["avatar_url"]);
+    if avatar_url.starts_with("http://") || avatar_url.starts_with("https://") {
+        return avatar_url;
+    }
+    let avatar_id = u32_of(user_info, &["avatar"]).max(1);
+    if is_oversea {
+        format!("https://img-os-static.hoyolab.com/avatar/avatar{avatar_id}.png")
+    } else {
+        format!("https://bbs-static.miyoushe.com/avatar/avatar{avatar_id}.png")
+    }
+}
+
+fn send_full_info(
+    acc: &HoyolabAccount,
+    url: &str,
+    ctype: CookieType,
+    ver: &str,
+    ua: &str,
+) -> AppResult<Value> {
+    let t = chrono::Utc::now().timestamp();
+    let is_cn_app = ctype == CookieType::SToken;
+    let ds = if is_cn_app {
+        compute_ds_v1("24cf11fb14a84f0683e7cadf7c788ba2", t, &random_ds_r_chars())
+    } else if ctype == CookieType::CookieToken {
+        let raw_q = url.split_once('?').map(|(_, q)| q).unwrap_or("");
+        let r = random_ds_r_num();
+        compute_ds_v2("xV8v4Qu54lUKrEYFZkJhB8cuOh9Asafs", t, &r, "", raw_q)
+    } else {
+        String::new()
+    };
+    let cookie = if ctype == CookieType::SToken {
+        build_stoken_cookie(&acc.cookie).unwrap_or_default()
+    } else {
+        filter_cookie_by_type(&acc.cookie, ctype)
+    };
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(acc.timeout_secs.clamp(1, 8)))
+        .build()?;
+    let mut rb = client
+        .get(url)
+        .header("Cookie", cookie)
+        .header("User-Agent", ua)
+        .header("x-rpc-app_version", ver)
+        .header("x-rpc-client_type", if is_cn_app { "2" } else { "5" })
+        .header("x-rpc-device_id", &acc.device_id)
+        .header(
+            "Referer",
+            if acc.is_oversea {
+                "https://www.hoyolab.com/"
+            } else {
+                "https://bbs.mihoyo.com/"
+            },
+        );
+    if !ds.is_empty() {
+        rb = rb.header("DS", ds);
+    }
+    let fp = if !acc.device_fp.is_empty() {
+        acc.device_fp.clone()
+    } else {
+        crate::hoyolab::extract_cookie_device_fp(&acc.cookie).unwrap_or_default()
+    };
+    if !fp.is_empty() {
+        rb = rb.header("x-rpc-device_fp", &fp);
+    }
+    let json: Value = rb.send()?.json()?;
+    parse_retcode_data(json)
+}
+
+/// 查询米游社 / HoYoLAB 社区用户头像（严格对齐原版 `UserClient` / `UserClientOversea`）：
+/// - 国服优先走 stoken App 接口（K2 Gen1 DS + `x-rpc-client_type: 2`），无 stoken 时回退网页 `wapi` 接口（CookieToken + X4 Gen2 DS）；
+/// - 海外走 `community/painter/wapi/user/full`（LToken Cookie，无 DS）。
+pub fn fetch_bbs_avatar_url(acc: &HoyolabAccount) -> AppResult<String> {
+    fetch_bbs_avatar_url_with_base(acc, None)
+}
+
+pub fn fetch_bbs_avatar_url_with_base(
+    acc: &HoyolabAccount,
+    base_override: Option<&str>,
+) -> AppResult<String> {
+    let kv = parse_cookie_kv(&acc.cookie);
+    let aid = ["stuid", "account_id_v2", "account_id", "ltuid_v2", "ltuid"]
+        .iter()
+        .find_map(|k| kv.get(*k).filter(|s| !s.is_empty()))
+        .cloned()
+        .unwrap_or_default();
+    if acc.is_oversea {
+        let url = match base_override {
+            Some(b) => format!("{}/os_full?uid={aid}", b.trim_end_matches('/')),
+            None => "https://bbs-api-os.hoyolab.com/community/painter/wapi/user/full".to_string(),
+        };
+        let data = send_full_info(
+            acc,
+            &url,
+            CookieType::LToken,
+            "4.20.0",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBSOversea/4.20.0",
+        )?;
+        let uinfo = data.get("user_info").unwrap_or(&data);
+        return Ok(parse_bbs_avatar_url(uinfo, true));
+    }
+
+    if build_stoken_cookie(&acc.cookie).is_some() {
+        let url = match base_override {
+            Some(b) => format!("{}/cn_full?uid={aid}", b.trim_end_matches('/')),
+            None => format!("https://bbs-api.miyoushe.com/user/api/getUserFullInfo?uid={aid}"),
+        };
+        if let Ok(data) = send_full_info(
+            acc,
+            &url,
+            CookieType::SToken,
+            "2.119.0",
+            "Mozilla/5.0 (Linux; Android 13) Mobile miHoYoBBS/2.119.0",
+        ) {
+            let uinfo = data.get("user_info").unwrap_or(&data);
+            return Ok(parse_bbs_avatar_url(uinfo, false));
+        }
+    }
+
+    if aid.is_empty() && !crate::hoyolab::has_cookie_token(&acc.cookie) {
+        return Ok(String::new());
+    }
+    let url = match (base_override, aid.is_empty()) {
+        (Some(b), false) => format!("{}/cn_wapi_full?uid={aid}", b.trim_end_matches('/')),
+        (Some(b), true) => format!("{}/cn_wapi_full", b.trim_end_matches('/')),
+        (None, false) => {
+            format!("https://bbs-api.mihoyo.com/user/wapi/getUserFullInfo?uid={aid}&gids=2")
+        }
+        (None, true) => "https://bbs-api.mihoyo.com/user/wapi/getUserFullInfo?gids=2".to_string(),
+    };
+    let data = send_full_info(
+        acc,
+        &url,
+        CookieType::CookieToken,
+        "2.119.0",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBS/2.119.0",
+    )?;
+    let uinfo = data.get("user_info").unwrap_or(&data);
+    Ok(parse_bbs_avatar_url(uinfo, false))
 }
 
 pub fn is_risk_5003(e: &AppError) -> bool {
@@ -125,6 +319,7 @@ pub fn parse_role_basic_info_data(data: &Value, uid: &str) -> AppResult<PlayerPr
         nickname,
         level: u32_of(data, &["level"]),
         uid: uid.to_string(),
+        game_avatar_url: avatar_from_game_record_data(data, data),
         stats_unavailable: true,
         ..Default::default()
     })
@@ -180,6 +375,8 @@ pub fn parse_player_index_data(data: &Value, uid: &str) -> AppResult<PlayerProfi
         active_days: u32_of(stats, &["active_day_number"]),
         regions,
         stats_unavailable: false,
+        avatar_url: String::new(),
+        game_avatar_url: avatar_from_game_record_data(data, role),
     })
 }
 
@@ -746,6 +943,8 @@ pub fn demo_profile() -> PlayerProfile {
             ("纳塔".into(), 0.72),
         ],
         stats_unavailable: false,
+        avatar_url: String::new(),
+        game_avatar_url: String::new(),
     }
 }
 

@@ -190,7 +190,7 @@ impl HutaoApp {
                         });
                         if let Some(p) = &self.fetch_progress {
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                ui.spinner();
+                                super::assets::loading_spinner(ui, 18.0);
                                 ui.text(&p.message).text_sm();
                             });
                             let pct = ((p.total_new_items % 200) as f64) / 200.0;

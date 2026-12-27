@@ -20,7 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
-cpui = { version = "0.4.3", features = ["png", "jpeg"] }
+cpui = { version = "0.4.3", features = ["png", "jpeg", "webp"] }
 cargo-packager-updater = { version = "0.2.3", default-features = false, features = ["native-tls"] }
 semver = "1"
 dirs = "7"

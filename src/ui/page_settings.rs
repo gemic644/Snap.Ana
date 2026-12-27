@@ -259,7 +259,7 @@ impl HutaoApp {
                                         .muted();
                                 });
                                 if self.update_checking {
-                                    ui.spinner();
+                                    super::assets::loading_spinner(ui, 18.0);
                                 }
                                 if ui.button("立即检查更新").primary().small().icon(IconName::Refresh)
                                     .disabled(self.update_checking || self.update_downloading)
@@ -418,7 +418,7 @@ impl HutaoApp {
                         };
                         if action_row(ui, IconName::Refresh, "检查更新", &update_desc, update_busy, |ui| {
                             if update_busy {
-                                ui.spinner();
+                                super::assets::loading_spinner(ui, 18.0);
                             }
                             ui.button(if update_busy { "检查中" } else { "立即检查" })
                                 .outline()

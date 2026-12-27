@@ -203,7 +203,7 @@ impl HutaoApp {
                     .center()
                     .gap(8)
                     .children(|ui| {
-                        ui.spinner();
+                        super::assets::loading_spinner(ui, 18.0);
                         ui.text("正在加载当期祈愿与活动日历...")
                             .muted()
                             .text_sm();
@@ -273,7 +273,7 @@ impl HutaoApp {
                         });
                 } else if self.ann_loading && self.announcements.is_empty() {
                     ui.row().w_fill().p(24).center().gap(8).children(|ui| {
-                        ui.spinner();
+                        super::assets::loading_spinner(ui, 18.0);
                         ui.text("正在拉取游戏公告...").muted();
                     });
                 } else if self.announcements.is_empty() {
@@ -518,16 +518,30 @@ impl HutaoApp {
             .filter(|p| !p.nickname.is_empty() && (logged_in || self.offline_mode));
         let show_profile = profile.is_some();
         let loading = self.home_profile_loading;
-        let (nickname, desc) = match profile {
+        let (nickname, desc, avatar_url, game_avatar_url) = match profile {
             Some(p) => (
                 p.nickname.clone(),
                 format!("{} | Lv.{}", server_display_name(&p.uid), p.level),
+                p.avatar_url.clone(),
+                p.game_avatar_url.clone(),
             ),
-            None if logged_in && loading => ("正在获取角色信息…".to_string(), "同步中".to_string()),
-            None if logged_in => ("暂无角色信息".to_string(), "点击刷新主页重试".to_string()),
+            None if logged_in && loading => (
+                "正在获取角色信息…".to_string(),
+                "同步中".to_string(),
+                String::new(),
+                String::new(),
+            ),
+            None if logged_in => (
+                "暂无角色信息".to_string(),
+                "点击刷新主页重试".to_string(),
+                String::new(),
+                String::new(),
+            ),
             None => (
                 "未登录米游社账号".to_string(),
                 "点击左下角头像完成米游社登录".to_string(),
+                String::new(),
+                String::new(),
             ),
         };
         let card = ui
@@ -559,27 +573,13 @@ impl HutaoApp {
                     .rounded(6)
                     .bg(muted_c)
                     .children(|ui| {
-                        let avatar_bg = if show_profile {
-                            Color::hex(0xdab79b)
-                        } else {
-                            ui.theme().surface
-                        };
-                        ui.column()
-                            .w(32)
-                            .h(32)
-                            .center()
-                            .rounded(16)
-                            .bg(avatar_bg)
-                            .children(|ui| {
-                                if show_profile {
-                                    if let Some(b) = super::assets::bitmap("brand:logo") {
-                                        ui.image(&b).size(28, 28);
-                                    }
-                                } else {
-                                    let fg = ui.theme().muted_foreground;
-                                    ui.icon(IconName::User).size(18).text_color(fg);
-                                }
-                            });
+                        super::assets::user_avatar(
+                            ui,
+                            &avatar_url,
+                            &game_avatar_url,
+                            show_profile,
+                            self.offline_mode,
+                        );
                         ui.column().w_fill().min_w(0).gap(2).children(|ui| {
                             ui.text(nickname).font_medium().text_sm().truncate();
                             ui.text(desc).text_sm().muted().truncate();
@@ -781,7 +781,7 @@ impl HutaoApp {
                                 .muted();
                         } else if loading {
                             ui.row().gap(6).items_center().children(|ui| {
-                                ui.spinner();
+                                super::assets::loading_spinner(ui, 18.0);
                                 ui.text("正在获取实时便笺...").text_sm().muted();
                             });
                         } else if logged_in {
@@ -1102,7 +1102,7 @@ impl HutaoApp {
                     }
                 } else if loading {
                     ui.row().w_fill().h(72).center().gap(8).children(|ui| {
-                        ui.spinner();
+                        super::assets::loading_spinner(ui, 18.0);
                         ui.text("正在获取签到状态与奖励...").text_sm().muted();
                     });
                 } else {
