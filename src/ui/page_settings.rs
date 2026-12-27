@@ -368,7 +368,7 @@ impl HutaoApp {
 
                         // ── 隐私与凭据清理 ──
                         section(ui, "隐私与凭据清理", |ui| {
-                            ui.text("Cookie 默认只在内存中保留。只有当你勾选“记住 Cookie”时，才会写入本地 cookie.local 文件（位于系统 AppData 目录，不在 Git 仓库中）。")
+                            ui.text("Cookie 默认只在内存中保留。只有当你勾选“记住 Cookie”时，当前 Cookie 才会写入本地 cookie.local 文件（位于系统 AppData 目录，不在 Git 仓库中），账号列表（含各账号 Cookie）随设置保存；点击下方按钮会退出全部账号并清除这些数据。")
                                 .text_sm()
                                 .muted();
                             if ui.button("立即清除已保存的 Cookie").outline().danger().icon(IconName::Trash).clicked() {
@@ -611,10 +611,8 @@ impl HutaoApp {
             }
         }
         if clear_cookie_now {
-            self.settings.cookie.clear();
-            self.settings.remember_cookie = false;
-            self.save_settings();
-            ui.toast("已清除内存与本地保存的 Cookie").success();
+            self.logout();
+            ui.toast("已退出全部账号并清除本地保存的 Cookie").success();
         }
         if save_settings_now {
             self.save_settings();

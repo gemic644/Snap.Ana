@@ -459,7 +459,7 @@ impl HutaoApp {
                 {
                     let all = logger::redact_with_secrets(
                         &logger::read_all_logs(),
-                        &[&self.settings.cookie],
+                        &self.settings.cookies_for_redaction(),
                     );
                     if all.trim().is_empty() {
                         ui.toast("暂无日志可复制").warning();
@@ -659,7 +659,8 @@ impl HutaoApp {
     pub fn build_full_report_markdown(&self) -> String {
         let info = feedback::collect_client_info(&self.settings, &self.feedback_device_id);
         let diag = feedback::build_diagnostic_report(&self.settings, self.items.len(), &info);
-        let logs = logger::redact_with_secrets(&logger::read_all_logs(), &[&self.settings.cookie]);
+        let secrets = self.settings.cookies_for_redaction();
+        let logs = logger::redact_with_secrets(&logger::read_all_logs(), &secrets);
         logger::redact_with_secrets(
             &format!(
                 "### 客户端信息\n{}\n\n### 环境诊断报告\n```text\n{}\n```\n\n### 全部运行日志\n```log\n{}\n```\n",
@@ -667,7 +668,7 @@ impl HutaoApp {
                 diag,
                 if logs.trim().is_empty() { "（当前暂无日志）" } else { &logs }
             ),
-            &[&self.settings.cookie],
+            &secrets,
         )
     }
 

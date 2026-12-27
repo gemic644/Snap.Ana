@@ -1,5 +1,6 @@
 mod icons;
 pub use icons::load_icon_cached;
+mod account_popover;
 mod assets;
 mod page_achievements;
 mod page_backpack;
@@ -334,6 +335,14 @@ pub struct HutaoApp {
     pub login_uid_options: Vec<crate::hoyolab::GameRole>,
     pub login_dialog_was_open: bool,
     pub login_manual_dirty: bool,
+    /// 从账号弹出层请求打开登录对话框时指定的页签（0 扫码 / 1 手动填写）。
+    pub login_request_tab: Option<usize>,
+    /// 当前账号批次号：与后台任务事件携带的批次号一致的结果才会被采纳。
+    pub account_epoch: u64,
+    /// 正在后台刷新 Cookie 的账号 id（`None` 表示没有刷新在进行）。
+    pub cookie_refreshing: Option<String>,
+    /// 最近一次发起绑定角色补查的账号 id（同一账号连续打开弹出层不重复补查）。
+    pub roles_fetch_started: Option<String>,
     pub player_profile: Option<crate::account::PlayerProfile>,
 
     // 签到、公告与兑换码
@@ -561,6 +570,10 @@ impl HutaoApp {
             login_uid_options: Vec::new(),
             login_dialog_was_open: false,
             login_manual_dirty: false,
+            login_request_tab: None,
+            account_epoch: 0,
+            cookie_refreshing: None,
+            roles_fetch_started: None,
             player_profile: None,
 
             services_tab: 0,
@@ -635,6 +648,8 @@ impl HutaoApp {
         if let Some(first) = app.achievement_archives.first() {
             app.achievement_archive_sel = first.name.clone();
         }
+        // 旧版本只有一份凭据：启动时把当前凭据并入账号列表，保证弹出层与登录状态一致
+        app.remember_active_credential();
         app.game_running = crate::launcher::is_game_running();
         app
     }
@@ -863,13 +878,17 @@ impl HutaoApp {
                             .duration(Duration::from_secs(8));
                     }
                 },
-                TaskEvent::NoteFetched { res, quiet } => {
+                TaskEvent::NoteFetched { epoch, res, quiet } => {
+                    if epoch != self.account_epoch {
+                        continue;
+                    }
                     self.note_loading = false;
                     match res {
                         Ok(note) => {
                             let _ = config::save_daily_note_cache(&self.db, &note);
                             if self.settings.uid_input.trim().is_empty() {
                                 self.settings.uid_input = note.uid.clone();
+                                self.remember_active_credential();
                                 self.save_settings();
                             }
                             self.note = Some(note);
@@ -954,7 +973,10 @@ impl HutaoApp {
                     }
                 },
 
-                TaskEvent::AbyssLoaded(res) => {
+                TaskEvent::AbyssLoaded(epoch, res) => {
+                    if epoch != self.account_epoch {
+                        continue;
+                    }
                     self.game_record_loading = false;
                     match res {
                         Ok(r) => {
@@ -969,7 +991,10 @@ impl HutaoApp {
                         }
                     }
                 }
-                TaskEvent::RoleCombatLoaded(res) => {
+                TaskEvent::RoleCombatLoaded(epoch, res) => {
+                    if epoch != self.account_epoch {
+                        continue;
+                    }
                     self.game_record_loading = false;
                     match res {
                         Ok(r) => {
@@ -984,7 +1009,10 @@ impl HutaoApp {
                         }
                     }
                 }
-                TaskEvent::HardChallengeLoaded(res) => {
+                TaskEvent::HardChallengeLoaded(epoch, res) => {
+                    if epoch != self.account_epoch {
+                        continue;
+                    }
                     self.game_record_loading = false;
                     match res {
                         Ok(r) => {
@@ -999,7 +1027,10 @@ impl HutaoApp {
                         }
                     }
                 }
-                TaskEvent::LedgerLoaded { res, quiet } => {
+                TaskEvent::LedgerLoaded { epoch, res, quiet } => {
+                    if epoch != self.account_epoch {
+                        continue;
+                    }
                     self.game_record_loading = false;
                     self.home_ledger_loading = false;
                     match res {
@@ -1021,7 +1052,10 @@ impl HutaoApp {
                         }
                     }
                 }
-                TaskEvent::CalendarLoaded { res, quiet } => {
+                TaskEvent::CalendarLoaded { epoch, res, quiet } => {
+                    if epoch != self.account_epoch {
+                        continue;
+                    }
                     self.game_record_loading = false;
                     self.home_calendar_loading = false;
                     match res {
@@ -1044,12 +1078,16 @@ impl HutaoApp {
                     }
                 }
                 TaskEvent::DemoEndgameLoaded {
+                    epoch,
                     abyss,
                     combat,
                     hard,
                     ledger,
                     calendar,
                 } => {
+                    if epoch != self.account_epoch {
+                        continue;
+                    }
                     self.game_record_loading = false;
                     self.abyss_report = Some(abyss);
                     self.combat_report = Some(combat);
@@ -1060,7 +1098,10 @@ impl HutaoApp {
                     ui.toast("已载入终局玩法演示数据").success();
                 }
 
-                TaskEvent::CharactersLoaded(res) => {
+                TaskEvent::CharactersLoaded(epoch, res) => {
+                    if epoch != self.account_epoch {
+                        continue;
+                    }
                     self.char_loading = false;
                     match res {
                         Ok((list, details)) => {
@@ -1080,7 +1121,10 @@ impl HutaoApp {
                         }
                     }
                 }
-                TaskEvent::PlayerProfileLoaded { res, quiet } => {
+                TaskEvent::PlayerProfileLoaded { epoch, res, quiet } => {
+                    if epoch != self.account_epoch {
+                        continue;
+                    }
                     self.home_profile_loading = false;
                     match res {
                         Ok(p) => {
@@ -1170,18 +1214,22 @@ impl HutaoApp {
                                 let is_oversea =
                                     self.qr_session.as_ref().map_or(false, |s| s.is_oversea);
                                 if let Some(acc) = poll.account {
-                                    self.qr_account_name = if acc.account_name.trim().is_empty() {
-                                        format!("通行证 {}", acc.aid)
-                                    } else {
-                                        acc.account_name.clone()
-                                    };
+                                    // 留空表示未取到昵称：不覆盖账号列表里已有的昵称
+                                    self.qr_account_name = acc.account_name.trim().to_string();
                                     self.qr_session = None;
                                     if acc.has_cookie_token {
                                         self.qr_stage = QrStage::Finalizing;
                                         self.qr_status_text =
                                             "扫码确认成功，正在同步绑定角色与玩家信息…".into();
+                                        // 换账号时保留旧账号凭据，并清掉旧账号的 UID 与界面数据；
+                                        // 同一账号重新登录则保留 UID，绑定角色查询失败时可回退
+                                        let previous = self.stash_active_credential();
+                                        let new_id = crate::accounts::account_key(&acc.cookie);
+                                        let same_account =
+                                            previous.as_deref() == Some(new_id.as_str());
                                         self.manual_cookie_input = acc.cookie.clone();
                                         self.settings.cookie = acc.cookie.clone();
+                                        self.adopt_active_credential(previous, same_account);
                                         self.save_settings();
                                         self.bridge.start_qr_finalize(
                                             ui.waker(),
@@ -1238,6 +1286,9 @@ impl HutaoApp {
                     self.manual_cookie_input = cookie.clone();
                     self.settings.cookie = cookie;
                     self.login_manual_dirty = false;
+                    self.remember_active_credential();
+                    let account_name = self.qr_account_name.clone();
+                    self.set_active_account_details(&account_name, roles);
 
                     match profile {
                         Ok(p) => {
@@ -1311,14 +1362,25 @@ impl HutaoApp {
                     let cookie_accepted = profile.is_ok() || has_session_token;
 
                     if cookie_accepted {
-                        if !roles.is_empty() {
-                            self.login_uid_options = roles;
-                        }
+                        // 换账号时保留旧账号凭据，并清掉旧账号的 UID 与界面数据；同一账号重新登录则保留 UID
+                        let typed_uid = self.manual_uid_input.trim().to_string();
+                        let previous = self.stash_active_credential();
+                        let new_id = crate::accounts::account_key(&cookie);
+                        let same_account = previous.as_deref() == Some(new_id.as_str());
                         self.settings.cookie = cookie.clone();
+                        self.adopt_active_credential(previous, same_account);
                         if !uid.is_empty() {
                             self.settings.uid_input = uid.clone();
                             self.manual_uid_input = uid.clone();
+                        } else if !typed_uid.is_empty() {
+                            // 未解析出 UID：保留用户手填的草稿以便重试
+                            self.manual_uid_input = typed_uid;
                         }
+                        if !roles.is_empty() {
+                            self.login_uid_options = roles.clone();
+                        }
+                        self.remember_active_credential();
+                        self.set_active_account_details("", roles);
                         self.login_manual_dirty = false;
                         self.home_auto_loaded_for = None;
                         self.home_auto_error = None;
@@ -1380,7 +1442,51 @@ impl HutaoApp {
                     }
                 }
 
-                TaskEvent::SignInQueried { res, quiet } => {
+                TaskEvent::CookieRefreshed { id, result } => {
+                    // 发起刷新的账号已不是当前账号（期间切换 / 移除过）：丢弃结果
+                    if self.cookie_refreshing.as_deref() != Some(id.as_str()) {
+                        continue;
+                    }
+                    self.cookie_refreshing = None;
+                    match result {
+                        Ok(cookie) => {
+                            // 旧 Cookie 发出的请求结果作废
+                            self.invalidate_account_data();
+                            self.settings.cookie = cookie;
+                            self.remember_active_credential();
+                            if !self.login_manual_dirty {
+                                self.manual_cookie_input = self.settings.cookie.clone();
+                            }
+                            self.home_auto_loaded_for = None;
+                            self.save_settings();
+                            ui.toast("刷新 CookieToken 成功").success();
+                        }
+                        Err(e) => {
+                            ui.toast("刷新 CookieToken 失败")
+                                .description(e)
+                                .warning()
+                                .duration(Duration::from_secs(8));
+                        }
+                    }
+                }
+
+                TaskEvent::RolesFetched { id, roles } => {
+                    // 只补全当前账号；切换 / 移除账号后迟到的结果作废
+                    if roles.is_empty()
+                        || self.active_account().map(|a| a.id).as_deref() != Some(id.as_str())
+                    {
+                        continue;
+                    }
+                    self.login_uid_options = roles.clone();
+                    self.remember_active_credential();
+                    self.set_active_account_details("", roles);
+                    self.save_settings();
+                }
+
+                TaskEvent::SignInQueried { epoch, res, quiet } => {
+                    if epoch != self.account_epoch {
+                        continue;
+                    }
                     self.sign_in_loading = false;
                     match res {
                         Ok(s) => {
@@ -1400,7 +1506,10 @@ impl HutaoApp {
                         }
                     }
                 }
-                TaskEvent::SignInPerformed(res) => {
+                TaskEvent::SignInPerformed(epoch, res) => {
+                    if epoch != self.account_epoch {
+                        continue;
+                    }
                     self.sign_in_loading = false;
                     match res {
                         Ok((s, msg)) => {
@@ -1760,6 +1869,9 @@ impl HutaoApp {
                         !p.nickname.is_empty() && (has_credentials || self.offline_mode)
                     });
                     let show_profile = profile.is_some();
+                    // 扫码已确认或手动登录校验中：凭据已写入、UID 与资料尚未就绪
+                    let login_busy =
+                        self.qr_stage == QrStage::Finalizing || self.cookie_login_loading;
                     let (nickname, subtitle, avatar_url, game_avatar_url) = match profile {
                         Some(p) => (
                             p.nickname.clone(),
@@ -1770,6 +1882,12 @@ impl HutaoApp {
                             ),
                             p.avatar_url.clone(),
                             p.game_avatar_url.clone(),
+                        ),
+                        None if login_busy => (
+                            "正在登录…".to_string(),
+                            "同步中".to_string(),
+                            String::new(),
+                            String::new(),
                         ),
                         None if has_credentials => {
                             if self.home_profile_loading {
@@ -1825,9 +1943,8 @@ impl HutaoApp {
                             ui.text("›").text_sm().muted();
                         })
                         .1;
-                    if user_card.clicked() {
-                        ui.open_dialog("hoyolab-login");
-                    }
+                    // 点击头像打开账号弹出层：登录方式、角色与用户列表、刷新 Cookie
+                    self.render_account_popover(ui, &user_card);
                 }
 
                 ui.sidebar_item(
@@ -1997,32 +2114,22 @@ impl HutaoApp {
         self.qr_poll_in_flight = false;
     }
 
-    fn clear_login_credentials(&mut self) {
-        self.stop_qr_session();
-        self.login_attempt_id = self.login_attempt_id.wrapping_add(1);
-        self.cookie_login_loading = false;
-        self.settings.cookie.clear();
-        self.settings.remember_cookie = false;
-        self.manual_cookie_input.clear();
-        self.manual_uid_input.clear();
-        self.settings.uid_input.clear();
-        self.manual_hint = "已清除 Cookie 与绑定 UID，可重新登录。".into();
-        self.login_uid_options.clear();
-        self.qr_account_name.clear();
-        self.player_profile = None;
-        self.qr_stage = QrStage::Idle;
-        self.qr_status_text = "凭据已清除，可重新扫码登录。".into();
-        self.save_settings();
-        self.home_auto_loaded_for = None;
-        self.home_auto_error = None;
-        self.note = None;
+    /// 移除当前账号。返回 `true` 表示已退出全部账号，`false` 表示仍有其它账号并已切换过去。
+    fn clear_login_credentials(&mut self) -> bool {
+        self.remove_active_account()
     }
 
     fn apply_manual_credentials(&mut self, remember: bool) {
         self.manual_cookie_input = self.manual_cookie_input.trim().to_string();
+        let previous = self.stash_active_credential();
         self.settings.cookie = self.manual_cookie_input.clone();
         self.settings.remember_cookie = remember;
+        let changed = self.adopt_active_credential(previous, true);
         self.settings.uid_input = self.manual_uid_input.trim().to_string();
+        if changed {
+            self.login_uid_options.clear();
+        }
+        self.remember_active_credential();
         self.save_settings();
         self.home_auto_loaded_for = None;
         self.home_auto_error = None;
@@ -2031,6 +2138,7 @@ impl HutaoApp {
     /// 左下角头像点击弹出的「米游社登录」对话框（CPUI 弹窗内容宽约 448px，内部全部使用 w_fill 自适应）。
     fn render_hoyolab_login_dialog(&mut self, ui: &mut Ui<'_>) {
         if !ui.is_dialog_open("hoyolab-login") {
+            self.login_request_tab = None;
             if self.login_dialog_was_open {
                 self.login_dialog_was_open = false;
                 // 关闭弹窗即停止扫码轮询；已确认登录的后台收尾（Finalizing）允许继续完成
@@ -2049,19 +2157,33 @@ impl HutaoApp {
                 self.manual_cookie_input = self.settings.cookie.clone();
                 self.manual_uid_input = self.settings.uid_input.clone();
             }
-            // 未登录：默认展示扫码页并自动申请二维码，省去手动点击「获取二维码」这一步
-            if self.settings.cookie.trim().is_empty() {
-                self.login_tab = 0;
-                if !self.offline_mode
-                    && self.qr_session.is_none()
-                    && self.qr_stage != QrStage::Finalizing
-                {
-                    self.start_qr_session(ui.waker(), false);
-                } else if self.offline_mode {
+            // 从账号弹出层指定了页签（扫码 / 手动填写）时按请求打开；否则未登录默认展示扫码页
+            let requested = self.login_request_tab.take();
+            match requested {
+                Some(tab) => self.login_tab = tab,
+                None if self.settings.cookie.trim().is_empty() => self.login_tab = 0,
+                None => {}
+            }
+            // 未登录默认扫码页自动出码；已登录时只有明确点了「扫码登录」才出码（避免误开旧账号的二维码）
+            let want_qr = self.login_tab == 0
+                && (requested == Some(0) || self.settings.cookie.trim().is_empty());
+            // 已有进行中的会话（正在生成 / 等待扫码 / 登录收尾）不重复申请
+            let qr_busy = matches!(
+                self.qr_stage,
+                QrStage::Creating | QrStage::Waiting | QrStage::Finalizing
+            );
+            if want_qr && !qr_busy {
+                if self.offline_mode {
                     self.qr_stage = QrStage::Idle;
                     self.qr_status_text = "当前处于离线模式，不会请求网络二维码。可切换到「手动填写 Cookie」查看演示。".into();
+                } else {
+                    self.start_qr_session(ui.waker(), false);
                 }
-            } else if self.player_profile.is_none() && !self.offline_mode {
+            } else if !want_qr
+                && !self.settings.cookie.trim().is_empty()
+                && self.player_profile.is_none()
+                && !self.offline_mode
+            {
                 if let Ok(acc) = self.build_hoyolab_account() {
                     self.home_profile_loading = true;
                     self.bridge.start_fetch_player_index(ui.waker(), acc, true);
@@ -2301,8 +2423,11 @@ impl HutaoApp {
             self.bridge.start_fetch_demo_player_index(ui.waker());
         }
         if do_clear {
-            self.clear_login_credentials();
-            ui.toast("已退出登录并清除 Cookie").success();
+            if self.clear_login_credentials() {
+                ui.toast("已退出登录并清除 Cookie").success();
+            } else {
+                ui.toast("已移除当前账号，已切换到其它账号").success();
+            }
         }
     }
 
@@ -2558,6 +2683,7 @@ impl HutaoApp {
                     if ui.select(&mut sel, &opts).w_fill().changed() {
                         self.manual_uid_input = sel.clone();
                         self.settings.uid_input = sel;
+                        self.remember_active_credential();
                         self.home_auto_loaded_for = None;
                         self.save_settings();
                         *do_fetch_profile = true;
@@ -3043,12 +3169,12 @@ fn log_task_event(ev: &TaskEvent) {
             Ok(n) => log::log_info(&format!("UIGF 导出成功：{n} 条记录")),
             Err(e) => log::log_error(&format!("UIGF 导出失败：{e}")),
         },
-        TaskEvent::AbyssLoaded(r) => check!(r, "深境螺旋查询"),
-        TaskEvent::RoleCombatLoaded(r) => check!(r, "幻想真境剧诗查询"),
-        TaskEvent::HardChallengeLoaded(r) => check!(r, "幽境危战查询"),
+        TaskEvent::AbyssLoaded(_, r) => check!(r, "深境螺旋查询"),
+        TaskEvent::RoleCombatLoaded(_, r) => check!(r, "幻想真境剧诗查询"),
+        TaskEvent::HardChallengeLoaded(_, r) => check!(r, "幽境危战查询"),
         TaskEvent::LedgerLoaded { res, .. } => check!(res, "旅行者的札记查询"),
         TaskEvent::CalendarLoaded { res, .. } => check!(res, "活动日历查询"),
-        TaskEvent::CharactersLoaded(r) => check!(r, "角色详情查询"),
+        TaskEvent::CharactersLoaded(_, r) => check!(r, "角色详情查询"),
         TaskEvent::PlayerProfileLoaded { res, .. } => check!(res, "玩家概览查询"),
         TaskEvent::QrCreated(_, r) => check!(r, "扫码登录二维码创建"),
         TaskEvent::QrPolled(_, r) => check!(r, "扫码状态轮询"),
@@ -3060,8 +3186,19 @@ fn log_task_event(ev: &TaskEvent) {
                 log::log_info("Cookie 登录校验成功");
             }
         }
+        TaskEvent::CookieRefreshed { result, .. } => match result {
+            Ok(_) => log::log_info("刷新 CookieToken 成功"),
+            Err(e) => log::log_warn(&format!("刷新 CookieToken 失败：{e}")),
+        },
+        TaskEvent::RolesFetched { roles, .. } => {
+            if roles.is_empty() {
+                log::log_warn("绑定角色补查未返回角色");
+            } else {
+                log::log_info(&format!("绑定角色补查成功：{} 个角色", roles.len()));
+            }
+        }
         TaskEvent::SignInQueried { res, .. } => check!(res, "签到状态查询"),
-        TaskEvent::SignInPerformed(r) => check!(r, "每日签到"),
+        TaskEvent::SignInPerformed(_, r) => check!(r, "每日签到"),
         TaskEvent::AnnouncementsLoaded(r) => check!(r, "官方公告拉取"),
         TaskEvent::AnnContentLoaded(r) => check!(r, "公告正文加载"),
         TaskEvent::LivestreamCodesLoaded(r) => check!(r, "前瞻直播兑换码查询"),

@@ -239,7 +239,7 @@ pub fn build_diagnostic_report(
             &settings.uid_input
         },
     );
-    logger::redact_with_secrets(&raw, &[&settings.cookie])
+    logger::redact_with_secrets(&raw, &settings.cookies_for_redaction())
 }
 
 /// 生成的待提交材料：包含浏览器预填 URL、完整 Markdown 报告（供剪贴板/文件）与已写入磁盘的附件路径。
@@ -268,7 +268,7 @@ pub fn prepare_issue(
     steps: &str,
     all_logs: &str,
 ) -> std::io::Result<PreparedIssue> {
-    let secrets = [&settings.cookie, ""];
+    let secrets = settings.cookies_for_redaction();
     let ts = chrono::Local::now().format("%Y%m%d-%H%M%S%3f");
     std::fs::create_dir_all(out_dir)?;
 

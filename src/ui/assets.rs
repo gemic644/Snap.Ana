@@ -150,6 +150,31 @@ fn assets() -> &'static Assets {
                 "game:icon",
                 include_bytes!("../../assets/brand/game_icon.png"),
             ),
+            // 账号弹出层的登录方式图标（原版 `Resource/ThirdParty`，MIT 许可）
+            (
+                "thirdparty:miyoushe",
+                include_bytes!("../../assets/thirdparty/miyoushe128.png"),
+            ),
+            (
+                "thirdparty:hoyolab",
+                include_bytes!("../../assets/thirdparty/hoyolab128.png"),
+            ),
+            (
+                "thirdparty:google",
+                include_bytes!("../../assets/thirdparty/Google.png"),
+            ),
+            (
+                "thirdparty:apple",
+                include_bytes!("../../assets/thirdparty/Apple.png"),
+            ),
+            (
+                "thirdparty:facebook",
+                include_bytes!("../../assets/thirdparty/Facebook.png"),
+            ),
+            (
+                "thirdparty:twitter",
+                include_bytes!("../../assets/thirdparty/Twitter.png"),
+            ),
         ];
         for &(key, bytes) in pairs {
             map.insert(key, decode_png(bytes));
