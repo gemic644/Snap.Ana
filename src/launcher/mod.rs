@@ -1,3 +1,4 @@
+pub mod automation;
 pub mod extras;
 pub mod shortcut;
 use std::path::{Path, PathBuf};
