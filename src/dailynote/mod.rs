@@ -216,6 +216,8 @@ pub fn format_duration(seconds: i64) -> String {
 
 pub struct DailyNoteClient {
     client: reqwest::blocking::Client,
+    geetest_custom_url: Option<String>,
+    geetest_solver: Option<std::sync::Arc<dyn crate::geetest::GeetestSolver>>,
 }
 
 impl DailyNoteClient {
@@ -223,7 +225,26 @@ impl DailyNoteClient {
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(20))
             .build()?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            geetest_custom_url: None,
+            geetest_solver: None,
+        })
+    }
+
+    /// 指定“无感验证”接口 URL 模板（覆盖全局设置，便于测试或单次请求定制）。
+    pub fn with_geetest_custom_url(mut self, url: impl Into<String>) -> Self {
+        self.geetest_custom_url = Some(url.into().trim().to_string());
+        self
+    }
+
+    /// 注入自定义 Geetest 求解器（测试用，避免真正打开浏览器）。
+    pub fn with_geetest_solver(
+        mut self,
+        solver: std::sync::Arc<dyn crate::geetest::GeetestSolver>,
+    ) -> Self {
+        self.geetest_solver = Some(solver);
+        self
     }
 
     pub fn fetch(&self, uid: &str, cookie: &str) -> AppResult<DailyNote> {
@@ -410,9 +431,6 @@ impl DailyNoteClient {
             )
         };
         let query = format!("role_id={uid}&server={region}");
-        let t = Utc::now().timestamp();
-        let r = random_ds_r();
-        let ds = compute_ds_v2(salt, t, &r, "", &query);
         let url = format!("{endpoint}?{query}");
         let fallback_did = crate::hoyolab::new_ephemeral_device_id();
         let cookie_fp = crate::hoyolab::extract_cookie_device_fp(cookie).unwrap_or_default();
@@ -426,26 +444,75 @@ impl DailyNoteClient {
             cookie_filtered.as_str()
         };
 
-        let mut req = self
-            .client
-            .get(&url)
+        // 1034 时沿用 GameRecord 的 createVerification → Geetest → verifyVerification 流程，
+        // 拿到 x-rpc-challenge 后重新签 DS 并重试一次本请求。
+        let mut acc = crate::hoyolab::HoyolabAccount::new(uid, cookie)?;
+        if let Some(solver) = &self.geetest_solver {
+            acc = acc.with_geetest_solver(std::sync::Arc::clone(solver));
+        }
+        if let Some(custom_url) = &self.geetest_custom_url {
+            acc = acc.with_geetest_custom_url(custom_url.clone());
+        }
+        let json = acc.send_game_record_with_1034_retry(&self.client, &url, |challenge| {
+            Self::send_note_json(
+                &self.client,
+                &url,
+                &query,
+                salt,
+                cookie_header,
+                &ua,
+                version,
+                &device_id,
+                &device_fp,
+                oversea,
+                challenge,
+            )
+        })?;
+        Self::parse_note_json(json, uid, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_note_json(
+        client: &reqwest::blocking::Client,
+        url: &str,
+        query: &str,
+        salt: &str,
+        cookie_header: &str,
+        ua: &str,
+        version: &str,
+        device_id: &str,
+        device_fp: &str,
+        oversea: bool,
+        challenge: Option<&str>,
+    ) -> AppResult<Value> {
+        let t = Utc::now().timestamp();
+        let r = random_ds_r();
+        let ds = compute_ds_v2(salt, t, &r, "", query);
+        let mut req = client
+            .get(url)
             .header("DS", ds)
             .header("Cookie", cookie_header)
             .header("User-Agent", ua)
             .header("x-rpc-app_version", version)
             .header("x-rpc-client_type", "5")
-            .header("x-rpc-device_id", &device_id)
+            .header("x-rpc-device_id", device_id)
             .header("x-rpc-language", "zh-cn");
         if !device_fp.is_empty() {
-            req = req.header("x-rpc-device_fp", &device_fp);
+            req = req.header("x-rpc-device_fp", device_fp);
         }
         if !oversea {
             req = req
                 .header("Referer", "https://webstatic.mihoyo.com")
                 .header("x-rpc-tool_verison", "v5.0.1-ys");
         }
-
-        Self::parse_note_response(req.send()?, uid, false)
+        if let Some(challenge) = challenge {
+            req = req.header("x-rpc-challenge", challenge);
+        }
+        let resp = req.send()?;
+        let status = resp.status();
+        resp.json().map_err(|e| {
+            AppError::Network(format!("服务器返回了非 JSON 内容（HTTP {status}）：{e}"))
+        })
     }
 
     fn parse_note_response(
@@ -457,6 +524,10 @@ impl DailyNoteClient {
         let json: Value = resp.json().map_err(|e| {
             AppError::Network(format!("服务器返回了非 JSON 内容（HTTP {status}）：{e}"))
         })?;
+        Self::parse_note_json(json, uid, partial)
+    }
+
+    fn parse_note_json(json: Value, uid: &str, partial: bool) -> AppResult<DailyNote> {
         let retcode = json.get("retcode").and_then(value_to_i64).unwrap_or(-999) as i32;
         let message = json
             .get("message")
@@ -465,7 +536,7 @@ impl DailyNoteClient {
             .to_string();
         if retcode != 0 {
             let hint = match retcode {
-                1034 => "触发安全验证（Geetest），请在浏览器登录米游社过一下验证码或稍后重试",
+                1034 => "触发安全验证（Geetest），请完成验证后重试；若未自动弹出验证页面，可稍后重试或检查默认浏览器设置",
                 -100 => "Cookie 无效或未登录，请重新获取完整 Cookie（需含 cookie_token_v2 / account_mid_v2）",
                 10001 | 10103 => "账号未绑定该 UID 角色，请确认 UID 与 Cookie 属于同一账号",
                 5003 => "战绩风控限制：当前账号、设备或网络存在风险，实时便笺暂不可用；可在浏览器/App 打开米游社实时便笺完成一次验证，并建议直连网络后重试",

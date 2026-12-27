@@ -14,6 +14,67 @@ use snap_ana::hoyolab::{compute_ds_v1, HoyolabAccount, SignInAction};
 use snap_ana::signin::{perform_sign_in_with_base, query_sign_in_with_base};
 
 use common::{MockHttpServer, MockResponse};
+use snap_ana::geetest::{GeetestData, GeetestSolver};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// 测试用 Geetest 求解器：返回固定验证结果并记录收到的 gt/challenge。
+struct MockGeetestSolver {
+    challenge: String,
+    validate: String,
+    calls: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl MockGeetestSolver {
+    fn new(challenge: &str, validate: &str) -> (Self, Arc<Mutex<Vec<(String, String)>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                challenge: challenge.to_string(),
+                validate: validate.to_string(),
+                calls: Arc::clone(&calls),
+            },
+            calls,
+        )
+    }
+}
+
+impl GeetestSolver for MockGeetestSolver {
+    fn solve(
+        &self,
+        gt: &str,
+        challenge: &str,
+        _is_oversea: bool,
+    ) -> snap_ana::error::AppResult<GeetestData> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((gt.to_string(), challenge.to_string()));
+        Ok(GeetestData {
+            gt: gt.to_string(),
+            challenge: self.challenge.clone(),
+            validate: self.validate.clone(),
+            kind: "mock".to_string(),
+        })
+    }
+}
+
+/// 测试用 Geetest 求解器：总是失败（避免在测试机上真正打开浏览器）。
+struct FailingGeetestSolver;
+
+impl GeetestSolver for FailingGeetestSolver {
+    fn solve(
+        &self,
+        _gt: &str,
+        _challenge: &str,
+        _is_oversea: bool,
+    ) -> snap_ana::error::AppResult<GeetestData> {
+        Err(AppError::Api {
+            code: 1034,
+            msg: "测试注入：验证未完成".to_string(),
+        })
+    }
+}
 
 fn verify_ds_v2_header(ds: &str, salt: &str, expected_body: &str, raw_query: &str) {
     let parts: Vec<&str> = ds.split(',').collect();
@@ -355,7 +416,10 @@ fn signin_flow_filters_sensitive_cookies_and_handles_idempotency_and_geetest() {
             }))
         }
     });
-    let ge = perform_sign_in_with_base(&acc, Some(&gt_server.base_url)).unwrap_err();
+    let fail_acc = HoyolabAccount::new("123456789", full_cookie)
+        .unwrap()
+        .with_geetest_solver(Arc::new(FailingGeetestSolver));
+    let ge = perform_sign_in_with_base(&fail_acc, Some(&gt_server.base_url)).unwrap_err();
     assert!(
         ge.to_string().contains("Geetest")
             || ge.to_string().contains("风控")
@@ -1456,5 +1520,355 @@ fn gacha_resolve_prefers_stoken_and_falls_back_to_webcache() {
     assert!(
         e.to_string().contains("stoken") && e.to_string().contains("游戏缓存"),
         "combined error should explain both paths: {e}"
+    );
+}
+
+#[test]
+fn game_record_1034_runs_geetest_verification_and_retries_with_challenge() {
+    let list_calls = Arc::new(AtomicUsize::new(0));
+    let list_calls_srv = Arc::clone(&list_calls);
+    let srv = MockHttpServer::start(move |req| {
+        if req
+            .path_and_query
+            .starts_with("/game_record/app/card/wapi/createVerification")
+        {
+            assert_eq!(req.method, "GET");
+            assert_eq!(req.query_param("is_high").as_deref(), Some("true"));
+            assert_eq!(req.header("x-rpc-challenge_game"), Some("2"));
+            assert_eq!(
+                req.header("x-rpc-challenge_path"),
+                Some(
+                    "https://api-takumi-record.mihoyo.com/game_record/app/genshin/api/character/list"
+                )
+            );
+            verify_ds_v2_header(
+                req.header("DS").expect("DS required"),
+                "xV8v4Qu54lUKrEYFZkJhB8cuOh9Asafs",
+                "",
+                "is_high=true",
+            );
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "success": 1, "gt": "gt-1", "challenge": "challenge-1", "new_captcha": 1 }
+            }))
+        } else if req
+            .path_and_query
+            .starts_with("/game_record/app/card/wapi/verifyVerification")
+        {
+            assert_eq!(req.method, "POST");
+            assert_eq!(req.header("x-rpc-challenge_game"), Some("2"));
+            assert_eq!(
+                req.header("x-rpc-challenge_path"),
+                Some(
+                    "https://api-takumi-record.mihoyo.com/game_record/app/genshin/api/character/list"
+                )
+            );
+            let body_str = String::from_utf8(req.body.clone()).unwrap();
+            let body: serde_json::Value = serde_json::from_str(&body_str).unwrap();
+            assert_eq!(body["geetest_challenge"], json!("solved-challenge"));
+            assert_eq!(body["geetest_validate"], json!("solved-validate"));
+            assert_eq!(body["geetest_seccode"], json!("solved-validate|jordan"));
+            verify_ds_v2_header(
+                req.header("DS").expect("DS required"),
+                "xV8v4Qu54lUKrEYFZkJhB8cuOh9Asafs",
+                &body_str,
+                "",
+            );
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK", "data": { "challenge": "xrpc-token-1" }
+            }))
+        } else if req
+            .path_and_query
+            .starts_with("/game_record/app/genshin/api/character/list")
+        {
+            list_calls_srv.fetch_add(1, Ordering::SeqCst);
+            if req.header("x-rpc-challenge") == Some("xrpc-token-1") {
+                MockResponse::json(&json!({
+                    "retcode": 0, "message": "OK", "data": { "verified": true }
+                }))
+            } else {
+                MockResponse::json(&json!({
+                    "retcode": 1034, "message": "risk", "data": null
+                }))
+            }
+        } else {
+            MockResponse::text(404, "nf")
+        }
+    });
+
+    let (solver, calls) = MockGeetestSolver::new("solved-challenge", "solved-validate");
+    let acc = HoyolabAccount::new("123456789", "cookie_token_v2=ct-1034; account_id_v2=1034")
+        .unwrap()
+        .with_device_info("did-1034", "fp-1034")
+        .with_geetest_solver(Arc::new(solver));
+    let client = reqwest::blocking::Client::new();
+    let body = json!({ "server": "cn_gf01", "role_id": "123456789" });
+    let data = acc
+        .post_game_record_with_client(
+            &client,
+            &format!(
+                "{}/game_record/app/genshin/api/character/list",
+                srv.base_url
+            ),
+            "http://unused.invalid",
+            &body,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(data["verified"], json!(true));
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![("gt-1".to_string(), "challenge-1".to_string())]
+    );
+    assert_eq!(
+        list_calls.load(Ordering::SeqCst),
+        2,
+        "1034 首次请求一次 + 带 challenge 重试一次"
+    );
+    let reqs = srv.snapshot_requests();
+    let retried = reqs
+        .iter()
+        .filter(|r| {
+            r.path_and_query
+                .starts_with("/game_record/app/genshin/api/character/list")
+        })
+        .last()
+        .unwrap();
+    assert_eq!(retried.header("x-rpc-challenge"), Some("xrpc-token-1"));
+    let sent_body = String::from_utf8(retried.body.clone()).unwrap();
+    verify_ds_v2_header(
+        retried.header("DS").unwrap(),
+        "xV8v4Qu54lUKrEYFZkJhB8cuOh9Asafs",
+        &sent_body,
+        "",
+    );
+}
+
+#[test]
+fn geetest_custom_url_is_used_before_browser() {
+    let srv = MockHttpServer::start(|req| {
+        if req.path_and_query.starts_with("/geetest?") {
+            assert_eq!(req.query_param("gt").as_deref(), Some("gt-custom"));
+            assert_eq!(
+                req.query_param("challenge").as_deref(),
+                Some("challenge-custom")
+            );
+            MockResponse::json(&json!({
+                "code": 0, "info": "ok",
+                "data": {
+                    "gt": "gt-custom", "challenge": "custom-ch",
+                    "validate": "custom-val", "type": "custom"
+                }
+            }))
+        } else if req
+            .path_and_query
+            .starts_with("/game_record/app/card/wapi/createVerification")
+        {
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "success": 1, "gt": "gt-custom", "challenge": "challenge-custom", "new_captcha": 1 }
+            }))
+        } else if req
+            .path_and_query
+            .starts_with("/game_record/app/card/wapi/verifyVerification")
+        {
+            let body_str = String::from_utf8(req.body.clone()).unwrap();
+            let body: serde_json::Value = serde_json::from_str(&body_str).unwrap();
+            assert_eq!(body["geetest_challenge"], json!("custom-ch"));
+            assert_eq!(body["geetest_validate"], json!("custom-val"));
+            assert_eq!(body["geetest_seccode"], json!("custom-val|jordan"));
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK", "data": { "challenge": "xrpc-custom" }
+            }))
+        } else if req
+            .path_and_query
+            .starts_with("/game_record/app/genshin/api/index")
+        {
+            if req.header("x-rpc-challenge") == Some("xrpc-custom") {
+                MockResponse::json(&json!({
+                    "retcode": 0, "message": "OK", "data": { "ok": 1 }
+                }))
+            } else {
+                MockResponse::json(&json!({
+                    "retcode": 1034, "message": "risk", "data": null
+                }))
+            }
+        } else {
+            MockResponse::text(404, "nf")
+        }
+    });
+
+    let acc = HoyolabAccount::new("123456789", "cookie_token_v2=ct-custom; account_id_v2=2048")
+        .unwrap()
+        .with_device_info("did-custom", "fp-custom")
+        .with_geetest_custom_url(format!("{}/geetest?gt={{0}}&challenge={{1}}", srv.base_url));
+    let client = reqwest::blocking::Client::new();
+    let data = acc
+        .get_game_record_with_client(
+            &client,
+            &format!(
+                "{}/game_record/app/genshin/api/index?role_id=123456789&server=cn_gf01",
+                srv.base_url
+            ),
+            "http://unused.invalid",
+        )
+        .unwrap();
+    assert_eq!(data["ok"], json!(1));
+    let reqs = srv.snapshot_requests();
+    assert!(reqs.iter().any(|r| {
+        r.path_and_query
+            .starts_with("/geetest?gt=gt-custom&challenge=challenge-custom")
+    }));
+    assert_eq!(
+        reqs.iter()
+            .filter(|r| {
+                r.path_and_query
+                    .starts_with("/game_record/app/genshin/api/index")
+            })
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn signin_geetest_solver_retries_with_validate_headers() {
+    let sign_calls = Arc::new(AtomicUsize::new(0));
+    let sign_calls_srv = Arc::clone(&sign_calls);
+    let srv = MockHttpServer::start(move |req| {
+        if req.path_and_query.starts_with("/sign") {
+            sign_calls_srv.fetch_add(1, Ordering::SeqCst);
+            if req.header("x-rpc-challenge") == Some("sign-challenge") {
+                assert_eq!(req.header("x-rpc-validate"), Some("sign-validate"));
+                assert_eq!(req.header("x-rpc-seccode"), Some("sign-validate|jordan"));
+                MockResponse::json(&json!({
+                    "retcode": 0, "message": "OK", "data": { "success": 1 }
+                }))
+            } else {
+                MockResponse::json(&json!({
+                    "retcode": 0, "message": "OK",
+                    "data": { "gt": "gt-sign", "challenge": "ch-sign", "risk_code": 1001, "success": 0 }
+                }))
+            }
+        } else {
+            MockResponse::text(404, "nf")
+        }
+    });
+
+    let (solver, calls) = MockGeetestSolver::new("sign-challenge", "sign-validate");
+    let acc = HoyolabAccount::new("123456789", "cookie_token_v2=ct-sign; account_id_v2=4096")
+        .unwrap()
+        .with_geetest_solver(Arc::new(solver));
+    let client = reqwest::blocking::Client::new();
+    let data = acc
+        .signin_request_with_base(&client, Some(&srv.base_url), SignInAction::Sign)
+        .unwrap();
+    assert_eq!(data["success"], json!(1));
+    assert_eq!(sign_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![("gt-sign".to_string(), "ch-sign".to_string())]
+    );
+    let reqs = srv.snapshot_requests();
+    let retry = reqs
+        .iter()
+        .find(|r| r.header("x-rpc-challenge").is_some())
+        .unwrap();
+    let ds = retry.header("DS").unwrap();
+    let parts: Vec<&str> = ds.split(',').collect();
+    let t: i64 = parts[0].parse().unwrap();
+    assert_eq!(
+        ds,
+        compute_ds_v1("8fb73233f73e200aa1f818b5705d4442", t, parts[1])
+    );
+    let body_str = String::from_utf8(retry.body.clone()).unwrap();
+    let body: serde_json::Value = serde_json::from_str(&body_str).unwrap();
+    assert_eq!(body["uid"], json!("123456789"));
+}
+
+#[test]
+fn daily_note_1034_completes_geetest_and_retries_with_challenge() {
+    let daily_calls = Arc::new(AtomicUsize::new(0));
+    let daily_calls_srv = Arc::clone(&daily_calls);
+    let srv = MockHttpServer::start(move |req| {
+        if req
+            .path_and_query
+            .starts_with("/game_record/app/card/wapi/createVerification")
+        {
+            assert_eq!(
+                req.header("x-rpc-challenge_path"),
+                Some("https://api-takumi-record.mihoyo.com/dailyNote")
+            );
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": { "success": 1, "gt": "gt-daily", "challenge": "challenge-daily", "new_captcha": 1 }
+            }))
+        } else if req
+            .path_and_query
+            .starts_with("/game_record/app/card/wapi/verifyVerification")
+        {
+            let body_str = String::from_utf8(req.body.clone()).unwrap();
+            let body: serde_json::Value = serde_json::from_str(&body_str).unwrap();
+            assert_eq!(body["geetest_challenge"], json!("solved-daily-ch"));
+            assert_eq!(body["geetest_validate"], json!("solved-daily-val"));
+            MockResponse::json(&json!({
+                "retcode": 0, "message": "OK", "data": { "challenge": "xrpc-daily" }
+            }))
+        } else if req.path_and_query.starts_with("/dailyNote") {
+            daily_calls_srv.fetch_add(1, Ordering::SeqCst);
+            if req.header("x-rpc-challenge") == Some("xrpc-daily") {
+                MockResponse::json(&json!({
+                    "retcode": 0, "message": "OK",
+                    "data": {
+                        "current_resin": 160, "max_resin": 200, "resin_recovery_time": "4800",
+                        "finished_task_num": 4, "total_task_num": 4,
+                        "is_extra_task_reward_received": false,
+                        "current_home_coin": 1000, "max_home_coin": 2400,
+                        "home_coin_recovery_time": "3600",
+                        "current_expedition_num": 5, "max_expedition_num": 5,
+                        "remain_resin_discount_num": 1, "resin_discount_num_limit": 3,
+                        "transformer": { "obtained": true, "recovery_time": { "reached": true } },
+                        "expeditions": []
+                    }
+                }))
+            } else {
+                MockResponse::json(&json!({
+                    "retcode": 1034, "message": "risk", "data": null
+                }))
+            }
+        } else {
+            MockResponse::text(404, "nf")
+        }
+    });
+
+    let (solver, calls) = MockGeetestSolver::new("solved-daily-ch", "solved-daily-val");
+    let client = DailyNoteClient::new()
+        .unwrap()
+        .with_geetest_solver(Arc::new(solver));
+    let note = client
+        .fetch_from(
+            "123456789",
+            "cookie_token_v2=ct-daily; account_id_v2=8192",
+            &format!("{}/dailyNote", srv.base_url),
+            &format!("{}/os_dailyNote", srv.base_url),
+        )
+        .unwrap();
+    assert_eq!(note.current_resin, 160);
+    assert_eq!(daily_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![("gt-daily".to_string(), "challenge-daily".to_string())]
+    );
+    let reqs = srv.snapshot_requests();
+    let retried = reqs
+        .iter()
+        .filter(|r| r.path_and_query.starts_with("/dailyNote"))
+        .last()
+        .unwrap();
+    assert_eq!(retried.header("x-rpc-challenge"), Some("xrpc-daily"));
+    verify_ds_v2_header(
+        retried.header("DS").unwrap(),
+        "xV8v4Qu54lUKrEYFZkJhB8cuOh9Asafs",
+        "",
+        "role_id=123456789&server=cn_gf01",
     );
 }

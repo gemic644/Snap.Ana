@@ -48,6 +48,12 @@ pub fn random_ds_r_num() -> String {
 }
 
 #[derive(Debug, Clone)]
+struct GeetestVerification {
+    gt: String,
+    challenge: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct HoyolabAccount {
     pub uid: String,
     pub cookie: String,
@@ -56,6 +62,9 @@ pub struct HoyolabAccount {
     pub timeout_secs: u64,
     /// 非空时在请求中携带 `x-rpc-device_fp`（由 `with_device_fp` 或自动持久化逻辑填充）。
     pub device_fp: String,
+    /// 用户配置的“无感验证”接口 URL 模板（`{0}`=gt，`{1}`=challenge）；留空时打开浏览器完成验证。
+    pub geetest_custom_url: String,
+    geetest_solver: crate::geetest::SolverHandle,
 }
 
 impl HoyolabAccount {
@@ -75,6 +84,8 @@ impl HoyolabAccount {
             device_id,
             device_fp: String::new(),
             timeout_secs: 25,
+            geetest_custom_url: crate::geetest::custom_url(),
+            geetest_solver: crate::geetest::SolverHandle::default(),
         })
     }
 
@@ -87,6 +98,33 @@ impl HoyolabAccount {
         self.device_id = device_id.into();
         self.device_fp = device_fp.into();
         self
+    }
+
+    /// 指定“无感验证”接口 URL 模板（覆盖全局设置，便于测试或单次请求定制）。
+    pub fn with_geetest_custom_url(mut self, url: impl Into<String>) -> Self {
+        self.geetest_custom_url = url.into().trim().to_string();
+        self
+    }
+
+    /// 注入自定义 Geetest 求解器（测试用，避免真正打开浏览器）。
+    pub fn with_geetest_solver(
+        mut self,
+        solver: std::sync::Arc<dyn crate::geetest::GeetestSolver>,
+    ) -> Self {
+        self.geetest_solver = crate::geetest::SolverHandle::new(solver);
+        self
+    }
+
+    fn solve_geetest(&self, gt: &str, challenge: &str) -> AppResult<crate::geetest::GeetestData> {
+        if let Some(solver) = self.geetest_solver.get() {
+            return solver.solve(gt, challenge, self.is_oversea);
+        }
+        crate::geetest::solve_with_custom_or_browser(
+            &self.geetest_custom_url,
+            gt,
+            challenge,
+            self.is_oversea,
+        )
     }
 
     pub fn region(&self) -> &'static str {
@@ -162,16 +200,23 @@ impl HoyolabAccount {
         rb
     }
 
-    fn check_retcode(json: Value) -> AppResult<Value> {
-        let retcode = json.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-999) as i32;
-        let message = json
-            .get("message")
+    fn retcode_of(json: &Value) -> i32 {
+        json.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-999) as i32
+    }
+
+    fn message_of(json: &Value) -> String {
+        json.get("message")
             .and_then(|m| m.as_str())
             .unwrap_or("")
-            .to_string();
+            .to_string()
+    }
+
+    fn check_retcode(json: Value) -> AppResult<Value> {
+        let retcode = Self::retcode_of(&json);
+        let message = Self::message_of(&json);
         if retcode != 0 {
             let hint = match retcode {
-                1034 => "（触发 Geetest 安全验证，请在浏览器打开米游社过一下验证码，或稍后重试）",
+                1034 => "（触发 Geetest 安全验证，请完成验证后重试；若未自动弹出验证页面，可稍后重试或检查默认浏览器设置）",
                 -100 | -111 => {
                     "（Cookie 无效或已过期，请重新登录获取含 cookie_token_v2 的完整 Cookie）"
                 }
@@ -191,6 +236,186 @@ impl HoyolabAccount {
         Ok(json.get("data").cloned().unwrap_or(Value::Null))
     }
 
+    fn error_1034_with_reason(json: &Value, reason: Option<&AppError>) -> AppError {
+        let message = Self::message_of(json);
+        let hint = match reason {
+            Some(e) => format!("（触发 Geetest 安全验证，自动验证未完成：{e}；请稍后重试）"),
+            None => "（触发 Geetest 安全验证，请在浏览器打开米游社过一下验证码，或稍后重试）"
+                .to_string(),
+        };
+        AppError::Api {
+            code: 1034,
+            msg: format!("{message}{hint}"),
+        }
+    }
+
+    /// 根据请求 URL 推断 Card 验证接口域名：
+    /// - 正式环境固定 `https://api-takumi-record.mihoyo.com`；
+    /// - 回环地址（本地模拟测试）沿用请求的 scheme://host:port，避免测试访问外网。
+    fn card_base_for_url(url: &str) -> Option<String> {
+        let parsed = url::Url::parse(url).ok()?;
+        match parsed.host_str()? {
+            "api-takumi-record.mihoyo.com" => {
+                Some("https://api-takumi-record.mihoyo.com".to_string())
+            }
+            "127.0.0.1" | "localhost" => {
+                let mut base = format!("{}://{}", parsed.scheme(), parsed.host_str()?);
+                if let Some(port) = parsed.port() {
+                    base.push_str(&format!(":{port}"));
+                }
+                Some(base)
+            }
+            _ => None,
+        }
+    }
+
+    /// `x-rpc-challenge_path`：与原版 `CardVerificationHeaders` 一致，使用国服完整接口 URL（不含 query）。
+    /// 其中角色详情复用角色列表路径、活动日历复用幽境危战路径（对齐原版实现）。
+    fn card_challenge_path_for_url(url: &str) -> String {
+        let path = url::Url::parse(url)
+            .map(|u| u.path().to_string())
+            .unwrap_or_default();
+        let mapped = if path.contains("/character/detail") {
+            "/game_record/app/genshin/api/character/list"
+        } else if path.contains("/act_calendar") {
+            "/game_record/app/genshin/api/hard_challenge"
+        } else {
+            path.as_str()
+        };
+        format!("https://api-takumi-record.mihoyo.com{mapped}")
+    }
+
+    fn create_card_verification(
+        &self,
+        client: &reqwest::blocking::Client,
+        card_base: &str,
+        challenge_path: &str,
+    ) -> AppResult<GeetestVerification> {
+        let url = format!("{card_base}/game_record/app/card/wapi/createVerification?is_high=true");
+        let t = Utc::now().timestamp();
+        let r = random_ds_r_num();
+        let ds = compute_ds_v2(CN_X4, t, &r, "", "is_high=true");
+        let resp = self
+            .prepare_request(client, reqwest::Method::GET, &url, CookieType::Cookie)
+            .header("DS", ds)
+            .header("x-rpc-challenge_game", "2")
+            .header("x-rpc-challenge_path", challenge_path)
+            .send()?;
+        let json: Value = resp.json()?;
+        let data = Self::check_retcode(json)?;
+        let gt = data
+            .get("gt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let challenge = data
+            .get("challenge")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if gt.is_empty() || challenge.is_empty() {
+            return Err(AppError::Parse("米游社验证接口未返回 gt/challenge".into()));
+        }
+        Ok(GeetestVerification { gt, challenge })
+    }
+
+    fn verify_card_verification(
+        &self,
+        client: &reqwest::blocking::Client,
+        card_base: &str,
+        challenge_path: &str,
+        challenge: &str,
+        validate: &str,
+    ) -> AppResult<String> {
+        let url = format!("{card_base}/game_record/app/card/wapi/verifyVerification");
+        let body = serde_json::json!({
+            "geetest_challenge": challenge,
+            "geetest_validate": validate,
+            "geetest_seccode": format!("{validate}|jordan"),
+        });
+        let body_str = serde_json::to_string(&body)?;
+        let t = Utc::now().timestamp();
+        let r = random_ds_r_num();
+        let ds = compute_ds_v2(CN_X4, t, &r, &body_str, "");
+        let resp = self
+            .prepare_request(client, reqwest::Method::POST, &url, CookieType::Cookie)
+            .header("DS", ds)
+            .header("Content-Type", "application/json")
+            .header("x-rpc-challenge_game", "2")
+            .header("x-rpc-challenge_path", challenge_path)
+            .body(body_str)
+            .send()?;
+        let json: Value = resp.json()?;
+        let data = Self::check_retcode(json)?;
+        let challenge = data
+            .get("challenge")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if challenge.is_empty() {
+            return Err(AppError::Parse("米游社验证接口未返回 challenge".into()));
+        }
+        Ok(challenge)
+    }
+
+    fn verify_1034_flow(
+        &self,
+        client: &reqwest::blocking::Client,
+        card_base: &str,
+        challenge_path: &str,
+        account_key: &str,
+    ) -> AppResult<String> {
+        crate::geetest::with_verify_lock(|| {
+            let verification = self.create_card_verification(client, card_base, challenge_path)?;
+            let data = self.solve_geetest(&verification.gt, &verification.challenge)?;
+            let challenge = self.verify_card_verification(
+                client,
+                card_base,
+                challenge_path,
+                &data.challenge,
+                &data.validate,
+            )?;
+            crate::geetest::mark_verified(account_key);
+            Ok(challenge)
+        })
+    }
+
+    /// 发送 GameRecord 请求并在遇到 1034 时完成验证后重试一次。
+    /// `send` 参数为 `Some(challenge)` 时需在请求中携带 `x-rpc-challenge` 头并重新签 DS。
+    /// 返回原始 JSON（未做 retcode 校验），由调用方沿用各自的错误提示逻辑。
+    pub(crate) fn send_game_record_with_1034_retry<F>(
+        &self,
+        client: &reqwest::blocking::Client,
+        url: &str,
+        mut send: F,
+    ) -> AppResult<Value>
+    where
+        F: FnMut(Option<&str>) -> AppResult<Value>,
+    {
+        let json = send(None)?;
+        if Self::retcode_of(&json) != 1034 || self.is_oversea {
+            return Ok(json);
+        }
+        let Some(card_base) = Self::card_base_for_url(url) else {
+            return Ok(json);
+        };
+        let account_key = crate::geetest::account_key(&self.cookie);
+        if crate::geetest::was_recently_verified(&account_key) {
+            let retried = send(None)?;
+            if Self::retcode_of(&retried) != 1034 {
+                return Ok(retried);
+            }
+        }
+        let challenge_path = Self::card_challenge_path_for_url(url);
+        match self.verify_1034_flow(client, &card_base, &challenge_path, &account_key) {
+            Ok(challenge) => send(Some(&challenge)),
+            Err(e) => Err(Self::error_1034_with_reason(&json, Some(&e))),
+        }
+    }
+
     /// GET 请求 + Gen2 DS（GameRecord 系列：深渊、剧诗、危战、札记、角色、活动日历）
     pub fn get_game_record(&self, cn_url: &str, os_url: &str) -> AppResult<Value> {
         let client = self.client()?;
@@ -206,14 +431,19 @@ impl HoyolabAccount {
         let url = if self.is_oversea { os_url } else { cn_url };
         let salt = if self.is_oversea { OS_X4 } else { CN_X4 };
         let raw_query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
-        let t = Utc::now().timestamp();
-        let r = random_ds_r_num();
-        let ds = compute_ds_v2(salt, t, &r, "", raw_query);
-        let resp = self
-            .prepare_request(client, reqwest::Method::GET, url, CookieType::Cookie)
-            .header("DS", ds)
-            .send()?;
-        let json: Value = resp.json()?;
+        let json = self.send_game_record_with_1034_retry(client, url, |challenge| {
+            let t = Utc::now().timestamp();
+            let r = random_ds_r_num();
+            let ds = compute_ds_v2(salt, t, &r, "", raw_query);
+            let mut rb = self
+                .prepare_request(client, reqwest::Method::GET, url, CookieType::Cookie)
+                .header("DS", ds);
+            if let Some(challenge) = challenge {
+                rb = rb.header("x-rpc-challenge", challenge);
+            }
+            let resp = rb.send()?;
+            Ok(resp.json()?)
+        })?;
         Self::check_retcode(json)
     }
 
@@ -241,19 +471,24 @@ impl HoyolabAccount {
         let body_str = serde_json::to_string(body)?;
         let salt = if self.is_oversea { OS_X4 } else { CN_X4 };
         let raw_query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
-        let t = Utc::now().timestamp();
-        let r = random_ds_r_num();
-        let ds = compute_ds_v2(salt, t, &r, &body_str, raw_query);
-        let mut rb = self
-            .prepare_request(client, reqwest::Method::POST, url, CookieType::Cookie)
-            .header("DS", ds)
-            .header("Content-Type", "application/json")
-            .body(body_str);
-        for (k, v) in extra_headers {
-            rb = rb.header(*k, *v);
-        }
-        let resp = rb.send()?;
-        let json: Value = resp.json()?;
+        let json = self.send_game_record_with_1034_retry(client, url, |challenge| {
+            let t = Utc::now().timestamp();
+            let r = random_ds_r_num();
+            let ds = compute_ds_v2(salt, t, &r, &body_str, raw_query);
+            let mut rb = self
+                .prepare_request(client, reqwest::Method::POST, url, CookieType::Cookie)
+                .header("DS", ds)
+                .header("Content-Type", "application/json")
+                .body(body_str.clone());
+            for (k, v) in extra_headers {
+                rb = rb.header(*k, *v);
+            }
+            if let Some(challenge) = challenge {
+                rb = rb.header("x-rpc-challenge", challenge);
+            }
+            let resp = rb.send()?;
+            Ok(resp.json()?)
+        })?;
         Self::check_retcode(json)
     }
 
@@ -365,7 +600,58 @@ impl HoyolabAccount {
 
         let resp = rb.send()?;
         let json: Value = resp.json()?;
-        let retcode = json.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-999) as i32;
+        if matches!(action, SignInAction::Sign) && Self::retcode_of(&json) == 0 {
+            let data = json.get("data").cloned().unwrap_or(Value::Null);
+            let gt = data
+                .get("gt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let challenge = data
+                .get("challenge")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let risk_code = data.get("risk_code").and_then(Value::as_i64).unwrap_or(0);
+            let success = data.get("success").and_then(Value::as_i64).unwrap_or(0);
+            if !gt.is_empty() && !challenge.is_empty() {
+                let verified =
+                    crate::geetest::with_verify_lock(|| self.solve_geetest(&gt, &challenge))
+                        .map_err(|e| AppError::Api {
+                            code: risk_code as i32,
+                            msg: format!(
+                                "触发米游社 Geetest 安全验证，自动验证未完成：{e}；请稍后重试"
+                            ),
+                        })?;
+                let json = self.send_signin_sign_with_challenge(
+                    client,
+                    &url,
+                    salt,
+                    act_id,
+                    &verified.challenge,
+                    &verified.validate,
+                )?;
+                if Self::retcode_of(&json) == 0 {
+                    crate::geetest::mark_verified(&crate::geetest::account_key(&self.cookie));
+                }
+                return Self::finish_signin_json(json);
+            }
+            if risk_code != 0 || (success != 0 && success != 1) {
+                return Err(AppError::Api {
+                    code: risk_code as i32,
+                    msg: format!(
+                        "触发米游社 Geetest 安全验证（RiskCode {risk_code}）：请在浏览器登录米游社完成一次手动签到或人机验证后再试"
+                    ),
+                });
+            }
+        }
+        Self::finish_signin_json(json)
+    }
+
+    fn finish_signin_json(json: Value) -> AppResult<Value> {
+        let retcode = Self::retcode_of(&json);
         if retcode == -5003 || retcode == -50001 {
             // 已签到：原版视为成功状态并返回提示
             let mut data = json.get("data").cloned().unwrap_or(serde_json::json!({}));
@@ -375,6 +661,49 @@ impl HoyolabAccount {
             return Ok(data);
         }
         Self::check_retcode(json)
+    }
+
+    /// 签到 Geetest 重试：与原版 `SignInClient` 一致，携带 `x-rpc-challenge` /
+    /// `x-rpc-validate` / `x-rpc-seccode` 三个头并重新生成 Gen1 DS。
+    fn send_signin_sign_with_challenge(
+        &self,
+        client: &reqwest::blocking::Client,
+        url: &str,
+        salt: &str,
+        act_id: &str,
+        challenge: &str,
+        validate: &str,
+    ) -> AppResult<Value> {
+        let body = serde_json::json!({
+            "act_id": act_id,
+            "region": self.region(),
+            "uid": self.uid,
+        });
+        let body_str = serde_json::to_string(&body)?;
+        let t = Utc::now().timestamp();
+        let r = random_ds_r_chars();
+        let ds = compute_ds_v1(salt, t, &r);
+        let cookie_header = extract_cookie_tokens(&self.cookie);
+        let resp = client
+            .request(reqwest::Method::POST, url)
+            .header(
+                "User-Agent",
+                format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBS/{CN_VERSION}"),
+            )
+            .header("x-rpc-app_version", CN_VERSION)
+            .header("x-rpc-client_type", "5")
+            .header("x-rpc-device_id", &self.device_id)
+            .header("x-rpc-signgame", "hk4e")
+            .header("Referer", "https://webstatic.mihoyo.com")
+            .header("Cookie", cookie_header)
+            .header("DS", ds)
+            .header("Content-Type", "application/json")
+            .header("x-rpc-challenge", challenge)
+            .header("x-rpc-validate", validate)
+            .header("x-rpc-seccode", format!("{validate}|jordan"))
+            .body(body_str)
+            .send()?;
+        Ok(resp.json()?)
     }
 
     /// 获取绑定的游戏角色列表（支持导入 Cookie 后自动带出 UID 与昵称）。
@@ -1094,5 +1423,44 @@ mod tests {
         ));
         assert!(has_cookie_token("cookie_token=abc"));
         assert!(!has_cookie_token("stoken=xyz; stuid=123"));
+    }
+
+    #[test]
+    fn card_verification_paths_follow_upstream_mapping() {
+        let base = "https://api-takumi-record.mihoyo.com/game_record/app/genshin/api";
+        assert_eq!(
+            HoyolabAccount::card_challenge_path_for_url(&format!(
+                "{base}/character/list?role_id=1"
+            )),
+            format!("{base}/character/list")
+        );
+        assert_eq!(
+            HoyolabAccount::card_challenge_path_for_url(&format!("{base}/character/detail")),
+            format!("{base}/character/list"),
+            "角色详情与上游一致复用角色列表挑战路径"
+        );
+        assert_eq!(
+            HoyolabAccount::card_challenge_path_for_url(&format!("{base}/act_calendar")),
+            format!("{base}/hard_challenge"),
+            "活动日历与上游一致复用幽境危战挑战路径"
+        );
+        assert_eq!(
+            HoyolabAccount::card_challenge_path_for_url(&format!("{base}/dailyNote?role_id=1")),
+            format!("{base}/dailyNote")
+        );
+        assert_eq!(
+            HoyolabAccount::card_base_for_url(&format!("{base}/index")),
+            Some("https://api-takumi-record.mihoyo.com".to_string())
+        );
+        assert_eq!(
+            HoyolabAccount::card_base_for_url("http://127.0.0.1:1234/dailyNote"),
+            Some("http://127.0.0.1:1234".to_string())
+        );
+        assert_eq!(
+            HoyolabAccount::card_base_for_url(
+                "https://hk4e-api.mihoyo.com/event/ys_ledger/monthInfo"
+            ),
+            None
+        );
     }
 }

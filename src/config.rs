@@ -27,6 +27,9 @@ pub struct AppSettings {
     /// 启动时自动检查更新（默认开启，发现新版本仅提示不静默安装）
     #[serde(default = "default_true")]
     pub auto_check_update: bool,
+    /// 可选：“无感验证”接口 URL 模板（`{0}`=gt，`{1}`=challenge）；留空时触发 Geetest 会打开浏览器完成验证
+    #[serde(default)]
+    pub geetest_custom_url: String,
 }
 
 fn default_true() -> bool {
@@ -48,6 +51,7 @@ impl Default for AppSettings {
             unlocker: crate::injector::UnlockerOptions::default(),
             automation: crate::launcher::automation::AutomationConfig::default(),
             auto_check_update: true,
+            geetest_custom_url: String::new(),
         }
     }
 }

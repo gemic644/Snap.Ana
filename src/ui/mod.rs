@@ -429,6 +429,7 @@ pub struct HutaoApp {
 
 impl HutaoApp {
     pub fn new(db: Arc<Database>, settings: AppSettings) -> Self {
+        crate::geetest::set_custom_url(settings.geetest_custom_url.clone());
         let mut note = config::load_daily_note_cache(&db);
         if let Some(n) = &note {
             let uid = settings.uid_input.trim();
@@ -765,6 +766,7 @@ impl HutaoApp {
 
     pub fn save_settings(&mut self) {
         self.settings.unlocker = self.unlocker_options.clone();
+        crate::geetest::set_custom_url(self.settings.geetest_custom_url.clone());
         let _ = self.settings.save(&self.db);
     }
 
@@ -843,6 +845,7 @@ impl HutaoApp {
             self.settings.uid_input.trim(),
             self.settings.cookie.trim(),
         )
+        .map(|acc| acc.with_geetest_custom_url(self.settings.geetest_custom_url.clone()))
         .map_err(|e| e.to_string())
     }
 
