@@ -2,7 +2,7 @@
 //! 通过 `mpsc` 投递结果并用 `cpui::Waker` 唤醒主线程重绘，确保界面永不卡死。
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,9 @@ pub enum TaskEvent {
     FetchProgress(FetchProgress),
     FetchDone(AppResult<(usize, Vec<GachaItem>)>),
     UrlExtracted(AppResult<String>),
+    /// `epoch` 是发起请求时的账号批次号：切换 / 移除 / 刷新账号后，早于那一刻发出的结果全部作废。
     NoteFetched {
+        epoch: u64,
         res: AppResult<DailyNote>,
         quiet: bool,
     },
@@ -34,18 +36,21 @@ pub enum TaskEvent {
     UigfImported(AppResult<(usize, String, usize)>),
     UigfExported(AppResult<usize>),
 
-    AbyssLoaded(AppResult<crate::game_record::SpiralAbyssReport>),
-    RoleCombatLoaded(AppResult<crate::game_record::RoleCombatReport>),
-    HardChallengeLoaded(AppResult<crate::game_record::HardChallengeReport>),
+    AbyssLoaded(u64, AppResult<crate::game_record::SpiralAbyssReport>),
+    RoleCombatLoaded(u64, AppResult<crate::game_record::RoleCombatReport>),
+    HardChallengeLoaded(u64, AppResult<crate::game_record::HardChallengeReport>),
     LedgerLoaded {
+        epoch: u64,
         res: AppResult<crate::game_record::LedgerReport>,
         quiet: bool,
     },
     CalendarLoaded {
+        epoch: u64,
         res: AppResult<crate::game_record::ActCalendarData>,
         quiet: bool,
     },
     DemoEndgameLoaded {
+        epoch: u64,
         abyss: crate::game_record::SpiralAbyssReport,
         combat: crate::game_record::RoleCombatReport,
         hard: crate::game_record::HardChallengeReport,
@@ -54,12 +59,14 @@ pub enum TaskEvent {
     },
 
     CharactersLoaded(
+        u64,
         AppResult<(
             Vec<crate::account::CharacterSummary>,
             Vec<crate::account::CharacterDetail>,
         )>,
     ),
     PlayerProfileLoaded {
+        epoch: u64,
         res: AppResult<crate::account::PlayerProfile>,
         quiet: bool,
     },
@@ -83,12 +90,23 @@ pub enum TaskEvent {
         profile: AppResult<crate::account::PlayerProfile>,
         warning: Option<String>,
     },
+    /// 「刷新 Cookie」的后台结果：`id` 是发起刷新的账号，`Ok` 为换出的新 Cookie。
+    CookieRefreshed {
+        id: String,
+        result: Result<String, String>,
+    },
+    /// 账号绑定角色的补查结果（打开账号弹出层时角色列表为空则补查一次）。
+    RolesFetched {
+        id: String,
+        roles: Vec<crate::hoyolab::GameRole>,
+    },
 
     SignInQueried {
+        epoch: u64,
         res: AppResult<crate::signin::SignInStatus>,
         quiet: bool,
     },
-    SignInPerformed(AppResult<(crate::signin::SignInStatus, String)>),
+    SignInPerformed(u64, AppResult<(crate::signin::SignInStatus, String)>),
     AnnouncementsLoaded(AppResult<Vec<crate::announcement::AnnouncementItem>>),
     AnnContentLoaded(AppResult<(i64, String)>),
     LivestreamCodesLoaded(AppResult<Vec<String>>),
@@ -177,6 +195,7 @@ pub struct TaskBridge {
     injection_session: Arc<Mutex<Option<Arc<InjectionSession>>>>,
     auto_inject_shared: Arc<crate::injector::auto::AutoInjectShared>,
     auto_monitor_started: Arc<AtomicBool>,
+    account_epoch: Arc<AtomicU64>,
 }
 
 impl Default for TaskBridge {
@@ -197,7 +216,18 @@ impl TaskBridge {
                 UnlockerOptions::default(),
             )),
             auto_monitor_started: Arc::new(AtomicBool::new(false)),
+            account_epoch: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// 当前账号批次号：账号数据请求发起时带上它，结果返回时据此判断是否已被切换 / 移除 / 刷新作废。
+    fn account_epoch(&self) -> u64 {
+        self.account_epoch.load(Ordering::Acquire)
+    }
+
+    /// 使所有早于此刻发出的账号数据请求结果作废，返回新的批次号。
+    pub fn bump_account_epoch(&self) -> u64 {
+        self.account_epoch.fetch_add(1, Ordering::AcqRel) + 1
     }
 
     /// 同步最新启动/注入配置给自动注入监控；首次提供 `waker` 时启动独立监控线程（仅一次）。
@@ -337,14 +367,14 @@ impl TaskBridge {
         is_demo: bool,
         quiet: bool,
     ) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let res = if is_demo {
                 Ok(crate::demo::sample_daily_note(&uid))
             } else {
                 crate::dailynote::DailyNoteClient::new().and_then(|c| c.fetch(&uid, &cookie))
             };
-            let _ = tx.send(TaskEvent::NoteFetched { res, quiet });
+            let _ = tx.send(TaskEvent::NoteFetched { epoch, res, quiet });
             waker.wake();
         });
     }
@@ -422,9 +452,10 @@ impl TaskBridge {
         acc: crate::hoyolab::HoyolabAccount,
         schedule_type: u32,
     ) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let _ = tx.send(TaskEvent::AbyssLoaded(
+                epoch,
                 crate::game_record::fetch_spiral_abyss(&acc, schedule_type),
             ));
             waker.wake();
@@ -432,9 +463,10 @@ impl TaskBridge {
     }
 
     pub fn start_fetch_role_combat(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let _ = tx.send(TaskEvent::RoleCombatLoaded(
+                epoch,
                 crate::game_record::fetch_role_combat(&acc),
             ));
             waker.wake();
@@ -442,9 +474,10 @@ impl TaskBridge {
     }
 
     pub fn start_fetch_hard_challenge(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let _ = tx.send(TaskEvent::HardChallengeLoaded(
+                epoch,
                 crate::game_record::fetch_hard_challenge(&acc),
             ));
             waker.wake();
@@ -458,10 +491,10 @@ impl TaskBridge {
         month: u32,
         quiet: bool,
     ) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let res = crate::game_record::fetch_ledger_month(&acc, month);
-            let _ = tx.send(TaskEvent::LedgerLoaded { res, quiet });
+            let _ = tx.send(TaskEvent::LedgerLoaded { epoch, res, quiet });
             waker.wake();
         });
     }
@@ -472,18 +505,19 @@ impl TaskBridge {
         acc: crate::hoyolab::HoyolabAccount,
         quiet: bool,
     ) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let res = crate::game_record::fetch_act_calendar_data(&acc);
-            let _ = tx.send(TaskEvent::CalendarLoaded { res, quiet });
+            let _ = tx.send(TaskEvent::CalendarLoaded { epoch, res, quiet });
             waker.wake();
         });
     }
 
     pub fn start_fetch_demo_endgame(&self, waker: Waker) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let _ = tx.send(TaskEvent::DemoEndgameLoaded {
+                epoch,
                 abyss: crate::game_record::demo_abyss(),
                 combat: crate::game_record::demo_role_combat(),
                 hard: crate::game_record::demo_hard_challenge(),
@@ -495,7 +529,7 @@ impl TaskBridge {
     }
 
     pub fn start_fetch_characters(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let res = (|| -> AppResult<(Vec<crate::account::CharacterSummary>, Vec<crate::account::CharacterDetail>)> {
                 let list = crate::account::fetch_character_list(&acc)?;
@@ -514,18 +548,21 @@ impl TaskBridge {
                 }
                 Ok((list, details))
             })();
-            let _ = tx.send(TaskEvent::CharactersLoaded(res));
+            let _ = tx.send(TaskEvent::CharactersLoaded(epoch, res));
             waker.wake();
         });
     }
 
     pub fn start_fetch_demo_characters(&self, waker: Waker) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::CharactersLoaded(Ok((
-                crate::account::demo_characters(),
-                crate::account::demo_character_details(),
-            ))));
+            let _ = tx.send(TaskEvent::CharactersLoaded(
+                epoch,
+                Ok((
+                    crate::account::demo_characters(),
+                    crate::account::demo_character_details(),
+                )),
+            ));
             waker.wake();
         });
     }
@@ -536,18 +573,19 @@ impl TaskBridge {
         acc: crate::hoyolab::HoyolabAccount,
         quiet: bool,
     ) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let res = crate::account::fetch_player_index(&acc);
-            let _ = tx.send(TaskEvent::PlayerProfileLoaded { res, quiet });
+            let _ = tx.send(TaskEvent::PlayerProfileLoaded { epoch, res, quiet });
             waker.wake();
         });
     }
 
     pub fn start_fetch_demo_player_index(&self, waker: Waker) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let _ = tx.send(TaskEvent::PlayerProfileLoaded {
+                epoch,
                 res: Ok(crate::account::demo_profile()),
                 quiet: false,
             });
@@ -718,34 +756,57 @@ impl TaskBridge {
         });
     }
 
+    /// 「刷新 Cookie」：用账号 Cookie 中的 stoken 换取新的 cookie_token（失败时返回原因文本）。
+    pub fn start_refresh_cookie(&self, waker: Waker, id: String, cookie: String, is_oversea: bool) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = crate::qrcode_login::refresh_cookie_token(&cookie, is_oversea);
+            let _ = tx.send(TaskEvent::CookieRefreshed { id, result });
+            waker.wake();
+        });
+    }
+
+    /// 拉取账号绑定的游戏角色（失败时返回空列表，调用方不再重试）。
+    pub fn start_fetch_roles(&self, waker: Waker, id: String, cookie: String, is_oversea: bool) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let roles = crate::qrcode_login::fetch_bound_roles_with_timeout(&cookie, is_oversea, 8)
+                .unwrap_or_default();
+            let _ = tx.send(TaskEvent::RolesFetched { id, roles });
+            waker.wake();
+        });
+    }
+
     pub fn start_query_sign_in(
         &self,
         waker: Waker,
         acc: crate::hoyolab::HoyolabAccount,
         quiet: bool,
     ) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let res = crate::signin::query_sign_in(&acc);
-            let _ = tx.send(TaskEvent::SignInQueried { res, quiet });
+            let _ = tx.send(TaskEvent::SignInQueried { epoch, res, quiet });
             waker.wake();
         });
     }
 
     pub fn start_perform_sign_in(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::SignInPerformed(crate::signin::perform_sign_in(
-                &acc,
-            )));
+            let _ = tx.send(TaskEvent::SignInPerformed(
+                epoch,
+                crate::signin::perform_sign_in(&acc),
+            ));
             waker.wake();
         });
     }
 
     pub fn start_load_demo_sign_in(&self, waker: Waker) {
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
         std::thread::spawn(move || {
             let _ = tx.send(TaskEvent::SignInQueried {
+                epoch,
                 res: Ok(crate::signin::demo_sign_in()),
                 quiet: false,
             });

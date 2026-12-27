@@ -2,6 +2,7 @@
 //! 1. 验证弹窗内所有按钮与输入框均落在对话框面板范围内（不超出裁剪边界）。
 //! 2. 验证二维码生命周期状态机（自动出码 -> 扫码确认 -> 后台收尾 -> 成功/失败）及关闭停止轮询。
 //! 3. 验证手动 Cookie 草稿隔离：无效草稿不会覆盖已生效 Cookie，退出登录清空凭据。
+//! 4. 验证登录成功后当前账号被写入账号列表（多账号）。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -79,10 +80,9 @@ fn dummy_session() -> QrSession {
     }
 }
 
-fn open_dialog(h: &mut Harness<HutaoApp>) {
-    // 与真实入口一致：通过左下角用户卡片打开（离线模式下点击不触发网络）
-    let target = h
-        .all(Role::Label)
+/// 左下角用户卡片的中心点（按侧栏内的副标题定位）。
+fn sidebar_card_center(h: &Harness<HutaoApp>) -> (f32, f32) {
+    h.all(Role::Label)
         .into_iter()
         .filter(|el| el.rect().x < 206.0)
         .filter(|el| {
@@ -92,9 +92,22 @@ fn open_dialog(h: &mut Harness<HutaoApp>) {
             )
         })
         .max_by(|a, b| a.rect().y.partial_cmp(&b.rect().y).unwrap())
-        .expect("sidebar user card subtitle must be exposed");
-    let (x, y) = target.center();
-    h.click_at((x, y));
+        .expect("sidebar user card subtitle must be exposed")
+        .center()
+}
+
+/// 与真实入口一致：点击左下角头像打开账号弹出层，再点「米游社 → 扫码登录」打开对话框。
+/// 扫码会话已预设（见 `make_harness`），因此点击不会请求米游社服务器。
+fn open_dialog(h: &mut Harness<HutaoApp>) {
+    h.click_at(sidebar_card_center(h));
+    h.settle();
+    assert!(
+        h.find(Role::Button, "米游社").is_some(),
+        "clicking the avatar must open the account popover with 米游社 entry"
+    );
+    h.click(Role::Button, "米游社");
+    h.settle();
+    h.click(Role::MenuItem, "扫码登录");
     h.settle();
     assert!(h.find(Role::Dialog, "米游社登录").is_some());
 }
@@ -376,22 +389,15 @@ fn login_dialog_panel_is_opaque_from_first_frame_without_popup_fade() {
     let mut h = Harness::with(Setup::new().size(1360.0, 860.0).motion(true), app);
     h.settle();
 
-    // 直接调用弹窗打开接口后只画 1 帧
-    h.press_at((90.0, 740.0));
-    h.release_at((90.0, 740.0));
-    if !h.app.login_dialog_was_open {
-        // 若侧栏按钮位置不同，回退到直接查找弹窗入口的坐标
-        let target = h
-            .all(Role::Label)
-            .into_iter()
-            .filter(|el| el.rect().x < 206.0)
-            .filter(|el| matches!(el.name(), Some("点击查看账号信息" | "点击登录米游社")))
-            .max_by(|a, b| a.rect().y.partial_cmp(&b.rect().y).unwrap())
-            .expect("sidebar user card subtitle");
-        let c = target.center();
-        h.press_at(c);
-        h.release_at(c);
-    }
+    // 头像弹出账号弹出层，登录对话框在「米游社 → 扫码登录」里；
+    // 菜单项松手的那一帧即弹窗首帧（之后不再 settle，保留动效以检验有无淡入过渡）
+    h.click_at(sidebar_card_center(&h));
+    h.settle();
+    h.click(Role::Button, "米游社");
+    h.settle();
+    let item = h.get(Role::MenuItem, "扫码登录").center();
+    h.press_at(item);
+    h.release_at(item);
     assert!(h.app.login_dialog_was_open);
 
     let r = h.get(Role::Dialog, "米游社登录").rect();
@@ -445,12 +451,9 @@ fn qr_loading_state_uses_static_indicator_not_spinning_repaint_loop() {
     h.app.qr_loading = true;
     h.app.qr_status_text = "正在向米游社服务器申请二维码…".into();
 
-    // 点击左下角已登录用户卡片打开弹窗（subtitle 为「点击查看账号信息」）
-    let subtitle = h.get(Role::Label, "点击查看账号信息");
-    let c = subtitle.center();
-    h.press_at(c);
-    h.release_at(c);
-    assert!(h.find(Role::Dialog, "米游社登录").is_some());
+    // 头像弹出账号弹出层，经「米游社 → 扫码登录」打开弹窗；
+    // 二维码已处于生成中，打开时不会重新申请
+    open_dialog(&mut h);
 
     // 点击后弹窗的打开分支不会改 cookie 非空时的 qr_loading，保持 qr_loading=true
     h.app.qr_loading = true;

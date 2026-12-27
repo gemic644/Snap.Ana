@@ -489,17 +489,38 @@ pub fn parse_cookie_kv(cookie: &str) -> std::collections::BTreeMap<String, Strin
     map
 }
 
+/// Cookie 中的 stoken 凭据：通行证 aid、mid 与 stoken。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StokenCredentials {
+    pub aid: String,
+    pub mid: String,
+    pub stoken: String,
+}
+
+/// 解析 Cookie 中的 stoken 凭据（任一字段缺失时返回 `None`）。
+pub fn stoken_credentials(cookie: &str) -> Option<StokenCredentials> {
+    let map = parse_cookie_kv(cookie);
+    let pick = |keys: &[&str]| -> Option<String> {
+        keys.iter()
+            .filter_map(|k| map.get(*k))
+            .map(|v| v.trim())
+            .find(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    Some(StokenCredentials {
+        aid: pick(&["stuid", "account_id_v2", "account_id", "ltuid_v2", "ltuid"])?,
+        mid: pick(&["mid", "account_mid_v2", "ltmid_v2", "account_mid"])?,
+        stoken: pick(&["stoken"])?,
+    })
+}
+
 /// 组装 stoken 请求 Cookie：`stuid` 兼容别名，保留原串中的 `=` 填充。
 pub fn build_stoken_cookie(cookie: &str) -> Option<String> {
-    let map = parse_cookie_kv(cookie);
-    let pick = |keys: &[&str]| -> Option<&str> {
-        keys.iter()
-            .find_map(|k| map.get(*k).map(|s| s.trim()).filter(|s| !s.is_empty()))
-    };
-    let aid = pick(&["stuid", "account_id_v2", "account_id", "ltuid_v2", "ltuid"])?;
-    let mid = pick(&["mid", "account_mid_v2", "ltmid_v2", "account_mid"])?;
-    let stoken = pick(&["stoken"])?;
-    Some(format!("stuid={aid}; mid={mid}; stoken={stoken}"))
+    let c = stoken_credentials(cookie)?;
+    Some(format!(
+        "stuid={}; mid={}; stoken={}",
+        c.aid, c.mid, c.stoken
+    ))
 }
 
 /// Cookie 是否包含可用于游戏数据查询的 cookie_token / cookie_token_v2。

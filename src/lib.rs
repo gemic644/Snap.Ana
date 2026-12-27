@@ -6,6 +6,7 @@
 //! 以及 UnlockerIsland 注入解锁（解锁帧率、FOV、去雾等）。
 
 pub mod account;
+pub mod accounts;
 pub mod announcement;
 pub mod background;
 pub mod community;

@@ -214,7 +214,7 @@ fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
 }
 
 #[test]
-fn avatar_click_opens_hoyolab_login_dialog() {
+fn avatar_click_opens_account_popover_with_login_entries() {
     let mut h = make_harness(true);
     assert!(
         h.find(Role::Label, "未登录").is_some(),
@@ -230,9 +230,30 @@ fn avatar_click_opens_hoyolab_login_dialog() {
     let (x, y) = target.center();
     h.click_at((x, y));
     h.settle();
+
+    // 头像弹出的是账号弹出层（对齐原版），登录对话框在其「米游社」子菜单里
+    assert!(
+        h.find(Role::Dialog, "米游社登录").is_none(),
+        "clicking bottom-left avatar must not open the login dialog directly"
+    );
+    for name in ["米游社", "HoYoLAB", "旅行工具", "刷新 Cookie"] {
+        assert!(
+            h.find(Role::Button, name).is_some(),
+            "account popover must expose {name} entry"
+        );
+    }
+    assert!(
+        h.find(Role::Label, "请先登录").is_some(),
+        "logged-out popover must show 请先登录"
+    );
+
+    h.click(Role::Button, "米游社");
+    h.settle();
+    h.click(Role::MenuItem, "扫码登录");
+    h.settle();
     assert!(
         h.find(Role::Dialog, "米游社登录").is_some(),
-        "clicking bottom-left avatar must open the 米游社登录 dialog"
+        "米游社 → 扫码登录 must open the 米游社登录 dialog"
     );
 }
 

@@ -112,6 +112,32 @@ fn collect(
     }
 }
 
+/// 账号弹出层左列的入口必须真实存在且完整落在窗口内（文本放大时不越界、不互相遮挡到不可点）。
+fn popover_overflows(h: &Harness<HutaoApp>, win: (f32, f32)) -> Vec<String> {
+    let mut errs = Vec::new();
+    for (role, name) in [
+        (Role::Button, "米游社"),
+        (Role::Button, "HoYoLAB"),
+        (Role::Label, "当前用户"),
+        (Role::Button, "旅行工具"),
+        (Role::Button, "刷新 Cookie"),
+    ] {
+        let Some(el) = h.find(role, name) else {
+            errs.push(format!("{role:?} {name:?} not found"));
+            continue;
+        };
+        let r = el.rect();
+        if r.w <= 0.0 || r.h <= 0.0 {
+            errs.push(format!("{role:?} {name:?} has empty rect {r:?}"));
+        } else if r.x < -0.5 || r.y < -0.5 || r.right() > win.0 + 0.5 || r.bottom() > win.1 + 0.5 {
+            errs.push(format!(
+                "{role:?} {name:?} rect {r:?} exceeds window {win:?}"
+            ));
+        }
+    }
+    errs
+}
+
 fn close_all_dialogs(h: &mut Harness<HutaoApp>) {
     for _ in 0..3 {
         h.key(Key::Escape);
@@ -409,7 +435,7 @@ fn all_other_dialogs_never_clip_controls_across_sizes_and_scales() {
         );
         close_all_dialogs(&mut h);
 
-        // 8. 米游社登录弹窗
+        // 8. 账号弹出层（左下角头像）与米游社登录弹窗
         if let Some(card) = h
             .all(Role::Label)
             .into_iter()
@@ -424,6 +450,14 @@ fn all_other_dialogs_never_clip_controls_across_sizes_and_scales() {
         {
             let (x, y) = card.center();
             h.click_at((x, y));
+            h.advance(Duration::from_millis(400));
+            for e in popover_overflows(&h, win) {
+                failures.push(format!("{case} [账号弹出层]: {e}"));
+            }
+            // 登录入口在弹出层的「米游社」子菜单里
+            h.click(Role::Button, "米游社");
+            h.advance(Duration::from_millis(400));
+            h.click(Role::MenuItem, "扫码登录");
             h.advance(Duration::from_millis(400));
             collect(&mut failures, &h, "米游社登录", win, &case);
             assert_close_via_button(&mut failures, &mut h, "米游社登录", &["完成"], win, &case);

@@ -297,12 +297,36 @@ pub fn exchange_token_with_base(
     dst_type: i64,
     base_override: Option<&str>,
 ) -> (Option<String>, String) {
+    exchange_token_at(
+        client,
+        session.is_oversea,
+        &session.device_id,
+        stoken,
+        mid,
+        aid,
+        dst_type,
+        base_override,
+    )
+}
+
+/// `exchange_token_with_base` 的实现：只依赖区服与设备 ID，扫码会话与已登录 Cookie 的刷新共用。
+#[allow(clippy::too_many_arguments)]
+pub fn exchange_token_at(
+    client: &reqwest::blocking::Client,
+    is_oversea: bool,
+    device_id: &str,
+    stoken: &str,
+    mid: &str,
+    aid: &str,
+    dst_type: i64,
+    base_override: Option<&str>,
+) -> (Option<String>, String) {
     let field = if dst_type == 2 {
         "ltoken"
     } else {
         "cookie_token"
     };
-    if session.is_oversea {
+    if is_oversea {
         // 海外服：getCookieAccountInfoBySToken / getLTokenBySToken（POST stoken + uid）
         let cookie = format!("stoken={stoken}; stuid={aid}; mid={mid}");
         let body = serde_json::json!({ "stoken": stoken, "uid": aid });
@@ -320,7 +344,7 @@ pub fn exchange_token_with_base(
             )
             .header("x-rpc-app_version", "4.20.0")
             .header("x-rpc-client_type", "5")
-            .header("x-rpc-device_id", &session.device_id)
+            .header("x-rpc-device_id", device_id)
             .header("Cookie", &cookie)
             .json(&body)
             .send();
@@ -362,8 +386,7 @@ pub fn exchange_token_with_base(
     let t = chrono::Utc::now().timestamp();
     let r = crate::hoyolab::random_ds_r_chars();
     let ds = compute_ds_v2(PASSPORT_SALT, t, &r, &body, "");
-    let (bbs_device_id, device_fp) =
-        crate::hoyolab::resolve_device_pair(&session.device_id, "", &url2);
+    let (bbs_device_id, device_fp) = crate::hoyolab::resolve_device_pair(device_id, "", &url2);
     let mut rb = client
         .post(&url2)
         .header(
@@ -634,6 +657,77 @@ pub fn cookie_has_session_token(cookie: &str) -> bool {
         || crate::hoyolab::parse_cookie_kv(cookie)
             .get("ltoken")
             .is_some_and(|v| !v.trim().is_empty())
+}
+
+/// 用 Cookie 中的 `stoken` 换取新的 `cookie_token`（并尝试换取 `ltoken`），替换原 Cookie 中的对应字段，
+/// 其余字段原样保留。失败时返回原因文本（对应原版 `UserService.RefreshCookieTokenAsync`）。
+pub fn refresh_cookie_token(cookie: &str, is_oversea: bool) -> Result<String, String> {
+    refresh_cookie_token_with_base(cookie, is_oversea, None)
+}
+
+/// `refresh_cookie_token` 的可注入端点版本（测试用本地模拟服务器）。
+pub fn refresh_cookie_token_with_base(
+    cookie: &str,
+    is_oversea: bool,
+    base_override: Option<&str>,
+) -> Result<String, String> {
+    let creds = crate::hoyolab::stoken_credentials(cookie).ok_or_else(|| {
+        "当前账号的 Cookie 不含 stoken（或缺少 mid / account_id），无法刷新，请重新扫码登录"
+            .to_string()
+    })?;
+    let client = http_client().map_err(|e| e.to_string())?;
+    let device_id =
+        crate::hoyolab::stored_device_id().unwrap_or_else(crate::hoyolab::new_ephemeral_device_id);
+    let (ct, reason) = exchange_token_at(
+        &client,
+        is_oversea,
+        &device_id,
+        &creds.stoken,
+        &creds.mid,
+        &creds.aid,
+        4,
+        base_override,
+    );
+    let ct = ct.ok_or_else(|| format!("换取 cookie_token 失败：{reason}"))?;
+    let (lt, _) = exchange_token_at(
+        &client,
+        is_oversea,
+        &device_id,
+        &creds.stoken,
+        &creds.mid,
+        &creds.aid,
+        2,
+        base_override,
+    );
+    let base = build_full_cookie(
+        &creds.aid,
+        &creds.mid,
+        &creds.stoken,
+        Some(&ct),
+        lt.as_deref(),
+    );
+    Ok(merge_refreshed_cookie(base, cookie, lt.is_some()))
+}
+
+/// 在换出的新 Cookie 后追加原 Cookie 中未被替换的字段（如 `DEVICEFP`、`login_uid`）。
+/// `replaced_ltoken` 为真时原 `ltoken` 相关字段一并被新值取代，否则保留原值。
+fn merge_refreshed_cookie(base: String, original: &str, replaced_ltoken: bool) -> String {
+    let mut out = base;
+    for item in original.split([';', '\r', '\n']) {
+        let item = item.trim();
+        let key = item.split_once('=').map_or("", |(k, _)| k.trim());
+        let replaced = match key {
+            "cookie_token" | "cookie_token_v2" | "account_id" | "account_id_v2"
+            | "account_mid_v2" | "mid" | "stoken" | "stuid" => true,
+            "ltoken_v2" | "ltoken" | "ltuid" | "ltuid_v2" | "ltmid_v2" => replaced_ltoken,
+            _ => false,
+        };
+        if !item.is_empty() && !replaced {
+            out.push_str("; ");
+            out.push_str(item);
+        }
+    }
+    out
 }
 
 pub fn fetch_bound_roles(

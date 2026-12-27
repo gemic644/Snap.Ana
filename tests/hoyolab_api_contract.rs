@@ -622,6 +622,83 @@ fn qr_exchange_with_base_uses_device_headers_and_builds_correct_cookie() {
 }
 
 #[test]
+fn refresh_cookie_token_replaces_tokens_and_keeps_unrelated_fields() {
+    use snap_ana::qrcode_login::refresh_cookie_token_with_base;
+    let srv = MockHttpServer::start(|req| {
+        let body: serde_json::Value =
+            serde_json::from_slice(&req.body).unwrap_or(serde_json::Value::Null);
+        match body["dst_token_type"].as_i64() {
+            Some(4) => MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": {
+                    "token": { "token": "v2_ct_new", "token_type": 4 },
+                    "user_info": { "aid": "10001", "mid": "mid-a" }
+                }
+            })),
+            Some(2) => MockResponse::json(&json!({
+                "retcode": 0, "message": "OK",
+                "data": {
+                    "token": { "token": "v2_lt_new", "token_type": 2 },
+                    "user_info": { "aid": "10001", "mid": "mid-a" }
+                }
+            })),
+            _ => MockResponse::json(&json!({ "retcode": -1, "message": "bad dst", "data": null })),
+        }
+    });
+
+    let cookie = "cookie_token_v2=v2_ct_old; ltoken_v2=v2_lt_old; account_id_v2=10001; \
+                  account_mid_v2=mid-a; stoken=st-a; stuid=10001; DEVICEFP=fp-abc; \
+                  login_uid=123456789";
+    let refreshed = refresh_cookie_token_with_base(cookie, false, Some(&srv.base_url))
+        .expect("refresh must succeed against the mock passport");
+
+    // 旧 token 被新值取代；stoken 与无关字段原样保留
+    assert!(refreshed.contains("cookie_token_v2=v2_ct_new"));
+    assert!(!refreshed.contains("v2_ct_old"));
+    assert!(refreshed.contains("ltoken_v2=v2_lt_new"));
+    assert!(!refreshed.contains("v2_lt_old"));
+    assert!(refreshed.contains("stoken=st-a"));
+    assert!(refreshed.contains("stuid=10001"));
+    assert!(refreshed.contains("DEVICEFP=fp-abc"));
+    assert!(refreshed.contains("login_uid=123456789"));
+
+    // 请求体携带 Cookie 中的 stoken / mid，并带 Passport 盐的 DS 签名
+    let reqs = srv.snapshot_requests();
+    assert_eq!(reqs.len(), 2);
+    for r in &reqs {
+        assert_eq!(r.header("x-rpc-client_type"), Some("2"));
+        let sent_body = String::from_utf8(r.body.clone()).unwrap();
+        assert!(sent_body.contains("\"token\":\"st-a\""), "{sent_body}");
+        assert!(sent_body.contains("\"mid\":\"mid-a\""), "{sent_body}");
+        verify_ds_v2_header(
+            r.header("DS").expect("refresh DS required"),
+            "JwYDpKvLj6MrMqqYU6jTKF17KNO2PXoS",
+            &sent_body,
+            "",
+        );
+    }
+
+    // 不含 stoken 的 Cookie 在发请求前就被拒绝
+    let before = srv.request_count();
+    let err = refresh_cookie_token_with_base(
+        "cookie_token_v2=x; account_id_v2=1",
+        false,
+        Some(&srv.base_url),
+    )
+    .unwrap_err();
+    assert!(err.contains("stoken"), "{err}");
+    assert_eq!(srv.request_count(), before);
+
+    // 兑换失败时返回原因；指定了自定义端点时不回退真实外网
+    let down = MockHttpServer::start(|_| {
+        MockResponse::json(&json!({ "retcode": -100, "message": "expired", "data": null }))
+    });
+    let err = refresh_cookie_token_with_base(cookie, false, Some(&down.base_url)).unwrap_err();
+    assert!(err.contains("换取 cookie_token 失败"), "{err}");
+    assert_eq!(down.request_count(), 1);
+}
+
+#[test]
 fn ds_v1_format_and_random_components_follow_spec() {
     let ds = compute_ds_v1("8fb73233f73e200aa1f818b5705d4442", 1700000000, "abc123");
     let parts: Vec<&str> = ds.split(',').collect();
