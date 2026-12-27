@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use cpui::{Color, FileDialog, Font, IconName, Sizing, Ui};
 
 use super::page_home::fmt_f1;
-use super::{GachaTab, HutaoApp};
+use super::{scroll_gutter, GachaTab, HutaoApp};
 use crate::gacha::GachaQuery;
 use crate::metadata::MetadataStore;
 use crate::models::{GachaItem, Quality, QUERY_TYPES};
@@ -111,7 +111,7 @@ impl HutaoApp {
             }
         }
 
-        ui.scroll().fill().p(16).gap(12).children(|ui| {
+        scroll_gutter(ui).fill().p(16).gap(12).children(|ui| {
             // ── 顶栏：UID 下拉 + 标签 + 刷新 / 颂愿 / 导入导出（窄屏收进「…」）────
             ui.card().w_fill().children(|ui| {
                 let actions_expanded = toolbar_actions_fit(ui);

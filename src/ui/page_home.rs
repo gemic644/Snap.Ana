@@ -12,7 +12,7 @@ use chrono::{Datelike, Local, NaiveDate, Weekday};
 use cpui::{Color, IconName, Sizing, Ui};
 
 use super::assets::{icon_source, material_icon_url, nav_img, quality_icon, remote_image};
-use super::{HutaoApp, Page};
+use super::{scroll_gutter, HutaoApp, Page};
 use crate::game_record::{ActCalendarData, ActCardPool, ActEntry, ActRewardItem};
 
 /// 原版 `MaterialIds.cs` 的每日轮换表（取每组最高稀有度材料 ID）。
@@ -110,7 +110,7 @@ impl HutaoApp {
                 .as_ref()
                 .is_some_and(|p| p.stats_unavailable);
 
-        ui.scroll().fill().p(16).gap(14).bg(bg).children(|ui| {
+        scroll_gutter(ui).fill().p(16).gap(14).bg(bg).children(|ui| {
             // ── 1. 欢迎横幅（原版 GreetingText） ──
             ui.row()
                 .w_fill()

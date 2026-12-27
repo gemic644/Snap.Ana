@@ -1,7 +1,7 @@
 use cpui::{Color, IconName, Ui};
 
 use super::page_home::kv_row;
-use super::{resin_color, HutaoApp};
+use super::{resin_color, scroll_gutter, HutaoApp};
 use crate::dailynote::{format_duration, DailyNote};
 
 impl HutaoApp {
@@ -10,7 +10,7 @@ impl HutaoApp {
         let mut add_clicked = false;
         let mut demo_clicked = false;
 
-        ui.scroll().fill().p(16).gap(12).children(|ui| {
+        scroll_gutter(ui).fill().p(16).gap(12).children(|ui| {
             // ── 顶部工具栏（原版 2.0.2.0：右对齐）─────────────────
             ui.card().w_fill().children(|ui| {
                 ui.row().w_fill().justify_end().items_center().gap(8).children(|ui| {

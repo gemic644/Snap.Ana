@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use cpui::{Color, FileDialog, IconName, Sizing, Style, Ui};
 
-use super::{HutaoApp, Page};
+use super::{scroll_gutter, HutaoApp, Page};
 use crate::injector;
 use crate::launcher::version::{infer_installed_version, RemoteVersionState};
 use crate::launcher::{
@@ -685,7 +685,7 @@ impl HutaoApp {
             unavailable_reason(&self.remote_versions, "暂无预下载")
         };
 
-        ui.scroll().fill().px(16).pt(14).pb(20).gap(12).children(|ui| {
+        scroll_gutter(ui).fill().px(16).pt(14).pb(20).gap(12).children(|ui| {
             // ── 第一行：本地版本卡 + 服务器 / 登录 / 快捷方式 ──
             ui.row().w_fill().items_start().gap(14).children(|ui| {
                 ui.card()
@@ -1352,7 +1352,7 @@ impl HutaoApp {
     // 标签 1：自定义启动
     // ════════════════════════════════════════════════════════════════════
     fn render_custom_start(&mut self, ui: &mut Ui<'_>, act: &mut LaunchActions) {
-        ui.scroll()
+        scroll_gutter(ui)
             .fill()
             .px(16)
             .pt(14)
@@ -1590,7 +1590,7 @@ impl HutaoApp {
         let island_on = opt.enabled;
         let mut confirm_fast_skip = false;
 
-        ui.scroll().fill().px(16).pt(14).pb(20).gap(12).children(|ui| {
+        scroll_gutter(ui).fill().px(16).pt(14).pb(20).gap(12).children(|ui| {
             ui.card().w_fill().p(0).gap(0).children(|ui| {
                 // ── 顶部「注入」开关头 ──
                 ui.row().w_fill().items_center().gap(12).px(16).py(10).children(|ui| {

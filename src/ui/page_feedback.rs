@@ -6,7 +6,7 @@ use cpui::{IconName, Ui};
 use crate::feedback::{self, FeedbackCategory};
 use crate::logger;
 
-use super::{HutaoApp, NavKey};
+use super::{scroll_gutter, HutaoApp, NavKey};
 
 const REPO_ISSUES: &str = feedback::ISSUES_LIST_URL;
 
@@ -126,7 +126,7 @@ impl HutaoApp {
                 .min_w(0)
                 .h_fill()
                 .children(|ui| {
-                    ui.scroll().fill().gap(12).children(|ui| {
+                    scroll_gutter(ui).fill().gap(12).children(|ui| {
                         self.render_issue_composer(ui);
 
                         ui.column().w_fill().gap(8).pt(4).children(|ui| {
@@ -193,7 +193,7 @@ impl HutaoApp {
 
             // ── 右列：客户端信息与日志、常用链接、功能指南 ───────────────
             ui.column().w(420).h_fill().min_w(0).children(|ui| {
-                ui.scroll().fill().gap(12).children(|ui| {
+                scroll_gutter(ui).fill().gap(12).children(|ui| {
                     self.render_feedback_client_card(ui);
                     self.render_feedback_log_card(ui);
                     self.render_feedback_links_card(ui);
