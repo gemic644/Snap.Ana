@@ -1,7 +1,8 @@
 //! 启动游戏页（胡桃三标签布局）真实 UI 交互与持久化测试：
 //! 覆盖「游戏选项 / 自定义启动 / 注入选项」三标签切换、参数行右侧开关与命令行同步、
 //! 「注入」总开关联动三列网格开关、目标帧率输入、视野热开关联动迷雾开关、快捷分辨率下拉、
-//! 服务器 config.ini 转换、本地版本读取以及延时启动列表持久化。
+//! 服务器 config.ini 转换、本地版本读取、延时启动列表持久化，
+//! 以及「自动化任务」行（开关 / BetterGI 路径展开项 / 联动结果提示）。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,8 +10,10 @@ use std::time::Duration;
 
 use cpui::accesskit::Role;
 use cpui_test::{Harness, Setup};
+use snap_ana::background::TaskEvent;
 use snap_ana::config::AppSettings;
 use snap_ana::injector::{IslandEnvironment, UnlockerOptions};
+use snap_ana::launcher::automation::AutomationOutcome;
 use snap_ana::launcher::{
     build_arguments, convert_game_channel, read_local_game_info, LaunchSchemeKind,
 };
@@ -532,4 +535,160 @@ fn launch_top_banner_toolbar_does_not_overflow_at_minimum_window_size() {
             r.x + r.w
         );
     }
+}
+
+/// 从 SQLite 读回当前落盘的设置，验证「自动化任务」开关与路径确实持久化。
+fn persisted_settings(t: &LaunchHarness) -> AppSettings {
+    let raw =
+        t.h.app
+            .db
+            .get_kv("app_settings_v1")
+            .unwrap()
+            .expect("app_settings_v1 must be persisted");
+    serde_json::from_str(&raw).unwrap()
+}
+
+#[test]
+fn automation_row_toggle_expand_pick_path_and_persist() {
+    let mut t = LaunchHarness::with_settings(AppSettings::default());
+    t.h.click(Role::Link, "启动游戏");
+    t.settle();
+
+    // 默认关闭且收起：行存在，展开项不可见
+    assert!(t.h.find(Role::Label, "自动化任务").is_some());
+    assert!(!t.h.app.settings.automation.enabled);
+    assert!(!t.h.app.launch_automation_expanded);
+    assert!(t.h.find(Role::TextInput, "BetterGI 路径").is_none());
+
+    // 开关打开并落库
+    t.h.click(Role::Switch, "自动化任务");
+    t.settle();
+    assert!(t.h.app.settings.automation.enabled);
+    assert!(persisted_settings(&t).automation.enabled);
+
+    // 展开后出现「BetterGI 路径」输入框，开关开启时可用
+    t.h.click(Role::Button, "展开或收起自动化任务");
+    t.settle();
+    assert!(t.h.app.launch_automation_expanded);
+    assert!(
+        !t.h.get(Role::TextInput, "BetterGI 路径").node.is_disabled(),
+        "开关开启时路径输入框应可用"
+    );
+
+    // 手动输入路径即时落库
+    t.h.click(Role::TextInput, "BetterGI 路径");
+    t.settle();
+    t.h.type_text(r"D:\BetterGI\BetterGI.exe");
+    t.settle();
+    assert_eq!(
+        t.h.app.settings.automation.bettergi_path,
+        r"D:\BetterGI\BetterGI.exe"
+    );
+    assert_eq!(
+        persisted_settings(&t).automation.bettergi_path,
+        r"D:\BetterGI\BetterGI.exe"
+    );
+
+    // 关闭开关：展开项变为不可用，路径保留
+    t.h.click(Role::Switch, "自动化任务");
+    t.settle();
+    assert!(!t.h.app.settings.automation.enabled);
+    assert!(!persisted_settings(&t).automation.enabled);
+    assert!(
+        t.h.get(Role::TextInput, "BetterGI 路径").node.is_disabled(),
+        "开关关闭时展开项应不可用"
+    );
+    assert!(
+        t.h.get(Role::Button, "选择 BetterGI 可执行文件")
+            .node
+            .is_disabled(),
+        "开关关闭时浏览按钮应不可用"
+    );
+    assert_eq!(
+        t.h.app.settings.automation.bettergi_path,
+        r"D:\BetterGI\BetterGI.exe"
+    );
+
+    // 重新打开后浏览选中的路径覆盖手输值并提示已保存（放在最后：提示出现后不再有点击）
+    t.h.click(Role::Switch, "自动化任务");
+    t.settle();
+    let picked = PathBuf::from(r"E:\Program Files\BetterGI\BetterGI.exe");
+    let out = t.h.click(Role::Button, "选择 BetterGI 可执行文件");
+    let (dialog_id, _) = out
+        .file_dialog
+        .or_else(|| t.h.advance(Duration::from_millis(50)).file_dialog)
+        .expect("点击浏览按钮必须打开文件对话框");
+    t.h.ctx.input.file_dialog = Some((dialog_id, vec![picked.clone()]));
+    t.settle();
+    let picked_text = picked.display().to_string();
+    assert_eq!(t.h.app.settings.automation.bettergi_path, picked_text);
+    assert_eq!(persisted_settings(&t).automation.bettergi_path, picked_text);
+    assert!(
+        t.h.all(Role::Status)
+            .iter()
+            .any(|s| s.node.label() == Some("BetterGI 路径已保存")),
+        "选择路径后应提示已保存"
+    );
+}
+
+#[test]
+fn automation_row_sits_above_playtime_and_shortcut_rows() {
+    let mut t = LaunchHarness::with_settings(AppSettings::default());
+    t.h.click(Role::Link, "启动游戏");
+    t.settle();
+
+    // 与原版「联动」区顺序一致：自动化任务 → 时长统计 → 在桌面上创建游戏启动快捷方式
+    let y = |t: &LaunchHarness, name: &str| t.h.get(Role::Label, name).rect().y;
+    let (automation, playtime, shortcut) = (
+        y(&t, "自动化任务"),
+        y(&t, "时长统计"),
+        y(&t, "在桌面上创建游戏启动快捷方式"),
+    );
+    assert!(
+        automation < playtime && playtime < shortcut,
+        "行序应与原版一致：自动化任务({automation}) < 时长统计({playtime}) < 快捷方式({shortcut})"
+    );
+    assert_eq!(
+        t.h.get(Role::Label, "自动化任务").rect().x,
+        t.h.get(Role::Label, "时长统计").rect().x,
+        "自动化任务标题应与同卡片其它行左对齐"
+    );
+}
+
+#[test]
+fn automation_outcome_events_show_original_hutao_messages() {
+    let mut t = LaunchHarness::with_settings(AppSettings::default());
+
+    let has_status = |t: &LaunchHarness, needle: &str| {
+        t.h.all(Role::Status).iter().any(|s| {
+            s.node.label().is_some_and(|l| l.contains(needle))
+                || s.node.description().is_some_and(|d| d.contains(needle))
+        })
+    };
+
+    for (outcome, expected) in [
+        (AutomationOutcome::Started, "BetterGI 已启动"),
+        (
+            AutomationOutcome::ProtocolNotRegistered,
+            "启动协议尚未注册，请确保 BetterGI 已安装并至少运行一次",
+        ),
+        (
+            AutomationOutcome::NoMainWindow,
+            "启动 BetterGI 时遇到问题：未找到游戏主窗口",
+        ),
+        (
+            AutomationOutcome::LaunchFailed("拒绝访问".into()),
+            "启动 BetterGI 失败",
+        ),
+    ] {
+        t.h.app
+            .bridge
+            .inject_event(TaskEvent::AutomationDone(outcome));
+        // 新提示始终是最新的那条，不受 3 条可见上限影响
+        t.h.advance(Duration::from_millis(100));
+        assert!(has_status(&t, expected), "联动结果应提示：{expected}");
+    }
+
+    // 启动失败时附带系统错误描述
+    assert!(has_status(&t, "拒绝访问"));
 }

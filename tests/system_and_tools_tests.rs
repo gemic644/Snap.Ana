@@ -530,3 +530,107 @@ fn device_identity_and_fp_cache_persist_subprocess() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+// ============================================================================
+// 场景 N：「自动化任务」联动接线与旧版设置兼容
+// ============================================================================
+
+/// 旧版本落库的设置没有 `automation` 字段：必须按默认值补齐，而不是整体回退导致用户设置丢失。
+#[test]
+fn legacy_settings_without_automation_field_load_with_defaults() {
+    use snap_ana::config::AppSettings;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = snap_ana::storage::Database::open(&dir.path().join("user.sqlite")).unwrap();
+
+    let mut settings = AppSettings::default();
+    settings.launch.width = 2560;
+    settings.accent_index = 3;
+    let mut legacy = serde_json::to_value(settings).unwrap();
+    legacy
+        .as_object_mut()
+        .expect("设置应序列化为对象")
+        .remove("automation");
+    db.set_kv("app_settings_v1", &legacy.to_string()).unwrap();
+
+    let loaded = AppSettings::load(&db);
+    assert!(!loaded.automation.enabled);
+    assert_eq!(loaded.automation.bettergi_path, "");
+    // 其余字段按原值保留，证明没有整体回退到默认配置
+    assert_eq!(loaded.launch.width, 2560);
+    assert_eq!(loaded.accent_index, 3);
+}
+
+/// 开启「自动化任务」时启动线程必须派生联动，且先回报「游戏已启动」再回报联动结果；
+/// 关闭时不得派生联动线程。
+#[cfg(windows)]
+#[test]
+fn launch_with_automation_reports_game_started_before_automation_outcome() {
+    use std::path::PathBuf;
+
+    use cpui::Waker;
+    use snap_ana::background::{TaskBridge, TaskEvent};
+    use snap_ana::launcher::automation::{AutomationConfig, AutomationOutcome};
+
+    let sys32 = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let cmd_exe = PathBuf::from(sys32).join("System32").join("cmd.exe");
+    assert!(cmd_exe.is_file());
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe_copy = dir.path().join("fake_yuanshen_automation.exe");
+    std::fs::copy(&cmd_exe, &exe_copy).unwrap();
+    let cfg = LaunchConfig {
+        game_exe_path: exe_copy.display().to_string(),
+        arguments_enabled: false,
+        extra_args: "/c exit".into(),
+        ..Default::default()
+    };
+
+    // 1. 开启联动：指定的路径不存在时联动立即返回「协议未注册」，不会等待游戏主窗口
+    let bridge = TaskBridge::new();
+    bridge.start_launch(
+        Waker::new(|| {}),
+        cfg.clone(),
+        String::new(),
+        AutomationConfig {
+            enabled: true,
+            bettergi_path: r"Z:\definitely-missing\BetterGI.exe".into(),
+        },
+    );
+    let mut events = Vec::new();
+    let collected = common::wait_until(Duration::from_secs(10), || {
+        events.extend(bridge.drain());
+        events.len() >= 2
+    });
+    assert!(collected, "应收到启动与联动两个事件，实际：{events:?}");
+    assert!(
+        matches!(events[0], TaskEvent::GameLaunched(Ok(_))),
+        "第一个事件应为游戏已启动：{events:?}"
+    );
+    assert!(
+        matches!(
+            events[1],
+            TaskEvent::AutomationDone(AutomationOutcome::ProtocolNotRegistered)
+        ),
+        "第二个事件应为联动结果：{events:?}"
+    );
+
+    // 2. 关闭联动：只收到启动事件
+    let bridge = TaskBridge::new();
+    bridge.start_launch(
+        Waker::new(|| {}),
+        cfg,
+        String::new(),
+        AutomationConfig::default(),
+    );
+    let mut events = Vec::new();
+    let launched = common::wait_until(Duration::from_secs(10), || {
+        events.extend(bridge.drain());
+        !events.is_empty()
+    });
+    assert!(launched, "应收到游戏已启动事件");
+    std::thread::sleep(Duration::from_millis(300));
+    events.extend(bridge.drain());
+    assert_eq!(events.len(), 1, "关闭联动时不应有额外事件：{events:?}");
+    assert!(matches!(events[0], TaskEvent::GameLaunched(Ok(_))));
+}

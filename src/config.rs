@@ -17,6 +17,9 @@ pub struct AppSettings {
     pub auto_refresh_note_secs: u64,
     #[serde(default)]
     pub unlocker: crate::injector::UnlockerOptions,
+    /// 「自动化任务」联动（游戏启动后拉起 BetterGI），全局开关，不随启动预设切换
+    #[serde(default)]
+    pub automation: crate::launcher::automation::AutomationConfig,
     /// 启动时自动检查更新（默认开启，发现新版本仅提示不静默安装）
     #[serde(default = "default_true")]
     pub auto_check_update: bool,
@@ -38,6 +41,7 @@ impl Default for AppSettings {
             auto_refresh_note: false,
             auto_refresh_note_secs: 180,
             unlocker: crate::injector::UnlockerOptions::default(),
+            automation: crate::launcher::automation::AutomationConfig::default(),
             auto_check_update: true,
         }
     }
