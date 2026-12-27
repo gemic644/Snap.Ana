@@ -17,6 +17,7 @@ mod page_wiki;
 pub mod shots;
 
 use md5::Digest;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -211,7 +212,8 @@ pub struct HutaoApp {
     pub fetch_in_flight: bool,
     pub cancel: CancelFlag,
     pub gacha_search: String,
-    pub gacha_stat_mode: usize,
+    /// 各卡池（按 query_type）的「统计 / 比例」切换状态，独立保存。
+    pub gacha_stat_mode: HashMap<u32, usize>,
     pub gacha_fetch_open: bool,
     pub gacha_menu_open: bool,
     pub five_star_filter: usize,
@@ -439,7 +441,7 @@ impl HutaoApp {
             fetch_in_flight: false,
             cancel: CancelFlag::default(),
             gacha_search: String::new(),
-            gacha_stat_mode: 0,
+            gacha_stat_mode: HashMap::new(),
             gacha_fetch_open: false,
             gacha_menu_open: false,
             five_star_filter: 0,

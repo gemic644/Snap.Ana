@@ -3,6 +3,7 @@
 //! 验证页面导航、标签切换、演示数据落库、搜索过滤和双击修改 UP 状态闭环。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use cpui::accesskit::Role;
 use cpui_test::{Harness, Setup};
@@ -23,7 +24,20 @@ fn isolate_data_dir() {
     });
 }
 
+/// 直接向数据库写入演示祈愿数据（祈愿页已不再提供「演示数据」入口）。
+fn seed_demo_data(h: &mut Harness<HutaoApp>) {
+    let items = snap_ana::demo::sample_gacha_items("123456789");
+    h.app.db.upsert_items(&items).unwrap();
+    h.app.uid_filter = Some("123456789".into());
+    h.app.reload_archives_and_items();
+    h.settle();
+}
+
 fn make_harness(empty_db: bool) -> Harness<HutaoApp> {
+    make_harness_sized(empty_db, 1360.0, 860.0)
+}
+
+fn make_harness_sized(empty_db: bool, width: f32, height: f32) -> Harness<HutaoApp> {
     isolate_data_dir();
     let dir = tempfile::tempdir().unwrap();
     // 使用持久化路径由 app 自己持有 Database 连接，tempdir 在测试函数生命周期内销毁前句柄已释放
@@ -34,14 +48,12 @@ fn make_harness(empty_db: bool) -> Harness<HutaoApp> {
     settings.uid_input = "123456789".into();
     let mut app = HutaoApp::new(db, settings);
     app.offline_mode = true;
-    let mut h = Harness::with(Setup::new().size(1360.0, 860.0), app);
+    let mut h = Harness::with(Setup::new().size(width, height), app);
     h.settle();
     if !empty_db {
-        // 通过真实点击“演示数据”按钮来填充数据
         h.click(Role::Link, "祈愿记录");
         h.settle();
-        h.click(Role::Button, "演示数据");
-        h.settle();
+        seed_demo_data(&mut h);
     }
     h
 }
@@ -68,17 +80,16 @@ fn sidebar_navigation_switches_all_pages() {
 }
 
 #[test]
-fn demo_data_button_persists_and_tabs_switch() {
+fn demo_data_seed_and_tabs_switch() {
     let mut h = make_harness(true);
     h.click(Role::Link, "祈愿记录");
     h.settle();
     assert!(h.app.items.is_empty(), "empty database starts with 0 items");
 
-    h.click(Role::Button, "演示数据");
-    h.settle();
+    seed_demo_data(&mut h);
     assert!(
         !h.app.items.is_empty(),
-        "clicking demo button inserts rows into SQLite"
+        "seeding demo items inserts rows into SQLite"
     );
     assert!(h.app.summaries[0].total_pulls > 0);
     assert!(h.app.summaries[0].total_five > 0);
@@ -108,8 +119,7 @@ fn gacha_history_and_timer_tabs_render() {
     let mut h = make_harness(true);
     h.click(Role::Link, "祈愿记录");
     h.settle();
-    h.click(Role::Button, "演示数据");
-    h.settle();
+    seed_demo_data(&mut h);
     h.click(Role::Tab, "历史");
     h.settle();
     assert_eq!(h.app.gacha_tab, GachaTab::History);
@@ -545,4 +555,136 @@ fn gacha_cloud_removed_and_direct_fetch_panel_has_no_link_requirement() {
         "没有账号且没有游戏路径时不应开始抓取"
     );
     assert!(h.app.gacha_url_input.trim().is_empty());
+}
+
+#[test]
+fn gacha_fetch_panel_collapses_to_bar_and_reopens() {
+    let mut h = make_harness(true);
+    h.click(Role::Link, "祈愿记录");
+    h.settle();
+
+    // 点击「刷新」展开在线抓取面板
+    h.click(Role::Button, "刷新");
+    h.settle();
+    assert!(h.app.gacha_fetch_open, "刷新应展开在线抓取面板");
+    assert!(h.find(Role::Button, "收起").is_some());
+
+    // 收起后仍保留折叠条与「展开」按钮，不会彻底消失
+    h.click(Role::Button, "收起");
+    h.settle();
+    assert!(!h.app.gacha_fetch_open);
+    assert!(h.find(Role::Button, "收起").is_none());
+    let expand = h.find(Role::Button, "展开").expect("收起后应保留展开按钮");
+    h.click_at(expand.center());
+    h.settle();
+    assert!(h.app.gacha_fetch_open, "点击展开应恢复面板");
+    assert!(h.find(Role::Button, "收起").is_some());
+
+    // 顶栏「刷新」同样可以收起与再次展开
+    h.click(Role::Button, "刷新");
+    h.settle();
+    assert!(!h.app.gacha_fetch_open);
+    h.click(Role::Button, "刷新");
+    h.settle();
+    assert!(h.app.gacha_fetch_open, "收起后刷新按钮应能重新展开面板");
+}
+
+#[test]
+fn gacha_overview_stat_mode_switches_per_banner() {
+    let mut h = make_harness(false);
+    h.click(Role::Link, "祈愿记录");
+    h.settle();
+
+    // 三个卡池卡片各自有「比例」按钮，按 x 坐标从左到右对应 301 / 302 / 200
+    let ratio_buttons = |h: &Harness<HutaoApp>| -> Vec<(f32, f32)> {
+        let mut v: Vec<(f32, f32)> = h
+            .all(Role::Button)
+            .iter()
+            .filter(|b| b.name() == Some("比例"))
+            .map(|b| b.center())
+            .collect();
+        v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        v
+    };
+    let buttons = ratio_buttons(&h);
+    assert!(
+        buttons.len() >= 3,
+        "总览应显示三张卡池卡片各自的「比例」按钮，实际 {}",
+        buttons.len()
+    );
+
+    // 只切换第一个卡池（角色活动祈愿）为「比例」，其余卡池保持「统计」
+    h.click_at(buttons[0]);
+    h.settle();
+    assert_eq!(h.app.gacha_stat_mode.get(&301).copied(), Some(1));
+    assert_eq!(h.app.gacha_stat_mode.get(&302).copied().unwrap_or(0), 0);
+    assert_eq!(h.app.gacha_stat_mode.get(&200).copied().unwrap_or(0), 0);
+
+    // 再切换第二个卡池（武器活动祈愿）为「比例」，第一个卡池保持独立状态
+    let buttons = ratio_buttons(&h);
+    h.click_at(buttons[1]);
+    h.settle();
+    assert_eq!(h.app.gacha_stat_mode.get(&301).copied(), Some(1));
+    assert_eq!(h.app.gacha_stat_mode.get(&302).copied(), Some(1));
+    assert_eq!(h.app.gacha_stat_mode.get(&200).copied().unwrap_or(0), 0);
+
+    // 切回第一个卡池的「统计」，不影响第二个卡池
+    let stats_buttons: Vec<(f32, f32)> = {
+        let mut v: Vec<(f32, f32)> = h
+            .all(Role::Button)
+            .iter()
+            .filter(|b| b.name() == Some("统计"))
+            .map(|b| b.center())
+            .collect();
+        v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        v
+    };
+    h.click_at(stats_buttons[0]);
+    h.settle();
+    assert_eq!(h.app.gacha_stat_mode.get(&301).copied(), Some(0));
+    assert_eq!(h.app.gacha_stat_mode.get(&302).copied(), Some(1));
+}
+
+#[test]
+fn gacha_toolbar_actions_flat_when_fit_and_more_menu_when_narrow() {
+    // 宽屏：一屏放得下所有操作，直接平铺「导入 / 导出」按钮，不出现「…」菜单
+    let mut wide = make_harness_sized(false, 1700.0, 1000.0);
+    wide.click(Role::Link, "祈愿记录");
+    wide.settle();
+    for label in ["导入 UIGF", "导出 UIGF v4", "导出 CSV"] {
+        assert!(
+            wide.find(Role::Button, label).is_some(),
+            "宽屏应直接显示 {label} 按钮"
+        );
+    }
+    assert!(
+        wide.find(Role::Button, "…").is_none(),
+        "宽屏放得下时不需要「…」菜单"
+    );
+
+    // 窄屏：放不下时收进「…」菜单，且菜单里不再有「演示数据」
+    let mut narrow = make_harness_sized(false, 1000.0, 800.0);
+    narrow.click(Role::Link, "祈愿记录");
+    narrow.settle();
+    assert!(
+        narrow.find(Role::Button, "导入 UIGF").is_none(),
+        "窄屏应把导入按钮收进菜单"
+    );
+    narrow.click(Role::Button, "…");
+    narrow.advance(Duration::from_millis(400));
+    let items: Vec<String> = narrow
+        .all(Role::MenuItem)
+        .into_iter()
+        .filter_map(|m| m.name().map(str::to_string))
+        .collect();
+    for label in ["导入 UIGF", "导出 UIGF v4", "导出 CSV"] {
+        assert!(
+            items.iter().any(|i| i == label),
+            "窄屏「…」菜单应包含 {label}: {items:?}"
+        );
+    }
+    assert!(
+        !items.iter().any(|i| i == "演示数据"),
+        "「…」菜单不应再有演示数据入口: {items:?}"
+    );
 }

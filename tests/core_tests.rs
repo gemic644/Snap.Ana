@@ -381,3 +381,13 @@ fn demo_stats_and_prediction_are_consistent() {
         );
     }
 }
+
+#[test]
+fn avatar_icon_url_prefers_enka_cdn() {
+    let meta = snap_ana::metadata::MetadataStore::get();
+    let url = meta
+        .avatar_icon_url(10000149)
+        .expect("安娜丝塔夏应有头像 URL");
+    assert_eq!(url, "https://enka.network/ui/UI_AvatarIcon_Anastasya.png");
+    assert!(url.starts_with("https://enka.network/ui/"));
+}

@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use cpui::{Color, FileDialog, IconName, Sizing, Ui};
+use cpui::{Color, FileDialog, Font, IconName, Sizing, Ui};
 
 use super::page_home::fmt_f1;
 use super::{GachaTab, HutaoApp};
@@ -14,11 +14,13 @@ use crate::gacha::GachaQuery;
 use crate::metadata::MetadataStore;
 use crate::models::{GachaItem, Quality, QUERY_TYPES};
 
-fn item_icon_url(item_id: u32) -> String {
+fn item_icon_url(item_id: u32, name: &str) -> String {
     let meta = MetadataStore::get();
     if let Some(a) = meta.avatar_by_id(item_id) {
         if let Some(url) = meta.avatar_icon_url(item_id) {
-            return url;
+            if !url.is_empty() {
+                return url;
+            }
         }
         if !a.icon_url.is_empty() {
             return a.icon_url.clone();
@@ -27,11 +29,55 @@ fn item_icon_url(item_id: u32) -> String {
     if let Some(w) = meta.weapon_by_id(item_id) {
         return w.icon_url();
     }
+    // 历史数据 / 导入数据 / 演示数据的 item_id 可能为 0 或缺失，退回按名称匹配元数据
+    if let Some(a) = meta.avatar_by_name(name) {
+        if let Some(url) = meta.avatar_icon_url(a.id) {
+            if !url.is_empty() {
+                return url;
+            }
+        }
+        if !a.icon_url.is_empty() {
+            return a.icon_url.clone();
+        }
+    }
+    if let Some(w) = meta.weapon_by_name(name) {
+        return w.icon_url();
+    }
     String::new()
 }
 
 fn is_character(it: &GachaItem) -> bool {
     !it.is_weapon()
+}
+
+/// 顶栏「导入 / 导出」操作能否在当前宽度下与 UID 下拉、标签栏等排在同一行；
+/// 放得下就直接平铺按钮，放不下才折叠进「…」菜单。
+fn toolbar_actions_fit(ui: &mut Ui<'_>) -> bool {
+    let available = ui.available_width();
+    let t = ui.theme();
+    let fonts = ui.font_system();
+    let small_px = t.spacing * 1.25;
+    let small_font = Font::ui(t.font_size_sm);
+    let text_w = |label: &str, font: Font| fonts.measure(font, label).ceil();
+    let plain_btn = |label: &str| text_w(label, small_font) + small_px * 2.0;
+    let icon_size = t.font_size_sm + 2.0;
+    let icon_gap = t.spacing * 0.75;
+    let icon_btn = |label: &str| plain_btn(label) + icon_size + icon_gap;
+    let tab_font = Font::ui(t.font_size);
+    let tab_px = t.spacing * 1.5;
+    let tabs = ["总览", "历史", "角色", "武器", "计时", "全球祈愿统计"]
+        .iter()
+        .map(|label| text_w(label, tab_font) + tab_px * 2.0)
+        .sum::<f32>()
+        + 4.0 * 5.0;
+    let actions = ["导入 UIGF", "导出 UIGF v4", "导出 CSV"]
+        .iter()
+        .map(|label| plain_btn(label))
+        .sum::<f32>()
+        + 10.0 * 2.0;
+    // 元素：UID 下拉(160) + 标签栏 + 刷新 + 颂愿 + 3 个操作按钮，共 6 个 10px 间隙
+    let needed = 160.0 + tabs + icon_btn("刷新") + icon_btn("颂愿") + actions + 10.0 * 6.0;
+    needed <= available
 }
 
 impl HutaoApp {
@@ -66,8 +112,9 @@ impl HutaoApp {
         }
 
         ui.scroll().fill().p(16).gap(12).children(|ui| {
-            // ── 顶栏：UID 下拉 + 标签 + 刷新 / 颂愿 / 演示数据 / … ────
+            // ── 顶栏：UID 下拉 + 标签 + 刷新 / 颂愿 / 导入导出（窄屏收进「…」）────
             ui.card().w_fill().children(|ui| {
+                let actions_expanded = toolbar_actions_fit(ui);
                 ui.flow().w_fill().items_center().gap(10).children(|ui| {
                     let mut options: Vec<(Option<String>, String)> =
                         vec![(None, "全部 UID".to_string())];
@@ -101,6 +148,7 @@ impl HutaoApp {
                         .outline()
                         .small()
                         .icon(IconName::Refresh)
+                        .tooltip("展开 / 收起在线抓取面板")
                         .clicked()
                     {
                         self.gacha_fetch_open = !self.gacha_fetch_open;
@@ -114,45 +162,44 @@ impl HutaoApp {
                     {
                         ui.toast("颂愿（千星奇域）记录同步当前版本未接入").warning();
                     }
-                    if ui
-                        .button("演示数据")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Sparkle)
-                        .clicked()
-                    {
-                        self.load_demo_gacha(ui);
-                    }
-                    let more = ui
-                        .button("…")
-                        .outline()
-                        .small()
-                        .tooltip("更多操作")
-                        .response();
-                    // 弹出菜单的开闭完全由 CPUI popover 自身状态管理（点击触发器自动开关、点击外部/Esc 自动关闭），
-                    // 不再叠加手动维护的 gacha_menu_open 布尔值，避免双状态失步导致「第一次点击菜单没反应」。
-                    ui.popover(&more).children(|ui| {
-                        if ui.menu_item("导入 UIGF").clicked() {
+                    if actions_expanded {
+                        if ui.button("导入 UIGF").outline().small().clicked() {
                             do_import_dialog = true;
-                            ui.close_popover();
                         }
-                        if ui.menu_item("导出 UIGF v4").clicked() {
+                        if ui.button("导出 UIGF v4").outline().small().clicked() {
                             do_export_dialog = true;
-                            ui.close_popover();
                         }
-                        if ui.menu_item("导出 CSV").clicked() {
+                        if ui.button("导出 CSV").outline().small().clicked() {
                             do_csv_dialog = true;
-                            ui.close_popover();
                         }
-                        if ui.menu_item("演示数据").clicked() {
-                            self.load_demo_gacha(ui);
-                            ui.close_popover();
-                        }
-                    });
+                    } else {
+                        let more = ui
+                            .button("…")
+                            .outline()
+                            .small()
+                            .tooltip("更多操作")
+                            .response();
+                        // 弹出菜单的开闭完全由 CPUI popover 自身状态管理（点击触发器自动开关、点击外部/Esc 自动关闭），
+                        // 不再叠加手动维护的 gacha_menu_open 布尔值，避免双状态失步导致「第一次点击菜单没反应」。
+                        ui.popover(&more).children(|ui| {
+                            if ui.menu_item("导入 UIGF").clicked() {
+                                do_import_dialog = true;
+                                ui.close_popover();
+                            }
+                            if ui.menu_item("导出 UIGF v4").clicked() {
+                                do_export_dialog = true;
+                                ui.close_popover();
+                            }
+                            if ui.menu_item("导出 CSV").clicked() {
+                                do_csv_dialog = true;
+                                ui.close_popover();
+                            }
+                        });
+                    }
                 });
             });
 
-            // ── 在线抓取面板（点击「刷新」展开）────────────────────
+            // ── 在线抓取面板（点击「刷新」或「展开」展开）──────────
             if self.gacha_fetch_open {
                 let border_c = ui.theme().border;
                 ui.card().w_fill().children(|ui| {
@@ -249,6 +296,18 @@ impl HutaoApp {
                             ui.progress(pct.max(0.05)).w_fill();
                         }
                         let _ = border_c;
+                    });
+                });
+            } else {
+                // 收起后保留折叠条，避免面板彻底消失后找不到重新展开的入口
+                ui.card().w_fill().children(|ui| {
+                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        ui.text("在线抓取祈愿记录").font_semibold();
+                        ui.text("已收起").text_sm().muted();
+                        ui.spacer();
+                        if ui.button("展开").ghost().small().clicked() {
+                            self.gacha_fetch_open = true;
+                        }
                     });
                 });
             }
@@ -412,7 +471,6 @@ impl HutaoApp {
         }
 
         let summaries = self.summaries.clone();
-        let stat_mode = self.gacha_stat_mode;
         ui.grid(360.0)
             .w_fill()
             .gap(12)
@@ -425,6 +483,11 @@ impl HutaoApp {
                     let border_c = ui.theme().border;
                     let surf = ui.theme().surface;
                     let muted_bg = ui.theme().muted;
+                    let stat_mode = self
+                        .gacha_stat_mode
+                        .get(&s.query_type)
+                        .copied()
+                        .unwrap_or(0);
                     ui.column()
                         .w_fill()
                         .p(12)
@@ -489,7 +552,7 @@ impl HutaoApp {
                                 })
                                 .clicked()
                                 {
-                                    self.gacha_stat_mode = 0;
+                                    self.gacha_stat_mode.insert(s.query_type, 0);
                                 }
                                 let b1 = ui.button("比例").small();
                                 if (if stat_mode == 1 {
@@ -499,7 +562,7 @@ impl HutaoApp {
                                 })
                                 .clicked()
                                 {
-                                    self.gacha_stat_mode = 1;
+                                    self.gacha_stat_mode.insert(s.query_type, 1);
                                 }
                             });
                             // 统计格
@@ -544,7 +607,7 @@ impl HutaoApp {
                                 ui.flow().w_fill().gap_x(6).gap_y(6).children(|ui| {
                                     for rec in s.five_stars.iter().rev().take(24) {
                                         ui.column().w(46).gap(2).items_center().children(|ui| {
-                                            let url = item_icon_url(rec.item_id);
+                                            let url = item_icon_url(rec.item_id, &rec.name);
                                             let muted = ui.theme().muted;
                                             ui.column()
                                                 .w(42)
@@ -666,7 +729,7 @@ impl HutaoApp {
                             ui.flow().w_fill().gap_x(6).gap_y(6).mt(4).children(|ui| {
                                 for (id, name, n) in counts {
                                     ui.column().w(52).gap(2).items_center().children(|ui| {
-                                        let url = item_icon_url(id);
+                                        let url = item_icon_url(id, &name);
                                         let muted = ui.theme().muted;
                                         ui.column()
                                             .w(46)
@@ -746,7 +809,7 @@ impl HutaoApp {
                 ui.flow().w_fill().gap_x(8).gap_y(8).mt(6).children(|ui| {
                     for (id, name, n) in rows {
                         ui.column().w(64).gap(3).items_center().children(|ui| {
-                            let url = item_icon_url(id);
+                            let url = item_icon_url(id, &name);
                             let muted = ui.theme().muted;
                             ui.column()
                                 .w(56)
@@ -848,7 +911,7 @@ impl HutaoApp {
                                     .gap(8)
                                     .py(3)
                                     .children(|ui| {
-                                        let url = item_icon_url(id);
+                                        let url = item_icon_url(id, &name);
                                         ui.column()
                                             .w(40)
                                             .h(40)
@@ -894,5 +957,33 @@ impl HutaoApp {
                         .muted();
                 });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_icon_url_resolves_by_id_and_falls_back_to_name() {
+        // 正常 item_id：角色 / 武器都走 enka CDN
+        assert_eq!(
+            item_icon_url(10000046, "胡桃"),
+            "https://enka.network/ui/UI_AvatarIcon_Hutao.png"
+        );
+        assert_eq!(
+            item_icon_url(13501, "护摩之杖"),
+            "https://enka.network/ui/UI_EquipIcon_Pole_Homa.png"
+        );
+        // 演示 / 导入 / 历史数据的 item_id 可能为 0，按名称兜底解析图标
+        assert_eq!(
+            item_icon_url(0, "胡桃"),
+            "https://enka.network/ui/UI_AvatarIcon_Hutao.png"
+        );
+        assert_eq!(
+            item_icon_url(0, "护摩之杖"),
+            "https://enka.network/ui/UI_EquipIcon_Pole_Homa.png"
+        );
+        assert_eq!(item_icon_url(0, "不存在的物品"), "");
     }
 }

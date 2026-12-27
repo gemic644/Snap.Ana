@@ -166,24 +166,22 @@ fn gacha_export_clear_confirm_and_uigf_import_restores_records() {
     let temp_dir = tempfile::tempdir().unwrap();
 
     t.navigate("祈愿记录");
-    t.h.click(Role::Button, "演示数据");
+    let demo_items = snap_ana::demo::sample_gacha_items("123456789");
+    t.h.app.db.upsert_items(&demo_items).unwrap();
+    t.h.app.uid_filter = Some("123456789".into());
+    t.h.app.reload_archives_and_items();
     t.settle();
-    assert!(!t.h.app.items.is_empty(), "demo button populates items");
+    assert!(!t.h.app.items.is_empty(), "demo items seeded");
     let initial_count = t.h.app.items.len();
 
-    // 1) 通过「…」菜单 ->「导出 UIGF v4」导出到临时文件
-    t.h.click(Role::Button, "…");
-    t.h.advance(Duration::from_millis(400));
-    let menu_item =
-        t.h.find(Role::MenuItem, "导出 UIGF v4")
-            .expect("more menu popover must show 导出 UIGF v4 after animation");
-    let out = t.h.click_at(menu_item.center());
+    // 1) 宽窗口顶栏直接展示「导出 UIGF v4」按钮，点击导出到临时文件
+    let out = t.h.click(Role::Button, "导出 UIGF v4");
     assert!(
         out.file_dialog.is_some(),
         "file dialog requested on release frame: {:?}",
-        t.h.all(Role::MenuItem)
+        t.h.all(Role::Button)
             .iter()
-            .map(|m| m.name())
+            .map(|b| b.name())
             .collect::<Vec<_>>()
     );
     let (dlg_id, _) = out.file_dialog.unwrap();
@@ -216,12 +214,9 @@ fn gacha_export_clear_confirm_and_uigf_import_restores_records() {
     assert_eq!(t.h.app.db.load_items(None).unwrap().len(), 0);
     assert!(t.h.app.items.is_empty());
 
-    // 3) 回祈愿页通过菜单「导入 UIGF」恢复数据
+    // 3) 回祈愿页通过「导入 UIGF」按钮恢复数据
     t.navigate("祈愿记录");
-    t.h.click(Role::Button, "…");
-    t.h.advance(Duration::from_millis(400));
-    let import_item = t.h.find(Role::MenuItem, "导入 UIGF").unwrap();
-    let out = t.h.click_at(import_item.center());
+    let out = t.h.click(Role::Button, "导入 UIGF");
     let (dlg_id, _) = out.file_dialog.expect("导入 UIGF must open file dialog");
     t.h.ctx.input.file_dialog = Some((dlg_id, vec![export_path.clone()]));
     t.h.frame();
