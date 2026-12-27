@@ -44,11 +44,19 @@ fn info_tile(ui: &mut Ui<'_>, label: &str, value: &str) {
 
 impl HutaoApp {
     pub fn render_wiki(&mut self, ui: &mut Ui<'_>) {
-        match self.wiki_tab {
-            1 => self.render_weapon_wiki(ui),
-            4 => self.render_monster_wiki(ui),
-            _ => self.render_avatar_wiki(ui),
-        }
+        // 与启动游戏 / 我的角色页一致：内容区统一留出左右与上下外边距
+        ui.column()
+            .w_fill()
+            .h_fill()
+            .px(16)
+            .pt(12)
+            .pb(16)
+            .gap(14)
+            .children(|ui| match self.wiki_tab {
+                1 => self.render_weapon_wiki(ui),
+                4 => self.render_monster_wiki(ui),
+                _ => self.render_avatar_wiki(ui),
+            });
     }
 
     fn wiki_toolbar(&mut self, ui: &mut Ui<'_>, placeholder: &str) {

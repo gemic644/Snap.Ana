@@ -4,7 +4,7 @@
 //! 右侧深色角色详情卡（头像、名字、星级、等级、角色总分、武器、天赋/圣遗物槽位）、
 //! 「角色属性」折叠卡、主属性推荐四卡、圣遗物评分卡。
 
-use cpui::{Color, IconName, Sizing, Ui};
+use cpui::{Color, IconName, Sizing, Style, Ui};
 
 use super::HutaoApp;
 use crate::reliquary_score::{score_rank, score_with_weights, ReliquaryScoreConfig};
@@ -56,107 +56,111 @@ impl HutaoApp {
         let mut demo_clicked = false;
 
         // ── 顶栏 ──────────────────────────────────────────────────
-        ui.card().w_fill().children(|ui| {
-            ui.flow().w_fill().items_center().gap(8).children(|ui| {
-                // 列表 / 网格切换（当前实现为列表）
-                if ui
-                    .button("")
-                    .ghost()
-                    .small()
-                    .icon(IconName::List)
-                    .tooltip("列表视图")
-                    .clicked()
-                {}
-                if ui
-                    .button("")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Table)
-                    .tooltip("网格视图")
-                    .clicked()
-                {
-                    ui.toast("当前版本使用列表视图").primary();
-                }
-                let mut sort_idx = 0usize;
-                ui.select(
-                    &mut sort_idx,
-                    &[(0usize, "默认顺序"), (1, "等级降序"), (2, "稀有度降序")],
-                )
-                .w(140);
-                let mut attr_idx = 0usize;
-                ui.select(&mut attr_idx, &[(0usize, "米游社推荐属性")])
-                    .w(160);
-                let muted_fg = ui.theme().muted_foreground;
-                ui.icon(IconName::Info).size(16).text_color(muted_fg);
-                ui.text_input(&mut self.char_search)
-                    .placeholder("筛选角色")
-                    .w_fill()
-                    .clearable()
-                    .icon(IconName::Search);
-                if self.char_loading {
-                    super::assets::loading_spinner(ui, 18.0);
-                }
-                if ui
-                    .button("拉取我的角色")
-                    .primary()
-                    .small()
-                    .icon(IconName::Refresh)
-                    .disabled(self.char_loading)
-                    .clicked()
-                {
-                    fetch_clicked = true;
-                }
-                if ui
-                    .button("演示角色")
-                    .outline()
-                    .small()
-                    .icon(IconName::Sparkle)
-                    .disabled(self.char_loading)
-                    .clicked()
-                {
-                    demo_clicked = true;
-                }
-                if ui
-                    .button("导出文本到剪贴板")
-                    .outline()
-                    .small()
-                    .icon(IconName::Copy)
-                    .clicked()
-                {
-                    if let Some(d) = self.current_char_detail() {
-                        let mut text = format!(
-                            "{} Lv.{} {}★\n武器：{} Lv.{} 精炼{}\n圣遗物：{}\n",
-                            d.name,
-                            d.level,
-                            d.rarity,
-                            d.weapon_name,
-                            d.weapon_level,
-                            d.weapon_affix_level,
-                            d.relic_set_name
-                        );
-                        for r in &d.relics {
-                            text.push_str(&format!(
-                                "{} {} {} +{}\n",
-                                slot_label(r.pos),
-                                r.name,
-                                r.main_prop_name,
-                                r.main_prop_value
-                            ));
+        // 外层 px(16).pt(12) 留出与侧边栏和下方内容区一致的外边距（参考启动游戏页）
+        ui.container(Style::default().w_fill().px(16).pt(12).pb(4))
+            .children(|ui| {
+                ui.card().w_fill().children(|ui| {
+                    ui.flow().w_fill().items_center().gap(8).children(|ui| {
+                        // 列表 / 网格切换（当前实现为列表）
+                        if ui
+                            .button("")
+                            .ghost()
+                            .small()
+                            .icon(IconName::List)
+                            .tooltip("列表视图")
+                            .clicked()
+                        {}
+                        if ui
+                            .button("")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Table)
+                            .tooltip("网格视图")
+                            .clicked()
+                        {
+                            ui.toast("当前版本使用列表视图").primary();
                         }
-                        ui.copy_text(text);
-                        ui.toast("角色面板文本已复制到剪贴板").success();
-                    } else {
-                        ui.toast("请先加载角色数据").warning();
-                    }
-                }
-                if ui.button("…").ghost().small().tooltip("更多操作").clicked() {
-                    ui.open_dialog("char-score-tool");
-                }
+                        let mut sort_idx = 0usize;
+                        ui.select(
+                            &mut sort_idx,
+                            &[(0usize, "默认顺序"), (1, "等级降序"), (2, "稀有度降序")],
+                        )
+                        .w(140);
+                        let mut attr_idx = 0usize;
+                        ui.select(&mut attr_idx, &[(0usize, "米游社推荐属性")])
+                            .w(160);
+                        let muted_fg = ui.theme().muted_foreground;
+                        ui.icon(IconName::Info).size(16).text_color(muted_fg);
+                        ui.text_input(&mut self.char_search)
+                            .placeholder("筛选角色")
+                            .w_fill()
+                            .clearable()
+                            .icon(IconName::Search);
+                        if self.char_loading {
+                            super::assets::loading_spinner(ui, 18.0);
+                        }
+                        if ui
+                            .button("拉取我的角色")
+                            .primary()
+                            .small()
+                            .icon(IconName::Refresh)
+                            .disabled(self.char_loading)
+                            .clicked()
+                        {
+                            fetch_clicked = true;
+                        }
+                        if ui
+                            .button("演示角色")
+                            .outline()
+                            .small()
+                            .icon(IconName::Sparkle)
+                            .disabled(self.char_loading)
+                            .clicked()
+                        {
+                            demo_clicked = true;
+                        }
+                        if ui
+                            .button("导出文本到剪贴板")
+                            .outline()
+                            .small()
+                            .icon(IconName::Copy)
+                            .clicked()
+                        {
+                            if let Some(d) = self.current_char_detail() {
+                                let mut text = format!(
+                                    "{} Lv.{} {}★\n武器：{} Lv.{} 精炼{}\n圣遗物：{}\n",
+                                    d.name,
+                                    d.level,
+                                    d.rarity,
+                                    d.weapon_name,
+                                    d.weapon_level,
+                                    d.weapon_affix_level,
+                                    d.relic_set_name
+                                );
+                                for r in &d.relics {
+                                    text.push_str(&format!(
+                                        "{} {} {} +{}\n",
+                                        slot_label(r.pos),
+                                        r.name,
+                                        r.main_prop_name,
+                                        r.main_prop_value
+                                    ));
+                                }
+                                ui.copy_text(text);
+                                ui.toast("角色面板文本已复制到剪贴板").success();
+                            } else {
+                                ui.toast("请先加载角色数据").warning();
+                            }
+                        }
+                        if ui.button("…").ghost().small().tooltip("更多操作").clicked() {
+                            ui.open_dialog("char-score-tool");
+                        }
+                    });
+                });
             });
-        });
 
         // ── 主体：左侧角色列表 + 右侧详情 ──────────────────────────
-        ui.row().w_fill().h_fill().gap(12).children(|ui| {
+        ui.row().w_fill().h_fill().px(16).pt(14).pb(20).gap(12).children(|ui| {
             ui.column().w(240).h_fill().gap(6).children(|ui| {
                 ui.scroll().w_fill().h_fill().gap(4).children(|ui| {
                     let search = self.char_search.trim().to_string();
