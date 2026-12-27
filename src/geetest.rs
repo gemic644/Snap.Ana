@@ -440,6 +440,9 @@ fn build_verification_page(token: &str, gt: &str, challenge: &str, is_oversea: b
     #status.ok { color: #1a7f37; font-weight: 600; }
     #status.err { color: #cf222e; font-weight: 600; }
     #geetest-div { display: flex; justify-content: center; min-height: 60px; }
+    .actions { display: flex; gap: 10px; }
+    .actions button { padding: 6px 14px; border-radius: 6px; border: 1px solid #d0d7de; background: transparent; color: inherit; cursor: pointer; font-size: 13px; }
+    .actions button:hover { background: rgba(127, 127, 127, 0.12); }
     .hint { margin-top: 24px; font-size: 12px; color: #6e7781; line-height: 1.6; }
   </style>
 </head>
@@ -448,20 +451,40 @@ fn build_verification_page(token: &str, gt: &str, challenge: &str, is_oversea: b
     <h1>米游社安全验证</h1>
     <p id="status">正在加载验证组件…</p>
     <div id="geetest-div"></div>
+    <div class="actions">
+      <button id="reload-btn" type="button">重新加载</button>
+      <button id="cancel-btn" type="button">取消验证</button>
+    </div>
     <p class="hint">请按页面提示完成滑块/点选验证。验证成功后会提示“验证成功”，此时可关闭本页面并返回 Snap.Ana，程序会自动继续查询。</p>
   </main>
-  <script src="https://static.geetest.com/static/js/gt.0.5.0.js"></script>
   <script>
     (function () {
       var token = __TOKEN__;
       var status = document.getElementById("status");
+      var completed = false;
+      var reloading = false;
+      var timer = null;
       function setStatus(text, cls) {
         status.textContent = text;
         status.className = cls || "";
       }
       function fail(text) { setStatus(text, "err"); }
-      window.addEventListener("pagehide", function () {
+      function stopTimer() {
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+      }
+      function cancel() {
         try { navigator.sendBeacon("/cancel?token=" + encodeURIComponent(token)); } catch (e) {}
+      }
+      window.addEventListener("pagehide", function () {
+        if (!completed && !reloading) { cancel(); }
+      });
+      document.getElementById("reload-btn").addEventListener("click", function () {
+        reloading = true;
+        location.reload();
+      });
+      document.getElementById("cancel-btn").addEventListener("click", function () {
+        cancel();
+        setStatus("已取消验证，可关闭此页面并返回 Snap.Ana", "err");
       });
       function postResult(result) {
         fetch("/result?token=" + encodeURIComponent(token), {
@@ -470,42 +493,72 @@ fn build_verification_page(token: &str, gt: &str, challenge: &str, is_oversea: b
           body: JSON.stringify(result)
         }).then(function (resp) { return resp.json(); }).then(function (data) {
           if (data && data.ok) {
+            completed = true;
+            stopTimer();
             setStatus("验证成功，请返回 Snap.Ana（此页面可以关闭）", "ok");
             setTimeout(function () { try { window.close(); } catch (e) {} }, 1500);
           } else {
-            fail("提交验证结果失败，请刷新页面重试");
+            fail("提交验证结果失败，请点击重新加载重试");
           }
         }).catch(function () {
-          fail("提交验证结果失败，请检查网络后刷新页面重试");
+          fail("提交验证结果失败，请检查网络后点击重新加载重试");
         });
       }
-      if (typeof window.initGeetest !== "function") {
-        fail("验证组件加载失败，请检查网络后刷新页面重试");
-        return;
-      }
-      try {
-        window.initGeetest({
-          protocol: "https",
-          gt: __GT__,
-          challenge: __CHALLENGE__,
-          new_captcha: true,
-          offline: false,
-          product: "popup",
-          api_server: __API_SERVER__,
-          lang: "zh-cn"
-        }, function (captcha) {
-          captcha.onReady(function () { setStatus("请点击下方按钮完成验证", ""); });
-          captcha.onError(function () { fail("验证失败，请刷新页面重试"); });
-          captcha.onSuccess(function () {
-            var result = captcha.getValidate();
-            if (!result) { fail("未获取到验证结果，请刷新页面重试"); return; }
-            postResult(result);
+      timer = setTimeout(function () {
+        fail("验证组件加载超时，请检查网络、浏览器拦截设置后点击重新加载");
+      }, 20000);
+
+      var loader = document.createElement("script");
+      loader.charset = "UTF-8";
+      loader.async = true;
+      loader.src = "https://static.geetest.com/static/js/gt.0.5.0.js";
+      loader.onerror = function () {
+        stopTimer();
+        fail("验证组件脚本加载失败，请检查网络或浏览器拦截设置后点击重新加载");
+      };
+      loader.onload = function () {
+        if (typeof window.initGeetest !== "function") {
+          stopTimer();
+          fail("验证组件初始化失败，请点击重新加载重试");
+          return;
+        }
+        try {
+          window.initGeetest({
+            protocol: "https://",
+            https: true,
+            gt: __GT__,
+            challenge: __CHALLENGE__,
+            new_captcha: true,
+            offline: false,
+            product: "popup",
+            api_server: __API_SERVER__,
+            lang: "zh-cn",
+            onError: function (msg) {
+              stopTimer();
+              fail("验证组件加载失败：" + (msg || "网络错误") + "，请点击重新加载重试");
+            }
+          }, function (captcha) {
+            captcha.onError(function () {
+              stopTimer();
+              fail("验证失败，请点击重新加载重试");
+            });
+            captcha.onReady(function () {
+              stopTimer();
+              setStatus("请点击下方按钮完成验证", "");
+            });
+            captcha.onSuccess(function () {
+              var result = captcha.getValidate();
+              if (!result) { fail("未获取到验证结果，请点击重新加载重试"); return; }
+              postResult(result);
+            });
+            captcha.appendTo("#geetest-div");
           });
-          captcha.appendTo("#geetest-div");
-        });
-      } catch (e) {
-        fail("验证组件初始化失败，请刷新页面重试");
-      }
+        } catch (e) {
+          stopTimer();
+          fail("验证组件初始化失败，请点击重新加载重试");
+        }
+      };
+      document.head.appendChild(loader);
     })();
   </script>
 </body>
@@ -607,6 +660,25 @@ mod tests {
         handle_slot.lock().unwrap().take().unwrap().join().unwrap();
         assert_eq!(result.challenge, "c");
         assert_eq!(result.validate, "v");
+    }
+
+    #[test]
+    fn verification_page_uses_https_protocol_and_handles_errors() {
+        let html = build_verification_page("tok", "gt", "challenge", false);
+        assert!(
+            html.contains("protocol: \"https://\""),
+            "GeeTest gt.js 直接拼接 protocol + host，必须带 :// 才能正确访问 api.geetest.com"
+        );
+        assert!(html.contains("https: true"));
+        assert!(html.contains("onError: function"));
+        assert!(
+            html.contains("20000"),
+            "需要页面级超时兜底，避免网络挂起时永久卡在加载中"
+        );
+        assert!(html.contains("验证组件加载超时"));
+        assert!(html.contains("reload-btn"));
+        assert!(html.contains("cancel-btn"));
+        assert!(html.contains("__TOKEN__") == false && html.contains("__GT__") == false);
     }
 
     #[test]
