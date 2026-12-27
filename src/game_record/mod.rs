@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+use chrono::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -135,6 +136,9 @@ pub struct RankEntry {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SpiralAbyssReport {
+    /// 米游社返回的深渊期号（如第 126 期对应 126）。
+    #[serde(default)]
+    pub schedule_id: u32,
     pub total_battle_times: u32,
     pub total_win_times: u32,
     pub max_floor: u32,
@@ -144,6 +148,119 @@ pub struct SpiralAbyssReport {
     pub schedule_type: u32,
     pub ranks: Vec<RankEntry>,
     pub floors: Vec<FloorInfo>,
+}
+
+/// 深境螺旋单期排期（与米游社 `spiralAbyss` 返回的 `schedule_id/start_time/end_time` 对齐）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpiralAbyssSchedule {
+    pub schedule_id: u32,
+    pub start_time: String,
+    pub end_time: String,
+}
+
+fn cn_tz() -> chrono::FixedOffset {
+    chrono::FixedOffset::east_opt(8 * 3600).unwrap()
+}
+
+fn add_months(year: i32, month: u32, delta: i32) -> (i32, u32) {
+    let total = year * 12 + (month as i32 - 1) + delta;
+    (total.div_euclid(12), (total.rem_euclid(12) + 1) as u32)
+}
+
+/// 计算第 `schedule_id` 期的起止时间（UTC+8）：
+/// - 第 1~95 期（2020-07-01 ~ 2024-06-16）为每月 1 日 / 16 日 04:00 切换；
+/// - 第 96 期起（2024-06-16 起）改为每月 16 日 04:00 切换，一期持续一个月。
+fn spiral_abyss_schedule_bounds(
+    schedule_id: u32,
+) -> (
+    chrono::DateTime<chrono::FixedOffset>,
+    chrono::DateTime<chrono::FixedOffset>,
+) {
+    let tz = cn_tz();
+    let id = schedule_id.max(1);
+    let (start, end_exclusive) = if id <= 95 {
+        let index = id - 1;
+        let (y, m) = add_months(2020, 7, (index / 2) as i32);
+        let start_day = if index % 2 == 0 { 1 } else { 16 };
+        let start = tz
+            .with_ymd_and_hms(y, m, start_day, 4, 0, 0)
+            .single()
+            .unwrap();
+        let (ey, em, ed) = if index % 2 == 0 {
+            (y, m, 16)
+        } else {
+            let (ny, nm) = add_months(y, m, 1);
+            (ny, nm, 1)
+        };
+        let end = tz.with_ymd_and_hms(ey, em, ed, 4, 0, 0).single().unwrap();
+        (start, end)
+    } else {
+        let (y, m) = add_months(2024, 6, (id - 96) as i32);
+        let (ny, nm) = add_months(y, m, 1);
+        let start = tz.with_ymd_and_hms(y, m, 16, 4, 0, 0).single().unwrap();
+        let end = tz.with_ymd_and_hms(ny, nm, 16, 4, 0, 0).single().unwrap();
+        (start, end)
+    };
+    (start, end_exclusive - chrono::Duration::minutes(1))
+}
+
+fn format_schedule_time(dt: chrono::DateTime<chrono::FixedOffset>) -> String {
+    dt.format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// 指定 UTC+8 时间所在的深境螺旋期号。
+pub fn spiral_abyss_schedule_id_for(now: chrono::DateTime<chrono::FixedOffset>) -> u32 {
+    use chrono::{Datelike, Timelike};
+    let tz = cn_tz();
+    let now = now.with_timezone(&tz);
+    let (year, month, day, hour) = (now.year(), now.month(), now.day(), now.hour());
+    let transition = tz.with_ymd_and_hms(2024, 6, 16, 4, 0, 0).single().unwrap();
+    if now >= transition {
+        // 2024-06-16 04:00 为第 96 期，此后每月 16 日 04:00 进入下一期
+        let mut months = (year - 2024) * 12 + (month as i32 - 6);
+        if day < 16 || (day == 16 && hour < 4) {
+            months -= 1;
+        }
+        96 + months.max(0) as u32
+    } else {
+        // 2020-07-01 04:00 为第 1 期，此前每月 1 日 / 16 日 04:00 切换
+        let mut period = ((year - 2020) * 12 + (month as i32 - 6)) * 2;
+        if day < 16 || (day == 16 && hour < 4) {
+            period -= 1;
+        }
+        if day == 1 && hour < 4 {
+            period -= 1;
+        }
+        period.max(1) as u32
+    }
+}
+
+/// 当前深境螺旋期号（按 UTC+8 时间）。
+pub fn current_spiral_abyss_schedule_id() -> u32 {
+    spiral_abyss_schedule_id_for(chrono::Utc::now().with_timezone(&cn_tz()))
+}
+
+/// 构造指定期号的排期信息。
+pub fn spiral_abyss_schedule(schedule_id: u32) -> SpiralAbyssSchedule {
+    let (start, end) = spiral_abyss_schedule_bounds(schedule_id);
+    SpiralAbyssSchedule {
+        schedule_id: schedule_id.max(1),
+        start_time: format_schedule_time(start),
+        end_time: format_schedule_time(end),
+    }
+}
+
+/// 截至 `now` 所在期为止的全部深境螺旋排期（按期号升序）。
+pub fn spiral_abyss_schedules(
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> Vec<SpiralAbyssSchedule> {
+    let current = spiral_abyss_schedule_id_for(now);
+    (1..=current).map(spiral_abyss_schedule).collect()
+}
+
+/// 以当前时间生成截至本期的全部排期。
+pub fn current_spiral_abyss_schedules() -> Vec<SpiralAbyssSchedule> {
+    spiral_abyss_schedules(chrono::Utc::now().with_timezone(&cn_tz()))
 }
 
 pub fn fetch_spiral_abyss(
@@ -279,20 +396,48 @@ pub fn parse_abyss(data: &Value, schedule_type: u32) -> AppResult<SpiralAbyssRep
         })
         .unwrap_or_else(|| u32_of(data, "max_floor"));
 
+    let schedule_id = {
+        let explicit = u32_of(data, "schedule_id");
+        if explicit > 0 {
+            explicit
+        } else {
+            let from_start = data
+                .get("start_time")
+                .and_then(|v| match v {
+                    Value::Number(n) => n.as_i64(),
+                    Value::String(s) => s.parse::<i64>().ok(),
+                    _ => None,
+                })
+                .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+                .map(|dt| spiral_abyss_schedule_id_for(dt.with_timezone(&cn_tz())));
+            from_start.unwrap_or_else(|| {
+                let current = current_spiral_abyss_schedule_id();
+                if schedule_type == 2 {
+                    current.saturating_sub(1).max(1)
+                } else {
+                    current
+                }
+            })
+        }
+    };
+
+    let start_time = ts_str(data, "start_time");
+    let end_time = ts_str(data, "end_time");
     Ok(SpiralAbyssReport {
+        schedule_id,
         total_battle_times: u32_of(data, "total_battle_times"),
         total_win_times: u32_of(data, "total_win_times"),
         max_floor,
         total_star: u32_of(data, "total_star"),
-        start_time: ts_str(data, "start_time"),
-        end_time: ts_str(data, "end_time"),
+        start_time,
+        end_time,
         schedule_type,
         ranks,
         floors,
     })
 }
 
-pub fn demo_abyss() -> SpiralAbyssReport {
+fn demo_abyss_for(schedule: &SpiralAbyssSchedule) -> SpiralAbyssReport {
     let pool = [
         [10000046, 10000032, 10000029, 10000026],
         [10000089, 10000102, 10000046, 10000027],
@@ -337,16 +482,44 @@ pub fn demo_abyss() -> SpiralAbyssReport {
         },
     ];
     SpiralAbyssReport {
+        schedule_id: schedule.schedule_id,
         total_battle_times: 34,
         total_win_times: 24,
         max_floor: 12,
         total_star: 36,
-        start_time: "2026-12-16 04:00".into(),
-        end_time: "2027-01-01 03:59".into(),
+        start_time: schedule.start_time.clone(),
+        end_time: schedule.end_time.clone(),
         schedule_type: 1,
         ranks,
         floors,
     }
+}
+
+pub fn demo_abyss() -> SpiralAbyssReport {
+    demo_abyss_for(&spiral_abyss_schedule(current_spiral_abyss_schedule_id()))
+}
+
+/// 最近几期演示数据（用于展示往期期数列表与切换效果）。
+pub fn demo_abyss_history() -> Vec<SpiralAbyssReport> {
+    let current = current_spiral_abyss_schedule_id();
+    let mut out = Vec::new();
+    for offset in (0..6u32).rev() {
+        let id = current.saturating_sub(offset).max(1);
+        let mut report = demo_abyss_for(&spiral_abyss_schedule(id));
+        report.schedule_type = if offset == 0 { 1 } else { 2 };
+        report.total_star = match offset {
+            0 => 36,
+            1 => 33,
+            2 => 36,
+            3 => 30,
+            4 => 36,
+            _ => 27,
+        };
+        report.total_battle_times = 12 + offset * 2;
+        report.total_win_times = (6 + offset).min(report.total_battle_times);
+        out.push(report);
+    }
+    out
 }
 
 // ============================================================================

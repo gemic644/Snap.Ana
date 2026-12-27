@@ -409,6 +409,7 @@ impl HutaoApp {
         self.selected_char_index = 0;
         self.home_auto_loaded_for = None;
         self.home_auto_error = None;
+        self.reload_abyss_cache();
     }
 
     /// 左下角头像的账号弹出层：原版在触发器右侧、底边对齐展开。

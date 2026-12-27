@@ -38,7 +38,11 @@ pub enum TaskEvent {
     UigfImported(AppResult<(usize, String, usize)>),
     UigfExported(AppResult<usize>),
 
-    AbyssLoaded(u64, AppResult<crate::game_record::SpiralAbyssReport>),
+    AbyssLoaded {
+        epoch: u64,
+        uid: String,
+        res: AppResult<Vec<crate::game_record::SpiralAbyssReport>>,
+    },
     RoleCombatLoaded(u64, AppResult<crate::game_record::RoleCombatReport>),
     HardChallengeLoaded(u64, AppResult<crate::game_record::HardChallengeReport>),
     LedgerLoaded {
@@ -53,7 +57,7 @@ pub enum TaskEvent {
     },
     DemoEndgameLoaded {
         epoch: u64,
-        abyss: crate::game_record::SpiralAbyssReport,
+        abyss: Vec<crate::game_record::SpiralAbyssReport>,
         combat: crate::game_record::RoleCombatReport,
         hard: crate::game_record::HardChallengeReport,
         ledger: crate::game_record::LedgerReport,
@@ -507,18 +511,34 @@ impl TaskBridge {
         });
     }
 
-    pub fn start_fetch_abyss(
-        &self,
-        waker: Waker,
-        acc: crate::hoyolab::HoyolabAccount,
-        schedule_type: u32,
-    ) {
+    /// 刷新深境螺旋：对齐原版，一次同时拉取当期（schedule_type=1）与上期（2），
+    /// 上期失败不影响当期展示。
+    pub fn start_fetch_abyss(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
+        let uid = acc.uid.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::AbyssLoaded(
-                epoch,
-                crate::game_record::fetch_spiral_abyss(&acc, schedule_type),
-            ));
+            let mut reports = Vec::new();
+            let mut first_err = None;
+            for schedule_type in [1u32, 2u32] {
+                match crate::game_record::fetch_spiral_abyss(&acc, schedule_type) {
+                    Ok(report) => reports.push(report),
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+                if schedule_type == 1 {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+            let res = if reports.is_empty() {
+                Err(first_err
+                    .unwrap_or_else(|| AppError::Parse("深境螺旋接口未返回可用的记录".into())))
+            } else {
+                Ok(reports)
+            };
+            let _ = tx.send(TaskEvent::AbyssLoaded { epoch, uid, res });
             waker.wake();
         });
     }
@@ -579,7 +599,7 @@ impl TaskBridge {
         std::thread::spawn(move || {
             let _ = tx.send(TaskEvent::DemoEndgameLoaded {
                 epoch,
-                abyss: crate::game_record::demo_abyss(),
+                abyss: crate::game_record::demo_abyss_history(),
                 combat: crate::game_record::demo_role_combat(),
                 hard: crate::game_record::demo_hard_challenge(),
                 ledger: crate::game_record::demo_ledger(),

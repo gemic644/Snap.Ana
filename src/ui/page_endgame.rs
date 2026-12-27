@@ -1,6 +1,6 @@
 //! 终局玩法数据页：深境螺旋、幻想真境剧诗、幽境危战、旅行者的札记、活动日历。
 
-use cpui::{Color, IconName, TableColumn, Ui};
+use cpui::{Color, IconName, Sizing, TableColumn, Ui};
 
 use super::HutaoApp;
 use crate::game_record::avatar_name_fallback;
@@ -10,7 +10,7 @@ impl HutaoApp {
         let mut query_current = false;
         let mut load_demo = false;
 
-        ui.scroll().fill().p(16).gap(12).children(|ui| {
+        ui.column().fill().p(16).gap(12).children(|ui| {
             // ── 顶部工具栏：分期详情 / 本期统计 + 上传数据 / 历史图表与 AI 分析 / 刷新数据 ──
             ui.card().w_fill().children(|ui| {
                 ui.flow().w_fill().items_center().gap(8).children(|ui| {
@@ -79,117 +79,50 @@ impl HutaoApp {
             });
 
             match self.endgame_tab {
-                3 => render_ledger(self, ui),
-                4 => render_calendar(self, ui),
-                5 => render_community_rates(self, ui),
+                3 => {
+                    ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+                        render_ledger(self, ui);
+                    });
+                }
+                4 => {
+                    ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+                        render_calendar(self, ui);
+                    });
+                }
+                5 => {
+                    ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+                        render_community_rates(self, ui);
+                    });
+                }
                 tab => {
-                    // ── 左侧分期列表 + 右侧详情 ─────────────────────
-                    ui.row().w_fill().gap(12).items_start().children(|ui| {
-                        ui.column().w(280).gap(4).children(|ui| {
-                            let (cur_range, prev_range): (Option<String>, Option<String>) =
-                                match tab {
-                                    0 => {
-                                        let cur = self
-                                            .abyss_report
-                                            .as_ref()
-                                            .map(|r| format!("{} ~ {}", r.start_time, r.end_time));
-                                        (cur, None)
-                                    }
-                                    1 => (
-                                        self.combat_report.as_ref().map(|r| {
-                                            format!(
-                                                "最高回合 {} · 奖章 {}",
-                                                r.max_round, r.total_medal
-                                            )
-                                        }),
-                                        None,
-                                    ),
-                                    _ => (
-                                        self.hard_challenge_report
-                                            .as_ref()
-                                            .map(|r| format!("第 {} 期", r.schedule_id)),
-                                        None,
-                                    ),
-                                };
-                            let page_name = match tab {
-                                0 => "深境螺旋",
-                                1 => "幻想真境剧诗",
-                                _ => "幽境危战",
-                            };
-                            // 当期
-                            let cur_sel = tab != 0 || self.abyss_schedule_type == 1;
-                            let border_c = ui.theme().border;
-                            let bg = if cur_sel {
-                                ui.theme().muted
-                            } else {
-                                ui.theme().surface
-                            };
-                            let (_, resp) = ui
-                                .container(
-                                    cpui::Style::column()
-                                        .w_fill()
-                                        .p(10)
-                                        .gap(2)
-                                        .rounded(6)
-                                        .bg(bg)
-                                        .border(1, border_c),
-                                )
-                                .children_with_response(|ui| {
-                                    ui.text(format!("本期{page_name}"))
-                                        .text_sm()
-                                        .font_semibold();
-                                    ui.text(cur_range.clone().unwrap_or_else(|| "尚未查询".into()))
-                                        .text_size(11.0)
-                                        .muted();
-                                });
-                            if resp.clicked() && tab == 0 {
-                                self.abyss_schedule_type = 1;
-                            }
-                            // 上期（仅深渊有 API 区分）
-                            if tab == 0 {
-                                let prev_sel = self.abyss_schedule_type == 2;
-                                let bg = if prev_sel {
-                                    ui.theme().muted
+                    // ── 左侧分期列表 + 右侧详情（各自独立滚动）─────────────────────
+                    ui.row().w_fill().h_fill().gap(12).children(|ui| {
+                        ui.column().w(280).h_fill().children(|ui| {
+                            ui.scroll().w_fill().h_fill().gap(4).children(|ui| {
+                                if tab == 0 {
+                                    render_abyss_schedule_list(self, ui);
                                 } else {
-                                    ui.theme().surface
-                                };
-                                let (_, resp) = ui
-                                    .container(
-                                        cpui::Style::column()
-                                            .w_fill()
-                                            .p(10)
-                                            .gap(2)
-                                            .rounded(6)
-                                            .bg(bg)
-                                            .border(1, border_c),
-                                    )
-                                    .children_with_response(|ui| {
-                                        ui.text("上期深境螺旋").text_sm().font_semibold();
-                                        ui.text(prev_range.clone().unwrap_or_else(|| {
-                                            "切换后点击「刷新数据」查询".into()
-                                        }))
-                                        .text_size(11.0)
-                                        .muted();
-                                    });
-                                if resp.clicked() {
-                                    self.abyss_schedule_type = 2;
+                                    render_current_period_card(self, ui, tab);
                                 }
-                            }
+                            });
                         });
 
                         ui.column()
-                            .w(cpui::Sizing::Grow(1.0))
+                            .w(Sizing::Grow(1.0))
                             .min_w(0)
+                            .h_fill()
                             .children(|ui| {
-                                if self.endgame_view_tab == 1 {
-                                    render_endgame_summary(self, ui, tab);
-                                } else {
-                                    match tab {
-                                        0 => render_abyss(self, ui),
-                                        1 => render_combat(self, ui),
-                                        _ => render_hard_challenge(self, ui),
+                                ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+                                    if self.endgame_view_tab == 1 {
+                                        render_endgame_summary(self, ui, tab);
+                                    } else {
+                                        match tab {
+                                            0 => render_abyss(self, ui),
+                                            1 => render_combat(self, ui),
+                                            _ => render_hard_challenge(self, ui),
+                                        }
                                     }
-                                }
+                                });
                             });
                     });
                 }
@@ -203,12 +136,11 @@ impl HutaoApp {
         if query_current {
             let tab = self.endgame_tab;
             let month = self.ledger_month.clamp(1, 12) as u32;
-            let abyss_type = self.abyss_schedule_type;
             match self.build_hoyolab_account() {
                 Ok(acc) => {
                     self.game_record_loading = true;
                     match tab {
-                        0 => self.bridge.start_fetch_abyss(ui.waker(), acc, abyss_type),
+                        0 => self.bridge.start_fetch_abyss(ui.waker(), acc),
                         1 => self.bridge.start_fetch_role_combat(ui.waker(), acc),
                         2 => self.bridge.start_fetch_hard_challenge(ui.waker(), acc),
                         3 => self
@@ -228,6 +160,122 @@ impl HutaoApp {
     }
 }
 
+/// 深境螺旋左侧期数列表：列出截至当前期的每一期，点击即可查看本地已缓存的记录。
+fn render_abyss_schedule_list(app: &mut HutaoApp, ui: &mut Ui<'_>) {
+    if app.abyss_schedules.is_empty() {
+        app.abyss_schedules = crate::game_record::current_spiral_abyss_schedules();
+    }
+    // 兼容外部直接写入 abyss_report 的场景（例如测试 / 演示），把该期补进本地缓存。
+    if let Some(report) = app.abyss_report.as_ref() {
+        if report.schedule_id > 0 && !app.abyss_records.contains_key(&report.schedule_id) {
+            let schedule_id = report.schedule_id;
+            let report = report.clone();
+            app.abyss_records.insert(schedule_id, report);
+        }
+    }
+    if app.abyss_selected_schedule == 0 {
+        app.abyss_selected_schedule = crate::game_record::current_spiral_abyss_schedule_id();
+        app.abyss_report = app.abyss_records.get(&app.abyss_selected_schedule).cloned();
+    }
+
+    let current_id = crate::game_record::current_spiral_abyss_schedule_id();
+    let schedules = app.abyss_schedules.clone();
+    let border_c = ui.theme().border;
+    let accent = ui.theme().accent;
+    for schedule in schedules.iter().rev() {
+        let id = schedule.schedule_id;
+        let selected = app.abyss_selected_schedule == id;
+        let bg = if selected {
+            ui.theme().muted
+        } else {
+            ui.theme().surface
+        };
+        let border = if selected { accent } else { border_c };
+        let total_star = app.abyss_records.get(&id).map(|r| r.total_star);
+        let (_, resp) = ui
+            .container(
+                cpui::Style::column()
+                    .w_fill()
+                    .p(10)
+                    .gap(2)
+                    .rounded(6)
+                    .bg(bg)
+                    .border(1, border),
+            )
+            .children_with_response(|ui| {
+                ui.row()
+                    .w_fill()
+                    .justify_between()
+                    .items_center()
+                    .gap(6)
+                    .children(|ui| {
+                        ui.row().gap(6).items_center().children(|ui| {
+                            ui.text(format_args!("第 {id} 期"))
+                                .text_sm()
+                                .font_semibold();
+                            if id == current_id {
+                                ui.text("本期").text_size(10.0).text_color(accent);
+                            }
+                        });
+                        match total_star {
+                            Some(star) => ui
+                                .text(format_args!("总星 {star}/36"))
+                                .text_size(11.0)
+                                .muted(),
+                            None => ui.text("未缓存").text_size(11.0).muted(),
+                        };
+                    });
+                ui.text(format_args!(
+                    "{} ~ {}",
+                    schedule.start_time, schedule.end_time
+                ))
+                .text_size(11.0)
+                .muted()
+                .truncate();
+            });
+        if resp.clicked() {
+            app.select_abyss_schedule(id);
+        }
+    }
+}
+
+/// 剧诗 / 危战左侧的当期卡片（保持不变）。
+fn render_current_period_card(app: &mut HutaoApp, ui: &mut Ui<'_>, tab: usize) {
+    let (range, page_name) = match tab {
+        1 => (
+            app.combat_report
+                .as_ref()
+                .map(|r| format!("最高回合 {} · 奖章 {}", r.max_round, r.total_medal)),
+            "幻想真境剧诗",
+        ),
+        _ => (
+            app.hard_challenge_report
+                .as_ref()
+                .map(|r| format!("第 {} 期", r.schedule_id)),
+            "幽境危战",
+        ),
+    };
+    let border_c = ui.theme().border;
+    let bg = ui.theme().muted;
+    ui.container(
+        cpui::Style::column()
+            .w_fill()
+            .p(10)
+            .gap(2)
+            .rounded(6)
+            .bg(bg)
+            .border(1, border_c),
+    )
+    .children(|ui| {
+        ui.text(format!("本期{page_name}"))
+            .text_sm()
+            .font_semibold();
+        ui.text(range.unwrap_or_else(|| "尚未查询".into()))
+            .text_size(11.0)
+            .muted();
+    });
+}
+
 fn render_endgame_summary(app: &mut HutaoApp, ui: &mut Ui<'_>, tab: usize) {
     match tab {
         0 => {
@@ -237,8 +285,13 @@ fn render_endgame_summary(app: &mut HutaoApp, ui: &mut Ui<'_>, tab: usize) {
                 });
                 return;
             };
+            let schedule_id = if r.schedule_id > 0 {
+                r.schedule_id
+            } else {
+                app.abyss_selected_schedule
+            };
             ui.card().w_fill().children(|ui| {
-                ui.text(format!("深境螺旋 {} 期 · 本期统计", r.schedule_type))
+                ui.text(format!("深境螺旋 {} 期 · 本期统计", schedule_id))
                     .font_semibold();
                 ui.grid(210.0).w_fill().gap(10).mt(8).children(|ui| {
                     stat_box(
@@ -321,23 +374,44 @@ fn render_endgame_summary(app: &mut HutaoApp, ui: &mut Ui<'_>, tab: usize) {
 }
 
 fn render_abyss(app: &mut HutaoApp, ui: &mut Ui<'_>) {
-    ui.row().w_fill().gap(10).items_center().children(|ui| {
-        ui.text("统计期数：").text_sm().muted();
-        ui.select(
-            &mut app.abyss_schedule_type,
-            &[(1u32, "当期深渊"), (2, "上期深渊")],
-        )
-        .w(140);
-        ui.text("切换期数后点击上方“查询当前标签页”拉取对应期数据")
-            .text_sm()
-            .muted();
-    });
-
+    let selected_id = app.abyss_selected_schedule;
     let Some(report) = app.abyss_report.clone() else {
-        ui.empty("暂无深境螺旋数据")
-            .icon(IconName::Layers)
-            .description("配置 UID 与 Cookie 后点击“查询当前标签页”，或点击“载入演示数据”预览界面");
+        let schedule = app
+            .abyss_schedules
+            .iter()
+            .find(|s| s.schedule_id == selected_id)
+            .cloned()
+            .unwrap_or_else(|| crate::game_record::spiral_abyss_schedule(selected_id));
+        ui.card().w_fill().children(|ui| {
+            ui.column()
+                .w_fill()
+                .items_center()
+                .gap(8)
+                .py(28)
+                .children(|ui| {
+                    let muted = ui.theme().muted_foreground;
+                    ui.icon(IconName::Layers).size(44).text_color(muted);
+                    ui.heading(format!("第 {} 期暂无深渊记录", selected_id));
+                    ui.text(format!("{} ~ {}", schedule.start_time, schedule.end_time))
+                        .text_sm()
+                        .muted();
+                    let current_id = crate::game_record::current_spiral_abyss_schedule_id();
+                    let hint = if selected_id == current_id
+                        || selected_id.saturating_add(1) == current_id
+                    {
+                        "米游社战绩接口仅提供当期与上期数据；点击上方「刷新数据」即可同时同步这两期并保存在本地。"
+                    } else {
+                        "米游社战绩接口仅提供当期与上期数据；该期暂无本地缓存，每次刷新时会自动归档当时的当期与上期记录。"
+                    };
+                    ui.text(hint).text_sm().muted();
+                });
+        });
         return;
+    };
+    let schedule_id = if report.schedule_id > 0 {
+        report.schedule_id
+    } else {
+        selected_id
     };
 
     ui.card().w_fill().children(|ui| {
@@ -346,7 +420,7 @@ fn render_abyss(app: &mut HutaoApp, ui: &mut Ui<'_>) {
             .justify_between()
             .items_center()
             .children(|ui| {
-                ui.heading(format_args!("深境螺旋 {} 期", report.schedule_type));
+                ui.heading(format_args!("深境螺旋 {} 期", schedule_id));
                 ui.badge(format_args!("总星数 {} / 36", report.total_star))
                     .primary();
             });
@@ -427,19 +501,27 @@ fn render_abyss(app: &mut HutaoApp, ui: &mut Ui<'_>) {
                         } else {
                             "下半"
                         };
-                        let names: Vec<String> =
-                            team.iter().map(|&id| avatar_name_fallback(id)).collect();
-                        ui.text(format_args!(
-                            "{label}：{}",
-                            if names.is_empty() {
-                                "-".into()
-                            } else {
-                                names.join(" / ")
-                            }
-                        ))
-                        .text_sm()
-                        .muted()
-                        .line_clamp(2);
+                        ui.column().w_fill().gap(3).mt(2).children(|ui| {
+                            ui.text(label).text_size(11.0).muted();
+                            ui.flow()
+                                .w_fill()
+                                .gap_x(8)
+                                .gap_y(4)
+                                .items_center()
+                                .children(|ui| {
+                                    if team.is_empty() {
+                                        ui.text("-").text_sm().muted();
+                                    } else {
+                                        for &id in team {
+                                            let name = avatar_name_fallback(id);
+                                            ui.row().gap(4).items_center().children(|ui| {
+                                                abyss_avatar_icon(ui, id, 24.0);
+                                                ui.text(name).text_size(11.0);
+                                            });
+                                        }
+                                    }
+                                });
+                        });
                     }
                 }
             });
@@ -458,14 +540,65 @@ fn render_abyss(app: &mut HutaoApp, ui: &mut Ui<'_>) {
             ];
             ui.table(&columns, report.ranks.len())
                 .h(240)
+                .row_height(36.0)
                 .show(|row, i| {
                     let r = &report.ranks[i];
                     row.text(&r.label);
-                    row.text(avatar_name_fallback(r.avatar_id)).font_semibold();
+                    row.cell(|ui| {
+                        ui.row().gap(8).items_center().children(|ui| {
+                            abyss_avatar_icon(ui, r.avatar_id, 26.0);
+                            ui.text(avatar_name_fallback(r.avatar_id)).font_semibold();
+                        });
+                    });
                     row.text(format_args!("{}", r.value));
                 });
         }
     });
+}
+
+/// 角色头像图标（优先 Enka 图标，品质色底框；未加载完成时显示品质色占位与首字）。
+fn abyss_avatar_icon(ui: &mut Ui<'_>, avatar_id: u32, size: f32) {
+    use crate::metadata::MetadataStore;
+    use cpui::IconSource;
+
+    let meta = MetadataStore::get();
+    let name = avatar_name_fallback(avatar_id);
+    let (rarity, url) = match meta.avatar_by_id(avatar_id) {
+        Some(a) => {
+            let url = if !a.icon_enka.is_empty() {
+                a.icon_enka.clone()
+            } else {
+                meta.avatar_icon_url(avatar_id).unwrap_or_default()
+            };
+            (a.rarity, url)
+        }
+        None => (4, String::new()),
+    };
+    let bmp = crate::ui::load_icon_cached(ui, &url);
+    let (_, resp) = ui.column().w(size).h(size).children_with_response(|ui| {
+        if let Some(b) = bmp {
+            super::assets::quality_icon(ui, IconSource::Bitmap(b), rarity, size);
+        } else {
+            let bg = match rarity {
+                5 => Color::hex(0xd6a256),
+                4 => Color::hex(0x9b82c4),
+                3 => Color::hex(0x5b94cc),
+                _ => Color::hex(0xc8c8c8),
+            };
+            ui.column()
+                .w(size)
+                .h(size)
+                .center()
+                .rounded(5)
+                .bg(bg)
+                .children(|ui| {
+                    ui.text(name.chars().next().unwrap_or('角').to_string())
+                        .text_size((size * 0.45).max(10.0))
+                        .font_semibold();
+                });
+        }
+    });
+    ui.tooltip(&resp, &name);
 }
 
 fn render_combat(app: &mut HutaoApp, ui: &mut Ui<'_>) {

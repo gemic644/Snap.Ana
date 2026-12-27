@@ -99,6 +99,13 @@ impl Database {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS spiral_abyss_records (
+                uid TEXT NOT NULL,
+                schedule_id INTEGER NOT NULL,
+                report_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (uid, schedule_id)
+            );
             ",
         )?;
         Ok(())
@@ -191,6 +198,61 @@ impl Database {
             items.push(r?);
         }
         Ok(items)
+    }
+
+    /// 保存单个 UID 的某一期深境螺旋记录（按 UID + 期号覆盖更新）。
+    pub fn save_spiral_abyss_report(
+        &self,
+        uid: &str,
+        report: &crate::game_record::SpiralAbyssReport,
+    ) -> AppResult<()> {
+        let uid = uid.trim();
+        if uid.is_empty() || report.schedule_id == 0 {
+            return Ok(());
+        }
+        let json = serde_json::to_string(report)?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Database("数据库锁已中毒".into()))?;
+        conn.execute(
+            "INSERT INTO spiral_abyss_records (uid, schedule_id, report_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(uid, schedule_id) DO UPDATE SET
+                report_json = excluded.report_json,
+                updated_at = excluded.updated_at",
+            params![uid, report.schedule_id as i64, json, Utc::now().timestamp()],
+        )?;
+        Ok(())
+    }
+
+    /// 读取指定 UID 已缓存的全部深境螺旋记录（按期号升序）。
+    pub fn load_spiral_abyss_reports(
+        &self,
+        uid: &str,
+    ) -> AppResult<Vec<crate::game_record::SpiralAbyssReport>> {
+        let uid = uid.trim();
+        if uid.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Database("数据库锁已中毒".into()))?;
+        let mut stmt = conn.prepare(
+            "SELECT report_json FROM spiral_abyss_records
+             WHERE uid = ?1 ORDER BY schedule_id ASC",
+        )?;
+        let rows = stmt.query_map(params![uid], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let raw = row?;
+            if let Ok(report) = serde_json::from_str::<crate::game_record::SpiralAbyssReport>(&raw)
+            {
+                out.push(report);
+            }
+        }
+        Ok(out)
     }
 
     pub fn list_archives(&self) -> AppResult<Vec<GachaArchive>> {

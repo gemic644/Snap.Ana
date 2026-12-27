@@ -119,6 +119,47 @@ fn gacha_history_and_timer_tabs_render() {
 }
 
 #[test]
+fn abyss_history_lists_periods_and_click_switches_without_refresh() {
+    let mut h = make_harness(true);
+    h.click(Role::Link, "深境螺旋");
+    h.settle();
+
+    // 预置多期本地缓存（与刷新后写入 SQLite 的缓存同构），验证列表展示与直接点击切换
+    let history = snap_ana::game_record::demo_abyss_history();
+    let current = history.last().unwrap().schedule_id;
+    let prev = current - 1;
+    h.app.abyss_records = history.iter().map(|r| (r.schedule_id, r.clone())).collect();
+    h.app.abyss_selected_schedule = current;
+    h.app.abyss_report = h.app.abyss_records.get(&current).cloned();
+    h.frame();
+
+    assert!(
+        h.find(Role::Label, "上期深境螺旋").is_none(),
+        "old 上期深境螺旋 entry must be replaced by the period list"
+    );
+    let prev_label = format!("第 {prev} 期");
+    assert!(
+        h.find(Role::Label, &prev_label).is_some(),
+        "past periods must be listed, missing {prev_label}"
+    );
+
+    let item = h.find(Role::Label, &prev_label).unwrap();
+    let (x, y) = item.center();
+    h.click_at((x, y));
+    h.settle();
+    assert_eq!(h.app.abyss_selected_schedule, prev);
+    assert_eq!(
+        h.app.abyss_report.as_ref().map(|r| r.schedule_id),
+        Some(prev)
+    );
+    assert!(
+        h.find(Role::Heading, &format!("深境螺旋 {prev} 期"))
+            .is_some(),
+        "selected past period detail must render without clicking refresh"
+    );
+}
+
+#[test]
 fn theme_toggle_switches_light_and_dark() {
     // 主题切换入口位于原版「设置」页的外观下拉框（原版主页顶部不设主题按钮）
     let mut h = make_harness(true);

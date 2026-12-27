@@ -245,7 +245,12 @@ pub struct HutaoApp {
     pub endgame_tab: usize,
     pub endgame_view_tab: usize,
     pub abyss_report: Option<SpiralAbyssReport>,
-    pub abyss_schedule_type: u32,
+    /// 截至当前期的全部深境螺旋排期（期号升序），左侧期数列表据此展示。
+    pub abyss_schedules: Vec<crate::game_record::SpiralAbyssSchedule>,
+    /// 当前账号已缓存的往期深渊记录（期号 -> 记录），来源：本地 SQLite + 本次刷新。
+    pub abyss_records: std::collections::BTreeMap<u32, SpiralAbyssReport>,
+    /// 左侧列表当前选中的期号。
+    pub abyss_selected_schedule: u32,
     pub combat_report: Option<RoleCombatReport>,
     pub hard_challenge_report: Option<HardChallengeReport>,
     pub ledger_report: Option<LedgerReport>,
@@ -461,7 +466,9 @@ impl HutaoApp {
             endgame_tab: 0,
             endgame_view_tab: 0,
             abyss_report: None,
-            abyss_schedule_type: 1,
+            abyss_schedules: crate::game_record::current_spiral_abyss_schedules(),
+            abyss_records: std::collections::BTreeMap::new(),
+            abyss_selected_schedule: 0,
             combat_report: None,
             hard_challenge_report: None,
             ledger_report: None,
@@ -608,8 +615,77 @@ impl HutaoApp {
         }
         // 旧版本只有一份凭据：启动时把当前凭据并入账号列表，保证弹出层与登录状态一致
         app.remember_active_credential();
+        app.reload_abyss_cache();
         app.game_running = crate::launcher::is_game_running();
         app
+    }
+
+    /// 将一批深渊记录写入内存缓存并更新当前选中期（优先选本次拉取到的当期，否则选最新一期）。
+    fn apply_abyss_reports(&mut self, reports: Vec<SpiralAbyssReport>) {
+        // 刷新时同时拉取当期（schedule_type=1）与上期（2），优先用接口标记的当期期号，
+        // 避免系统时间与游戏排期出现偏差时误选成上期。
+        let fetched_current = reports
+            .iter()
+            .find(|r| r.schedule_type == 1 && r.schedule_id > 0)
+            .map(|r| r.schedule_id);
+        for r in reports {
+            if r.schedule_id > 0 {
+                self.abyss_records.insert(r.schedule_id, r);
+            }
+        }
+        let current =
+            fetched_current.unwrap_or_else(crate::game_record::current_spiral_abyss_schedule_id);
+        let selected = if self.abyss_records.contains_key(&current) {
+            current
+        } else {
+            self.abyss_records
+                .keys()
+                .next_back()
+                .copied()
+                .unwrap_or(current)
+        };
+        self.select_abyss_schedule(selected);
+    }
+
+    /// 切换当前查看的深渊期数（只读本地缓存，不触发请求）。
+    pub(crate) fn select_abyss_schedule(&mut self, schedule_id: u32) {
+        if self.abyss_schedules.is_empty() {
+            self.abyss_schedules = crate::game_record::current_spiral_abyss_schedules();
+        }
+        if self
+            .abyss_schedules
+            .iter()
+            .all(|s| s.schedule_id != schedule_id)
+        {
+            self.abyss_schedules
+                .push(crate::game_record::spiral_abyss_schedule(schedule_id));
+            self.abyss_schedules.sort_by_key(|s| s.schedule_id);
+        }
+        self.abyss_selected_schedule = schedule_id;
+        self.abyss_report = self.abyss_records.get(&schedule_id).cloned();
+    }
+
+    /// 从本地数据库载入当前 UID 的往期深渊缓存（启动 / 切换账号时调用）。
+    pub(crate) fn reload_abyss_cache(&mut self) {
+        self.abyss_records.clear();
+        let uid = self.settings.uid_input.trim().to_string();
+        if !uid.is_empty() {
+            if let Ok(reports) = self.db.load_spiral_abyss_reports(&uid) {
+                for r in reports {
+                    if r.schedule_id > 0 {
+                        self.abyss_records.insert(r.schedule_id, r);
+                    }
+                }
+            }
+        }
+        let current = crate::game_record::current_spiral_abyss_schedule_id();
+        let selected = self
+            .abyss_records
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(current);
+        self.select_abyss_schedule(selected);
     }
 
     pub fn themes(&self) -> (Theme, Theme) {
@@ -728,7 +804,8 @@ impl HutaoApp {
         self.uid_filter = Some("123456789".into());
         self.reload_archives_and_items();
         self.note = Some(crate::demo::sample_daily_note("123456789"));
-        self.abyss_report = Some(crate::game_record::demo_abyss());
+        let abyss_history = crate::game_record::demo_abyss_history();
+        self.apply_abyss_reports(abyss_history);
         self.combat_report = Some(crate::game_record::demo_role_combat());
         self.hard_challenge_report = Some(crate::game_record::demo_hard_challenge());
         self.ledger_report = Some(crate::game_record::demo_ledger());
@@ -924,15 +1001,28 @@ impl HutaoApp {
                     }
                 },
 
-                TaskEvent::AbyssLoaded(epoch, res) => {
+                TaskEvent::AbyssLoaded { epoch, uid, res } => {
                     if epoch != self.account_epoch {
                         continue;
                     }
                     self.game_record_loading = false;
                     match res {
-                        Ok(r) => {
-                            self.abyss_report = Some(r);
-                            ui.toast("深境螺旋记录已更新").success();
+                        Ok(reports) => {
+                            let count = reports.len();
+                            for r in &reports {
+                                if r.schedule_id > 0 {
+                                    if let Err(e) = self.db.save_spiral_abyss_report(&uid, r) {
+                                        crate::logger::log_warn(&format!(
+                                            "缓存第 {} 期深境螺旋记录失败：{e}",
+                                            r.schedule_id
+                                        ));
+                                    }
+                                }
+                            }
+                            self.apply_abyss_reports(reports);
+                            ui.toast("深境螺旋记录已更新")
+                                .description(format!("已同步 {count} 期（当期与上期）"))
+                                .success();
                         }
                         Err(e) => {
                             ui.toast("深渊查询失败")
@@ -1040,7 +1130,7 @@ impl HutaoApp {
                         continue;
                     }
                     self.game_record_loading = false;
-                    self.abyss_report = Some(abyss);
+                    self.apply_abyss_reports(abyss);
                     self.combat_report = Some(combat);
                     self.hard_challenge_report = Some(hard);
                     self.ledger_report = Some(ledger);
@@ -3189,7 +3279,7 @@ fn log_task_event(ev: &TaskEvent) {
             Ok(n) => log::log_info(&format!("UIGF 导出成功：{n} 条记录")),
             Err(e) => log::log_error(&format!("UIGF 导出失败：{e}")),
         },
-        TaskEvent::AbyssLoaded(_, r) => check!(r, "深境螺旋查询"),
+        TaskEvent::AbyssLoaded { res, .. } => check!(res, "深境螺旋查询"),
         TaskEvent::RoleCombatLoaded(_, r) => check!(r, "幻想真境剧诗查询"),
         TaskEvent::HardChallengeLoaded(_, r) => check!(r, "幽境危战查询"),
         TaskEvent::LedgerLoaded { res, .. } => check!(res, "旅行者的札记查询"),
