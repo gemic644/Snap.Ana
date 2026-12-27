@@ -204,6 +204,15 @@ impl HutaoApp {
                             row(ui, "服务器域名", "选择主域名或备用域名。主域名因 SSL 连接问题失败时将自动切换到备用域名", |ui| {
                                 ui.text("主域名 (snaphtao.org)").text_sm().muted();
                             });
+                            row(ui, "无感验证接口", "可选：触发 1034 / 签到 Geetest 时优先请求该接口（{0}=gt，{1}=challenge，返回 code=0 与 validate）；留空则自动打开浏览器完成验证", |ui| {
+                                if ui.text_input(&mut self.settings.geetest_custom_url)
+                                    .placeholder("https://my.api.com/geetest?gt={0}&challenge={1}")
+                                    .w(360)
+                                    .changed()
+                                {
+                                    save_settings_now = true;
+                                }
+                            });
                             if link_row(ui, "历史图表与 AI 分析", "祈愿、深境螺旋、幻想真境剧诗、幽境危战历史图表与可选 AI 分析", "") {
                                 ui.toast("当前版本未接入历史图表与 AI 分析服务").warning();
                             }

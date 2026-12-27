@@ -18,6 +18,7 @@ pub mod error;
 pub mod feedback;
 pub mod gacha;
 pub mod game_record;
+pub mod geetest;
 pub mod hoyolab;
 pub mod injector;
 pub mod interchange;

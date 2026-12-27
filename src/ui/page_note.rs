@@ -93,7 +93,7 @@ impl HutaoApp {
                     ))
                     .text_sm()
                     .muted();
-                    ui.text("国服查询如遇到 1034 返回码，属于米游社风控验证码拦截；可在浏览器登录米游社并刷新一次个人主页后重试。")
+                    ui.text("国服查询如遇到 1034 返回码，会自动打开浏览器完成米游社 Geetest 安全验证并重试；也可在「设置 → 网络 → 无感验证接口」配置自有验证接口。")
                         .text_sm()
                         .muted();
                     ui.row().w_fill().justify_between().mt(6).children(|ui| {
