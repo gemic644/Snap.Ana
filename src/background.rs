@@ -1104,18 +1104,6 @@ impl TaskBridge {
         });
     }
 
-    pub fn start_load_demo_sign_in(&self, waker: Waker) {
-        let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::SignInQueried {
-                epoch,
-                res: Ok(crate::signin::demo_sign_in()),
-                quiet: false,
-            });
-            waker.wake();
-        });
-    }
-
     pub fn start_fetch_announcements(&self, waker: Waker, region: String, is_oversea: bool) {
         let tx = self.tx.clone();
         self.spawn_tracked(TaskKind::Other, "加载游戏公告", None, move || {

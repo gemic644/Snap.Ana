@@ -55,14 +55,6 @@ impl HutaoApp {
                     }
                 }
             }
-            if ui
-                .button("载入演示签到数据")
-                .outline()
-                .disabled(loading)
-                .clicked()
-            {
-                self.bridge.start_load_demo_sign_in(ui.waker());
-            }
             if loading {
                 super::assets::loading_spinner(ui, 18.0);
             }
@@ -143,9 +135,7 @@ impl HutaoApp {
             } else {
                 ui.empty("尚未查询签到状态")
                     .icon(IconName::CalendarCheck)
-                    .description(
-                        "点击上方“查询签到状态”拉取本月真实记录，或点击“载入演示签到数据”预览界面",
-                    );
+                    .description("点击上方“查询签到状态”拉取本月真实记录");
             }
         });
     }
