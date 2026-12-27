@@ -242,6 +242,8 @@ pub struct HutaoApp {
     pub startup_update_checked: bool,
     /// 测试注入：非空时管理员桌面快捷方式创建到该目录而非系统桌面
     pub shortcut_dir_override: Option<std::path::PathBuf>,
+    /// 以 `--launch-game` 启动时，在首帧后自动按当前配置启动游戏（开启注入时自动注入）
+    pub pending_launch_game: bool,
 
     // 深渊 / 剧诗 / 危战 / 札记 / 活动日历
     pub endgame_tab: usize,
@@ -464,6 +466,7 @@ impl HutaoApp {
             update_progress: (0, None),
             startup_update_checked: false,
             shortcut_dir_override: None,
+            pending_launch_game: false,
 
             endgame_tab: 0,
             endgame_view_tab: 0,
@@ -3043,6 +3046,7 @@ impl App for HutaoApp {
         icons::set_offline(self.offline_mode);
         self.handle_events(ui);
         self.run_periodic(ui);
+        self.trigger_pending_launch_game(ui);
 
         let bg = ui.theme().background;
         let surface = ui.theme().surface;
@@ -3474,7 +3478,11 @@ pub fn resin_color(fraction: f64, full: bool) -> Color {
     Color::hex(0xd97706)
 }
 
-pub fn run_desktop(db: Arc<Database>, settings: AppSettings) -> Result<(), cpui::Error> {
+pub fn run_desktop(
+    db: Arc<Database>,
+    settings: AppSettings,
+    auto_launch_game: bool,
+) -> Result<(), cpui::Error> {
     let (light, dark) = {
         let accent = Color::hex(ACCENT_HEX[settings.accent_index % ACCENT_HEX.len()]);
         (
@@ -3499,6 +3507,7 @@ pub fn run_desktop(db: Arc<Database>, settings: AppSettings) -> Result<(), cpui:
     if let Some(icon) = icon {
         options = options.icon(icon);
     }
-    let app = HutaoApp::new(db, settings);
+    let mut app = HutaoApp::new(db, settings);
+    app.pending_launch_game = auto_launch_game;
     cpui::run(options, app)
 }

@@ -19,6 +19,7 @@ snap-hutao-data/
 
 # IDE / OS
 .idea/
+.openidea/
 .vscode/
 .DS_Store
 Thumbs.db
