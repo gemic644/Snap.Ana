@@ -2,17 +2,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, FixedOffset, TimeZone};
+use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use rand::Rng;
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
+use crate::hoyolab::{
+    build_stoken_cookie, compute_ds_v1, extract_cookie_device_fp, random_ds_r_chars,
+    resolve_device_pair, HoyolabAccount, CN_LK2, CN_VERSION,
+};
 use crate::models::{GachaItem, Quality, QUERY_TYPES};
 use crate::uigf::parse_cn_datetime;
 
 const CN_ENDPOINT: &str = "https://public-operation-hk4e.mihoyo.com/gacha_info/api/getGachaLog";
 const OS_ENDPOINT: &str =
     "https://public-operation-hk4e-sg.hoyoverse.com/gacha_info/api/getGachaLog";
+const CN_GEN_AUTHKEY_ENDPOINT: &str = "https://api-takumi.mihoyo.com/binding/api/genAuthKey";
+const CN_APP_REFERER: &str = "https://app.mihoyo.com";
+const GACHA_AUTH_APP_ID: &str = "webview_gacha";
 const PAGE_SIZE: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +27,8 @@ pub struct GachaQuery {
     pub endpoint: String,
     pub authkey: String,
     pub authkey_ver: String,
+    pub sign_type: String,
+    pub auth_appid: String,
     pub game_biz: String,
     pub lang: String,
     pub is_oversea: bool,
@@ -80,6 +89,8 @@ impl GachaQuery {
 
         let mut authkey = None;
         let mut authkey_ver = "1".to_string();
+        let mut sign_type = "2".to_string();
+        let mut auth_appid = GACHA_AUTH_APP_ID.to_string();
         let mut game_biz = None;
         let mut lang = "zh-cn".to_string();
         let mut server = None;
@@ -96,6 +107,8 @@ impl GachaQuery {
             match key.as_ref() {
                 "authkey" => authkey = Some(val),
                 "authkey_ver" => authkey_ver = val,
+                "sign_type" => sign_type = val,
+                "auth_appid" => auth_appid = val,
                 "game_biz" => game_biz = Some(val),
                 "lang" => lang = val,
                 "server" => server = Some(val),
@@ -127,17 +140,126 @@ impl GachaQuery {
             endpoint,
             authkey,
             authkey_ver,
+            sign_type,
+            auth_appid,
             game_biz,
             lang,
             is_oversea,
         })
     }
 
+    /// 对齐原版 `GachaLogQuerySTokenProvider` + `BindingClient2.GenerateAuthenticationKeyAsync`：
+    /// 使用当前账号的 stoken 调用 `binding/api/genAuthKey`（`auth_appid=webview_gacha`）
+    /// 换取临时祈愿 authkey，无需用户粘贴链接。原版仅支持国服，国际服返回明确错误。
+    pub fn from_stoken(acc: &HoyolabAccount) -> AppResult<Self> {
+        Self::from_stoken_with_base(acc, None)
+    }
+
+    /// 与 `from_stoken` 相同，但允许测试注入本地模拟端点（避免外网请求与真实账号依赖）。
+    pub fn from_stoken_with_base(
+        acc: &HoyolabAccount,
+        endpoint_override: Option<&str>,
+    ) -> AppResult<Self> {
+        if acc.is_oversea {
+            return Err(AppError::InvalidInput(
+                "国际服暂不支持通过账号直接获取祈愿记录，请使用游戏缓存提取或手动粘贴链接".into(),
+            ));
+        }
+        let stoken_cookie = build_stoken_cookie(&acc.cookie).ok_or_else(|| {
+            AppError::InvalidInput(
+                "当前账号 Cookie 缺少 stoken，无法直接获取祈愿授权；请重新扫码登录，或使用游戏缓存 / 手动链接"
+                    .into(),
+            )
+        })?;
+        let uid: i64 = acc
+            .uid
+            .trim()
+            .parse()
+            .map_err(|_| AppError::InvalidInput(format!("UID 格式无效：{}", acc.uid)))?;
+        let region = crate::models::server_region(&acc.uid).unwrap_or("cn_gf01");
+        let url = endpoint_override.unwrap_or(CN_GEN_AUTHKEY_ENDPOINT);
+        let body = serde_json::json!({
+            "auth_appid": GACHA_AUTH_APP_ID,
+            "game_biz": "hk4e_cn",
+            "game_uid": uid,
+            "region": region,
+        });
+        let body_str = serde_json::to_string(&body)?;
+        let t = Utc::now().timestamp();
+        let r = random_ds_r_chars();
+        let ds = compute_ds_v1(CN_LK2, t, &r);
+
+        let cookie_fp = extract_cookie_device_fp(&acc.cookie).unwrap_or_default();
+        let explicit_fp = if !acc.device_fp.is_empty() {
+            acc.device_fp.as_str()
+        } else {
+            cookie_fp.as_str()
+        };
+        let (device_id, device_fp) = resolve_device_pair(&acc.device_id, explicit_fp, url);
+
+        let client = acc.client()?;
+        let mut rb = client
+            .post(url)
+            .header(
+                "User-Agent",
+                format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBS/{CN_VERSION}"),
+            )
+            .header("Accept", "application/json")
+            .header("x-rpc-app_version", CN_VERSION)
+            .header("x-rpc-client_type", "5")
+            .header("x-rpc-device_id", &device_id)
+            .header("Cookie", stoken_cookie)
+            .header("Referer", CN_APP_REFERER)
+            .header("DS", ds)
+            .header("Content-Type", "application/json")
+            .body(body_str);
+        if !device_fp.is_empty() {
+            rb = rb.header("x-rpc-device_fp", device_fp);
+        }
+        let resp = rb.send()?;
+        if !resp.status().is_success() {
+            return Err(AppError::Network(format!("HTTP {}", resp.status())));
+        }
+        let json: Value = resp.json()?;
+        let data: Value = crate::hoyolab::parse_retcode_data(json)?;
+        let authkey = data
+            .get("authkey")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if authkey.is_empty() {
+            return Err(AppError::Parse("genAuthKey 响应缺少 authkey".into()));
+        }
+        let authkey_ver = data
+            .get("authkey_ver")
+            .and_then(value_to_i64)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "1".to_string());
+        let sign_type = data
+            .get("sign_type")
+            .and_then(value_to_i64)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "2".to_string());
+        Ok(Self {
+            endpoint: CN_ENDPOINT.to_string(),
+            authkey,
+            authkey_ver,
+            sign_type,
+            auth_appid: GACHA_AUTH_APP_ID.to_string(),
+            game_biz: "hk4e_cn".to_string(),
+            lang: "zh-cn".to_string(),
+            is_oversea: false,
+        })
+    }
+
     pub fn page_url(&self, gacha_type: u32, end_id: i64) -> String {
         format!(
-            "{}?authkey_ver={}&game_biz={}&lang={}&gacha_type={}&size={}&end_id={}&authkey={}",
+            "{}?authkey_ver={}&sign_type={}&auth_appid={}&game_biz={}&lang={}&gacha_type={}&size={}&end_id={}&authkey={}",
             self.endpoint,
             self.authkey_ver,
+            self.sign_type,
+            self.auth_appid,
             self.game_biz,
             self.lang,
             gacha_type,
@@ -300,6 +422,49 @@ pub fn extract_url_from_webcache(exe_path: &std::path::Path) -> AppResult<String
             "缓存中未找到祈愿历史 URL（authkey 可能尚未生成）。请在游戏内重新打开“历史记录”页面后再试".into(),
         )
     })
+}
+
+/// 解析在线抓取所需的祈愿授权：优先使用当前登录账号的 stoken 直接换取 authkey，
+/// 失败时回退到游戏 webCaches 缓存；两者都不可用时返回可操作的错误提示。
+pub fn resolve_gacha_query(
+    account: Option<&HoyolabAccount>,
+    exe_path: Option<&std::path::Path>,
+) -> AppResult<GachaQuery> {
+    resolve_gacha_query_with_base(account, exe_path, None)
+}
+
+/// 与 `resolve_gacha_query` 相同，但允许测试注入 genAuthKey 的本地模拟端点。
+pub fn resolve_gacha_query_with_base(
+    account: Option<&HoyolabAccount>,
+    exe_path: Option<&std::path::Path>,
+    gen_endpoint_override: Option<&str>,
+) -> AppResult<GachaQuery> {
+    let mut account_err = None;
+    if let Some(acc) = account {
+        match GachaQuery::from_stoken_with_base(acc, gen_endpoint_override) {
+            Ok(q) => return Ok(q),
+            Err(e) => account_err = Some(e),
+        }
+    }
+    if let Some(exe) = exe_path.filter(|p| !p.as_os_str().is_empty()) {
+        match extract_url_from_webcache(exe).and_then(|url| GachaQuery::parse(&url)) {
+            Ok(q) => return Ok(q),
+            Err(cache_err) => {
+                return Err(match account_err {
+                    Some(account_err) => AppError::InvalidInput(format!(
+                        "{account_err}；从游戏缓存提取也失败：{cache_err}"
+                    )),
+                    None => cache_err,
+                });
+            }
+        }
+    }
+    Err(account_err.unwrap_or_else(|| {
+        AppError::InvalidInput(
+            "未登录账号且未设置游戏路径，无法自动获取祈愿记录授权；请先登录账号，或在“游戏启动”页设置游戏路径后重试"
+                .into(),
+        )
+    }))
 }
 
 pub fn find_url_in_bytes(bytes: &[u8]) -> Option<String> {

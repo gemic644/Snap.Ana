@@ -1269,3 +1269,169 @@ fn bbs_avatar_fetch_cn_wapi_and_oversea_fallbacks() {
         .unwrap_or("")
         .contains("ltoken=V1"));
 }
+
+#[test]
+fn gacha_stoken_authkey_request_matches_hutao_binding_contract() {
+    use snap_ana::gacha::GachaQuery;
+
+    let srv = MockHttpServer::start(|req| match req.path_and_query.as_str() {
+        "/binding/api/genAuthKey" => MockResponse::json(&json!({
+            "retcode": 0,
+            "message": "OK",
+            "data": { "authkey": "genKey+/=", "authkey_ver": 2, "sign_type": 2 }
+        })),
+        "/binding/api/genAuthKey_err" => MockResponse::json(&json!({
+            "retcode": -100,
+            "message": "login expired",
+            "data": null
+        })),
+        "/binding/api/genAuthKey_empty" => MockResponse::json(&json!({
+            "retcode": 0,
+            "message": "OK",
+            "data": { "authkey": "", "authkey_ver": 2, "sign_type": 2 }
+        })),
+        _ => MockResponse::text(404, "not found"),
+    });
+
+    let acc = HoyolabAccount::new(
+        "123456789",
+        "stuid=10001; mid=mid_abc; stoken=ST==; cookie_token_v2=secret; account_id_v2=10001",
+    )
+    .unwrap()
+    .with_device_info("did-gacha", "fp-gacha");
+
+    let ep = format!("{}/binding/api/genAuthKey", srv.base_url);
+    let q = GachaQuery::from_stoken_with_base(&acc, Some(&ep)).unwrap();
+    assert_eq!(q.authkey, "genKey+/=");
+    assert_eq!(q.authkey_ver, "2");
+    assert_eq!(q.game_biz, "hk4e_cn");
+    assert!(!q.is_oversea);
+    let page_url = q.page_url(301, 0);
+    assert!(
+        page_url.contains("authkey=genKey%2B%2F%3D"),
+        "generated authkey must be percent-encoded in page URL: {page_url}"
+    );
+    assert!(page_url.contains("authkey_ver=2"));
+    assert!(page_url.contains("sign_type=2"));
+    assert!(page_url.contains("auth_appid=webview_gacha"));
+
+    let reqs = srv.snapshot_requests();
+    assert_eq!(reqs.len(), 1);
+    let r = &reqs[0];
+    assert_eq!(r.method, "POST");
+    assert_eq!(r.path_and_query, "/binding/api/genAuthKey");
+    assert_eq!(
+        r.header("Cookie"),
+        Some("stuid=10001; mid=mid_abc; stoken=ST=="),
+        "genAuthKey must send only stoken credential fields"
+    );
+    assert!(!r.header("Cookie").unwrap_or("").contains("cookie_token"));
+    assert_eq!(r.header("Referer"), Some("https://app.mihoyo.com"));
+    assert_eq!(r.header("x-rpc-app_version"), Some("2.119.0"));
+    assert_eq!(r.header("x-rpc-client_type"), Some("5"));
+    assert_eq!(r.header("x-rpc-device_id"), Some("did-gacha"));
+    assert_eq!(r.header("x-rpc-device_fp"), Some("fp-gacha"));
+    assert_eq!(
+        r.header("User-Agent"),
+        Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBS/2.119.0")
+    );
+    let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(body["auth_appid"], "webview_gacha");
+    assert_eq!(body["game_biz"], "hk4e_cn");
+    assert_eq!(body["game_uid"], json!(123456789));
+    assert_eq!(body["region"], "cn_gf01");
+
+    // Gen1 DS 使用 LK2 盐与 6 位字母数字随机串（不含 body / query）
+    let ds = r.header("DS").unwrap();
+    let parts: Vec<&str> = ds.split(',').collect();
+    assert_eq!(parts.len(), 3, "DS v1 format must be t,r,md5: {ds}");
+    let t: i64 = parts[0].parse().unwrap();
+    assert_eq!(parts[1].len(), 6);
+    assert!(parts[1]
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+    assert_eq!(
+        ds,
+        compute_ds_v1("8fb73233f73e200aa1f818b5705d4442", t, parts[1])
+    );
+
+    // 缺少 stoken / 国际服在发请求前就给出明确错误
+    let no_stoken = HoyolabAccount::new("123456789", "cookie_token_v2=ct").unwrap();
+    let e = GachaQuery::from_stoken_with_base(&no_stoken, Some(&ep)).unwrap_err();
+    assert!(e.to_string().contains("stoken"), "{e}");
+    let os_acc = HoyolabAccount::new("612345678", "stuid=1; mid=m; stoken=st").unwrap();
+    let e = GachaQuery::from_stoken_with_base(&os_acc, Some(&ep)).unwrap_err();
+    assert!(e.to_string().contains("国际服"), "{e}");
+
+    // 服务端错误码与空 authkey 必须报错而不是继续抓取
+    let err_ep = format!("{}/binding/api/genAuthKey_err", srv.base_url);
+    let e = GachaQuery::from_stoken_with_base(&acc, Some(&err_ep)).unwrap_err();
+    assert!(matches!(e, AppError::Api { code: -100, .. }), "{e}");
+    assert!(e.to_string().contains("Cookie"), "{e}");
+    let empty_ep = format!("{}/binding/api/genAuthKey_empty", srv.base_url);
+    let e = GachaQuery::from_stoken_with_base(&acc, Some(&empty_ep)).unwrap_err();
+    assert!(matches!(e, AppError::Parse(_)), "{e}");
+}
+
+#[test]
+fn gacha_resolve_prefers_stoken_and_falls_back_to_webcache() {
+    use snap_ana::gacha::{resolve_gacha_query_with_base, GachaQuery};
+
+    // 1) 有 stoken 时优先走 genAuthKey，不依赖游戏缓存
+    let srv = MockHttpServer::start(|req| {
+        assert_eq!(req.path_and_query, "/binding/api/genAuthKey");
+        MockResponse::json(&json!({
+            "retcode": 0,
+            "message": "OK",
+            "data": { "authkey": "stokenKey", "authkey_ver": 1, "sign_type": 2 }
+        }))
+    });
+    let acc = HoyolabAccount::new("123456789", "stuid=1; mid=m; stoken=st")
+        .unwrap()
+        .with_device_info("did", "fp");
+    let ep = format!("{}/binding/api/genAuthKey", srv.base_url);
+    let q = resolve_gacha_query_with_base(
+        Some(&acc),
+        Some(std::path::Path::new("/nonexistent/YuanShen.exe")),
+        Some(&ep),
+    )
+    .unwrap();
+    assert_eq!(q.authkey, "stokenKey");
+
+    // 2) Cookie 无 stoken 时自动回退到游戏 webCaches
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir
+        .path()
+        .join("GenshinImpact_Data/webCaches/2.49.0.0/Cache/Cache_Data");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    std::fs::write(
+        cache_dir.join("data_2"),
+        b"https://webstatic.mihoyo.com/hk4e/event/e20190909gacha?authkey=cacheKey\0",
+    )
+    .unwrap();
+    let exe = dir.path().join("GenshinImpact.exe");
+    std::fs::write(&exe, b"MZ").unwrap();
+    let acc_no_stoken = HoyolabAccount::new("123456789", "cookie_token_v2=ct").unwrap();
+    let q = resolve_gacha_query_with_base(Some(&acc_no_stoken), Some(&exe), None).unwrap();
+    assert_eq!(q.authkey, "cacheKey");
+    assert_eq!(
+        GachaQuery::parse(&q.page_url(301, 0)).unwrap().authkey,
+        "cacheKey"
+    );
+
+    // 3) 两者都不可用时返回可操作提示，并保留 stoken / 缓存失败原因
+    let e = resolve_gacha_query_with_base(None, None, None).unwrap_err();
+    assert!(e.to_string().contains("未登录账号"), "{e}");
+    let e = resolve_gacha_query_with_base(Some(&acc_no_stoken), None, None).unwrap_err();
+    assert!(e.to_string().contains("stoken"), "{e}");
+    let e = resolve_gacha_query_with_base(
+        Some(&acc_no_stoken),
+        Some(std::path::Path::new("/nonexistent/YuanShen.exe")),
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        e.to_string().contains("stoken") && e.to_string().contains("游戏缓存"),
+        "combined error should explain both paths: {e}"
+    );
+}
