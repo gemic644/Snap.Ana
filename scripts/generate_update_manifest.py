@@ -12,6 +12,17 @@ import sys
 from datetime import datetime, timezone
 
 
+def markdown_to_plain_notes(body):
+    """Release 正文是 Markdown，客户端更新弹窗按纯文本展示 notes，去掉标题标记即可。"""
+    lines = []
+    for line in body.splitlines():
+        line = line.strip()
+        if line.startswith("#"):
+            line = line.lstrip("#").strip()
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
@@ -49,7 +60,7 @@ def main():
     body_path = os.environ.get("RELEASE_BODY_FILE", "")
     if body_path and os.path.isfile(body_path):
         with open(body_path, "r", encoding="utf-8") as bf:
-            notes = bf.read()[:4000].strip()
+            notes = markdown_to_plain_notes(bf.read())[:4000]
 
     manifest = {
         "version": version,

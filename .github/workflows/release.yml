@@ -15,6 +15,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # git-cliff 需要完整历史与标签才能算出上一个版本到当前标签之间的提交
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -47,13 +50,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist/packager | Format-Table Name, Length
 
+      - name: Generate release notes (git-cliff)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --latest --strip header
+          version: v2.14.2
+        env:
+          OUTPUT: release-notes.md
+          GITHUB_REPO: ${{ github.repository }}
+
       - name: Generate update manifest (latest.json)
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
+        env:
+          RELEASE_BODY_FILE: release-notes.md
         run: |
           $ver = "${{ github.ref_name }}".TrimStart('v')
-          $notes = git log -1 --pretty=%s
-          python scripts/generate_update_manifest.py --version $ver --repo ${{ github.repository }} --tag ${{ github.ref_name }} --dir dist/packager --out dist/packager/latest.json --notes $notes
+          python scripts/generate_update_manifest.py --version $ver --repo ${{ github.repository }} --tag ${{ github.ref_name }} --dir dist/packager --out dist/packager/latest.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content dist/packager/latest.json
 
@@ -84,9 +99,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release-notes.md
           files: |
             snap-ana-windows-x64.zip
             dist/packager/*-setup.exe
             dist/packager/*-setup.exe.sig
             dist/packager/latest.json
-          generate_release_notes: false

@@ -1,0 +1,43 @@
+# git-cliff 配置：按 Conventional Commits 自动生成本次发布的更新说明。
+# `.github/workflows/release.yml` 在推送 v*.*.* 标签时调用：
+#   git-cliff --config cliff.toml --latest --strip header --output release-notes.md
+# 同一份内容会作为 GitHub Release 正文（Markdown），并写入 latest.json 的 notes 供客户端展示。
+
+[changelog]
+header = ""
+body = """
+{% for group, commits in commits | group_by(attribute="group") -%}
+### {{ group | striptags | trim }}
+{% for commit in commits -%}
+- {% if commit.scope %}[{{ commit.scope }}] {% endif %}{{ commit.message }}
+{% endfor %}
+{% endfor %}
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+# 不丢弃非规范提交（由下方 "其他" 兜底），只显式跳过合并提交，避免直接推送的修复从更新说明里消失
+filter_unconventional = false
+split_commits = false
+commit_parsers = [
+  { message = "^Merge", skip = true },
+  { message = "^feat", group = "<!-- 00 -->新功能" },
+  { message = "^fix", group = "<!-- 01 -->问题修复" },
+  { message = "^perf", group = "<!-- 02 -->性能优化" },
+  { message = "^refactor", group = "<!-- 03 -->代码重构" },
+  { message = "^style", group = "<!-- 04 -->界面样式" },
+  { message = "^docs", group = "<!-- 05 -->文档" },
+  { message = "^test", group = "<!-- 06 -->测试" },
+  { message = "^ci", group = "<!-- 07 -->持续集成" },
+  { message = "^chore\\(release\\)", skip = true },
+  { message = "^chore", group = "<!-- 08 -->维护" },
+  { message = "^revert", group = "<!-- 09 -->回滚" },
+  { message = "^.*", group = "<!-- 10 -->其他" },
+]
+protect_breaking_commits = false
+filter_commits = false
+tag_pattern = "v[0-9].*"
+topo_order = false
+sort_commits = "oldest"
