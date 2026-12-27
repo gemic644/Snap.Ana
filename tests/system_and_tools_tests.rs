@@ -530,3 +530,103 @@ fn device_identity_and_fp_cache_persist_subprocess() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+// ============================================================================
+// 场景 9：启动器接口的远程版本查询（本地模拟 getGameBranches，不访问外网）
+// ============================================================================
+
+#[test]
+fn remote_versions_are_read_from_the_launcher_branch_api() {
+    use snap_ana::launcher::version::fetch_remote_versions_from;
+    use snap_ana::launcher::LaunchSchemeKind;
+
+    let server = common::MockHttpServer::start(|_| {
+        common::MockResponse::json(&serde_json::json!({
+            "retcode": 0,
+            "message": "OK",
+            "data": {
+                "game_branches": [
+                    {
+                        "game": { "id": "gopR6Cufr3", "biz": "hk4e_global" },
+                        "main": { "package_id": "p", "branch": "main", "password": "x", "tag": "7.4.0" },
+                        "pre_download": { "package_id": "p", "branch": "predownload", "password": "x", "tag": "7.5.0" }
+                    },
+                    {
+                        "game": { "id": "1Z8W5NHUQb", "biz": "hk4e_cn" },
+                        "main": { "package_id": "q", "branch": "main", "password": "y", "tag": "7.3.0" },
+                        "pre_download": null
+                    }
+                ]
+            }
+        }))
+    });
+
+    // 国际服：最新 7.4.0、预下载 7.5.0
+    let oversea = fetch_remote_versions_from(LaunchSchemeKind::OverseaOfficial, &server.base_url)
+        .expect("oversea branches");
+    assert_eq!(oversea.latest.as_deref(), Some("7.4.0"));
+    assert_eq!(oversea.predownload.as_deref(), Some("7.5.0"));
+    assert!(oversea.has_update(Some("7.3.0")));
+    assert!(oversea.has_predownload(Some("7.3.0")));
+    assert!(!oversea.has_update(Some("7.4.0")));
+
+    // 国服：最新 7.3.0、未开放预下载
+    let cn = fetch_remote_versions_from(LaunchSchemeKind::CnOfficial, &server.base_url)
+        .expect("cn branches");
+    assert_eq!(cn.latest.as_deref(), Some("7.3.0"));
+    assert_eq!(cn.predownload, None);
+    assert!(!cn.has_update(Some("7.3.0")));
+    assert!(!cn.has_predownload(Some("7.3.0")));
+
+    // 每次请求带的是该服务器自己的 launcher_id 与 game_id
+    let reqs = server.snapshot_requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0]
+        .path_and_query
+        .starts_with("/hyp/hyp-connect/api/getGameBranches"));
+    assert_eq!(
+        reqs[0].query_param("game_ids[]").as_deref(),
+        Some("gopR6Cufr3")
+    );
+    assert_eq!(
+        reqs[0].query_param("launcher_id").as_deref(),
+        Some("VYTpXlbWo8")
+    );
+    assert_eq!(
+        reqs[1].query_param("game_ids[]").as_deref(),
+        Some("1Z8W5NHUQb")
+    );
+    assert_eq!(
+        reqs[1].query_param("launcher_id").as_deref(),
+        Some("jGHBHlcOq1")
+    );
+}
+
+#[test]
+fn remote_versions_report_api_errors_and_skip_cloud() {
+    use snap_ana::launcher::version::fetch_remote_versions_from;
+    use snap_ana::launcher::LaunchSchemeKind;
+
+    let rejected = common::MockHttpServer::start(|_| {
+        common::MockResponse::json(&serde_json::json!({
+            "retcode": -1, "message": "boom", "data": null
+        }))
+    });
+    let err = fetch_remote_versions_from(LaunchSchemeKind::CnOfficial, &rejected.base_url)
+        .expect_err("non-zero retcode must be an error");
+    assert!(err.to_string().contains("boom"), "unexpected error: {err}");
+
+    let empty = common::MockHttpServer::start(|_| {
+        common::MockResponse::json(&serde_json::json!({
+            "retcode": 0, "message": "OK", "data": { "game_branches": [] }
+        }))
+    });
+    assert!(
+        fetch_remote_versions_from(LaunchSchemeKind::CnOfficial, &empty.base_url).is_err(),
+        "缺少本游戏分支时必须报错，而不是静默当作没有更新"
+    );
+
+    // 云·原神没有本地游戏版本：不发请求直接报错
+    assert!(fetch_remote_versions_from(LaunchSchemeKind::Cloud, &empty.base_url).is_err());
+    assert_eq!(empty.request_count(), 1);
+}
