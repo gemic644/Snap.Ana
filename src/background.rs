@@ -12,6 +12,7 @@ use crate::dailynote::DailyNote;
 use crate::error::{AppError, AppResult};
 use crate::gacha::{extract_url_from_webcache, FetchProgress, GachaLogClient, GachaQuery};
 use crate::injector::{InjectionSession, InjectionStatus, UnlockerOptions};
+use crate::launcher::automation::{AutomationConfig, AutomationOutcome};
 use crate::launcher::LaunchConfig;
 use crate::models::GachaItem;
 use crate::storage::Database;
@@ -26,6 +27,8 @@ pub enum TaskEvent {
         quiet: bool,
     },
     GameLaunched(AppResult<u32>),
+    /// 「自动化任务」联动执行完毕（游戏启动后拉起 BetterGI 的结果）
+    AutomationDone(AutomationOutcome),
     /// 自动注入已找到新启动的游戏，但注入失败（与手动注入失败区分提示，不覆盖手动注入状态）
     AutoInjectFailed(String),
     UigfImported(AppResult<(usize, String, usize)>),
@@ -346,12 +349,23 @@ impl TaskBridge {
         });
     }
 
-    pub fn start_launch(&self, waker: Waker, mut cfg: LaunchConfig, hoyolab_cookie: String) {
+    pub fn start_launch(
+        &self,
+        waker: Waker,
+        mut cfg: LaunchConfig,
+        hoyolab_cookie: String,
+        automation: AutomationConfig,
+    ) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = crate::launcher::prepare_launch_config(&mut cfg, &hoyolab_cookie)
                 .and_then(|_| crate::launcher::launch_game(&cfg));
+            let pid = res.as_ref().ok().copied();
             let _ = tx.send(TaskEvent::GameLaunched(res));
+            // 先入队启动事件再派生联动线程，保证 UI 提示顺序固定为「游戏已启动」→ 联动结果
+            if let Some(pid) = pid {
+                spawn_automation(&tx, &waker, pid, &automation);
+            }
             waker.wake();
         });
     }
@@ -814,8 +828,16 @@ impl TaskBridge {
         launch_cfg: LaunchConfig,
         unlocker_cfg: UnlockerOptions,
         hoyolab_cookie: String,
+        automation: AutomationConfig,
     ) {
-        self.launch_and_inject(waker, launch_cfg, unlocker_cfg, false, hoyolab_cookie);
+        self.launch_and_inject(
+            waker,
+            launch_cfg,
+            unlocker_cfg,
+            false,
+            hoyolab_cookie,
+            automation,
+        );
     }
 
     pub fn start_attach_inject(
@@ -824,7 +846,14 @@ impl TaskBridge {
         launch_cfg: LaunchConfig,
         unlocker_cfg: UnlockerOptions,
     ) {
-        self.launch_and_inject(waker, launch_cfg, unlocker_cfg, true, String::new());
+        self.launch_and_inject(
+            waker,
+            launch_cfg,
+            unlocker_cfg,
+            true,
+            String::new(),
+            AutomationConfig::default(),
+        );
     }
 
     fn launch_and_inject(
@@ -834,6 +863,7 @@ impl TaskBridge {
         unlocker_cfg: UnlockerOptions,
         attach_running: bool,
         hoyolab_cookie: String,
+        automation: AutomationConfig,
     ) {
         let tx = self.tx.clone();
         let holder = Arc::clone(&self.injection_session);
@@ -862,6 +892,11 @@ impl TaskBridge {
                         *guard = Some(session);
                     }
                     let _ = tx.send(TaskEvent::InjectionStarted(Ok(msg)));
+                    // 附加到已运行的游戏不触发联动（与原版 Resume 流程不含该处理器一致）；
+                    // 先入队注入事件再派生联动线程，保证 UI 提示顺序固定
+                    if !attach_running {
+                        spawn_automation(&tx, &waker, pid, &automation);
+                    }
                 }
                 Err(e) => {
                     let _ = tx.send(TaskEvent::InjectionStarted(Err(e)));
@@ -994,4 +1029,23 @@ impl TaskBridge {
             }
         });
     }
+}
+
+/// 开启「自动化任务」时在独立线程等待游戏主窗口并拉起 BetterGI（可能等待数十秒，不能阻塞启动线程），
+/// 结果通过 `AutomationDone` 回报 UI。
+fn spawn_automation(
+    tx: &mpsc::Sender<TaskEvent>,
+    waker: &Waker,
+    pid: u32,
+    automation: &AutomationConfig,
+) {
+    if !automation.enabled {
+        return;
+    }
+    let (tx, waker, cfg) = (tx.clone(), waker.clone(), automation.clone());
+    std::thread::spawn(move || {
+        let outcome = crate::launcher::automation::run(pid, &cfg);
+        let _ = tx.send(TaskEvent::AutomationDone(outcome));
+        waker.wake();
+    });
 }

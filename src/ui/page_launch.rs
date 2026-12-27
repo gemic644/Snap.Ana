@@ -29,6 +29,7 @@ struct LaunchActions {
     open_screenshots: bool,
     pick_game_exe: bool,
     pick_custom_program: bool,
+    pick_bettergi: bool,
     pick_delayed_for: Option<usize>,
     add_delayed: bool,
     remove_delayed: Option<usize>,
@@ -499,6 +500,13 @@ impl HutaoApp {
                 self.save_settings();
             }
         }
+        if let Some(paths) = ui.file_dialog_result("pick-bettergi") {
+            if let Some(p) = paths.first() {
+                self.settings.automation.bettergi_path = p.display().to_string();
+                self.save_settings();
+                ui.toast("BetterGI 路径已保存").success();
+            }
+        }
         if let Some(idx) = self.delayed_pick_index {
             if let Some(paths) = ui.file_dialog_result("pick-delayed-program") {
                 if let Some(p) = paths.first() {
@@ -833,8 +841,87 @@ impl HutaoApp {
                 });
             });
 
-            // ── 第二组：时长统计与本地工具卡 ──
+            // ── 第二组：自动化任务、时长统计与本地工具卡 ──
             ui.card().w_fill().gap(0).py(4).children(|ui| {
+                // 「自动化任务」：开关 + 展开项「BetterGI 路径」（对齐原版「联动」区第一行）
+                ui.row().w_fill().items_center().gap(10).py(6).children(|ui| {
+                    let mf = ui.theme().muted_foreground;
+                    ui.icon(IconName::Keyboard).size(18).text_color(mf);
+                    ui.column().w(Sizing::Grow(1.0)).min_w(0).gap(2).children(|ui| {
+                        ui.text("自动化任务").font_medium();
+                        ui.text("在游戏启动后尝试启动并使用 BetterGI 进行自动化任务")
+                            .text_sm()
+                            .muted();
+                    });
+                    let mut enabled = self.settings.automation.enabled;
+                    if labeled_switch(ui, &mut enabled, "自动化任务", "开", "关", "") {
+                        self.settings.automation.enabled = enabled;
+                        self.save_settings();
+                    }
+                    let icon = if self.launch_automation_expanded {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    };
+                    if ui
+                        .button("")
+                        .ghost()
+                        .small()
+                        .icon(icon)
+                        .icon_only()
+                        .tooltip("展开或收起自动化任务")
+                        .aria_label("展开或收起自动化任务")
+                        .clicked()
+                    {
+                        self.launch_automation_expanded = !self.launch_automation_expanded;
+                    }
+                });
+                if self.launch_automation_expanded {
+                    divider(ui);
+                    // 原版 SettingsExpanderHelper.IsItemsEnabled：总开关关闭时展开项不可用
+                    ui.container(Style::default().w_fill())
+                        .disabled(!self.settings.automation.enabled)
+                        .children(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .items_center()
+                                .gap(12)
+                                .px(14)
+                                .py(10)
+                                .children(|ui| {
+                                    let mf = ui.theme().muted_foreground;
+                                    ui.icon(IconName::Folder).size(18).text_color(mf);
+                                    ui.column()
+                                        .w(Sizing::Grow(1.0))
+                                        .min_w(0)
+                                        .gap(3)
+                                        .children(|ui| {
+                                            ui.text("BetterGI 路径").font_medium();
+                                            ui.text("手动指定 BetterGI 可执行文件路径，留空则使用默认 URI 协议启动")
+                                                .text_sm()
+                                                .muted();
+                                        });
+                                    ui.text_input(&mut self.settings.automation.bettergi_path)
+                                        .w(320)
+                                        .mono()
+                                        .aria_label("BetterGI 路径")
+                                        .changed()
+                                        .then(|| self.save_settings());
+                                    if ui
+                                        .button("")
+                                        .outline()
+                                        .icon(IconName::FileOpen)
+                                        .icon_only()
+                                        .tooltip("选择 BetterGI 可执行文件")
+                                        .aria_label("选择 BetterGI 可执行文件")
+                                        .clicked()
+                                    {
+                                        act.pick_bettergi = true;
+                                    }
+                                });
+                        });
+                }
+                divider(ui);
                 ui.row().w_fill().items_center().gap(10).py(6).children(|ui| {
                     let mf = ui.theme().muted_foreground;
                     ui.icon(IconName::Clock).size(18).text_color(mf);
@@ -1788,6 +1875,14 @@ impl HutaoApp {
                     .title("选择自定义启动程序"),
             );
         }
+        if act.pick_bettergi {
+            ui.show_file_dialog(
+                "pick-bettergi",
+                FileDialog::open_file()
+                    .filter("可执行程序", &["exe"])
+                    .title("选择 BetterGI 可执行文件"),
+            );
+        }
         if let Some(i) = act.pick_delayed_for {
             self.delayed_pick_index = Some(i);
             ui.show_file_dialog(
@@ -2286,6 +2381,7 @@ impl HutaoApp {
             self.settings.launch.clone(),
             self.unlocker_options.clone(),
             self.settings.cookie.clone(),
+            self.settings.automation.clone(),
         );
         ui.toast("正在启动游戏并注入 UnlockerIsland...").primary();
     }
@@ -2302,8 +2398,12 @@ impl HutaoApp {
                     crate::launcher::spawn_delayed_programs(self.launch_delayed.entries.clone());
                 }
                 let cfg = self.settings.launch.clone();
-                self.bridge
-                    .start_launch(ui.waker(), cfg, self.settings.cookie.clone());
+                self.bridge.start_launch(
+                    ui.waker(),
+                    cfg,
+                    self.settings.cookie.clone(),
+                    self.settings.automation.clone(),
+                );
             }
             Err(e) => {
                 ui.toast("无法启动游戏")

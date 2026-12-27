@@ -35,6 +35,7 @@ use crate::game_record::{
 };
 use crate::injector::{InjectionStatus, UnlockerOptions};
 use crate::interchange::AchievementArchive;
+use crate::launcher::automation::AutomationOutcome;
 use crate::models::{GachaArchive, GachaItem};
 use crate::qrcode_login::{QrSession, QrStatus};
 use crate::signin::SignInStatus;
@@ -364,6 +365,8 @@ pub struct HutaoApp {
     /// 启动游戏页内标签：0 = 游戏选项，1 = 自定义启动，2 = 注入选项
     pub launch_tab: usize,
     pub launch_args_expanded: bool,
+    /// 「自动化任务」展开项（BetterGI 路径）是否展开，默认收起
+    pub launch_automation_expanded: bool,
     pub launch_num_drafts: std::collections::HashMap<String, String>,
     pub resin_prompt_open: bool,
     pub launch_delayed: crate::launcher::extras::LaunchDelayedConfig,
@@ -585,6 +588,7 @@ impl HutaoApp {
             playtime_poll_tick: Instant::now(),
             launch_tab: 0,
             launch_args_expanded: true,
+            launch_automation_expanded: false,
             launch_num_drafts: std::collections::HashMap::new(),
             resin_prompt_open: false,
             launch_delayed: initial_delayed_cfg,
@@ -904,6 +908,22 @@ impl HutaoApp {
                             .description(e.to_string())
                             .danger()
                             .duration(Duration::from_secs(8));
+                    }
+                },
+                TaskEvent::AutomationDone(outcome) => match outcome {
+                    AutomationOutcome::Started => {
+                        ui.toast("BetterGI 已启动").primary();
+                    }
+                    AutomationOutcome::ProtocolNotRegistered => {
+                        ui.toast("启动协议尚未注册，请确保 BetterGI 已安装并至少运行一次")
+                            .warning();
+                    }
+                    AutomationOutcome::NoMainWindow => {
+                        ui.toast("启动 BetterGI 时遇到问题：未找到游戏主窗口")
+                            .danger();
+                    }
+                    AutomationOutcome::LaunchFailed(e) => {
+                        ui.toast("启动 BetterGI 失败").description(e).danger();
                     }
                 },
                 TaskEvent::UigfImported(res) => match res {
@@ -3002,6 +3022,16 @@ fn log_task_event(ev: &TaskEvent) {
         TaskEvent::GameLaunched(r) => match r {
             Ok(pid) => log::log_info(&format!("游戏已启动，PID={pid}")),
             Err(e) => log::log_error(&format!("启动游戏失败：{e}")),
+        },
+        TaskEvent::AutomationDone(r) => match r {
+            AutomationOutcome::Started => log::log_info("BetterGI 已启动"),
+            AutomationOutcome::ProtocolNotRegistered => {
+                log::log_warn("BetterGI 未启动：指定的路径无效或协议尚未注册")
+            }
+            AutomationOutcome::NoMainWindow => log::log_error("BetterGI 未启动：未找到游戏主窗口"),
+            AutomationOutcome::LaunchFailed(e) => {
+                log::log_error(&format!("BetterGI 启动失败：{e}"))
+            }
         },
         TaskEvent::UigfImported(r) => match r {
             Ok((count, ver, uids)) => log::log_info(&format!(
