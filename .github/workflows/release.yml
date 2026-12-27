@@ -39,10 +39,19 @@ jobs:
       - name: Install cargo-packager
         run: cargo install cargo-packager --version 0.11.8 --locked
 
+      - name: Fetch signing key from Config Workers
+        id: signing_key
+        uses: gemic644/config-workers@main
+        with:
+          url: https://config-workers.lantianhaian.workers.dev
+          workspace: Snap.Ana
+          api-key: ${{ secrets.CONFIG_API_KEY }}
+          key: CARGO_PACKAGER_SIGN_PRIVATE_KEY
+
       - name: Build NSIS installer with cargo-packager (signed)
         shell: pwsh
         env:
-          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ steps.signing_key.outputs.value }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ''
         run: |
           # before-packaging-command 会保证原生 DLL 和 release 二进制是最新构建

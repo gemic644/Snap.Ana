@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 
-/// minisign 公钥（base64 编码的 minisign public key box），与 GitHub Secrets 中的私钥配对。
-/// 私钥绝不写入代码仓库，只存放在 GitHub Secrets（`CARGO_PACKAGER_SIGN_PRIVATE_KEY`）。
+/// minisign 公钥（base64 编码的 minisign public key box），与 Config Workers 中工作区 `Snap.Ana` 的
+/// `CARGO_PACKAGER_SIGN_PRIVATE_KEY` 私钥配对。
+/// 私钥绝不写入代码仓库，只存放在 Config Workers 配置中心。
 pub const UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJFOTZDQzg0QTFBRkZBRDkKUldUWitxK2hoTXlXdm5qOUhqY05nWHAxR0hxcUdEUXAyWFhaUEJZZVlUOXhldC9iQkZyOU15TW0K";
 
 /// 默认更新清单端点：GitHub Releases `latest` 固定地址下的 `latest.json`。
