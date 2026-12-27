@@ -130,28 +130,49 @@ fn avatar_from_game_record_data(data: &Value, role: &Value) -> String {
 }
 
 /// 从米游社 `getUserFullInfo` 返回的 `user_info` 解析社区头像：
-/// 优先取 `avatar_ext.hd_resources` 中编码为静态 PNG(4) / WebP(1) 的高清资源
-/// （`format` 枚举：1=WebP, 2=APNG, 3=GIF, 4=PNG；GIF/APNG 动图当前位图控件不解码，故跳过）；
-/// 否则回退 `avatar_url`，再回退官方默认头像图床（对齐原版 `UserInfo.AvatarUri`）。
+/// 对齐原版 `UserInfo.AvatarUri`：优先取 `avatar_ext.hd_resources` 中与 `avatar_type`
+/// 对应的高清资源，其次取静态 PNG(4) / WebP(1) 资源（1=WebP, 2=APNG, 3=GIF, 4=PNG；
+/// 动图当前位图控件不解码，故跳过）；再回退 `avatar_url`（协议相对地址补全为 https），
+/// 最后回退官方默认头像图床。
 pub fn parse_bbs_avatar_url(user_info: &Value, is_oversea: bool) -> String {
     if let Some(ext) = user_info.get("avatar_ext") {
         if let Some(arr) = ext.get("hd_resources").and_then(|v| v.as_array()) {
-            // 优先 PNG(4)，其次 WebP(1)，保证静态头像一定有可解码的像素
-            for want_fmt in [4, 1] {
+            let avatar_type = ext.get("avatar_type").and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+            });
+            // 原版按 `avatar_type` 选对应资源；本控件只静态解码 PNG(4) / WebP(1)，
+            // 动图(APNG/GIF)不选，避免选中无法解码的资源导致整张头像空白。
+            let mut formats: Vec<i64> = Vec::with_capacity(2);
+            if let Some(t) = avatar_type {
+                if t == 4 || t == 1 {
+                    formats.push(t);
+                }
+            }
+            for f in [4, 1] {
+                if !formats.contains(&f) {
+                    formats.push(f);
+                }
+            }
+            for want_fmt in formats {
                 for r in arr {
-                    if r.get("format").and_then(|v| v.as_i64()) != Some(want_fmt) {
+                    let fmt = r.get("format").and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                    });
+                    if fmt != Some(want_fmt) {
                         continue;
                     }
-                    let url = str_of(r, &["url"]);
-                    if url.starts_with("http") {
+                    let url = normalize_http_url(&str_of(r, &["url"]));
+                    if !url.is_empty() {
                         return url;
                     }
                 }
             }
         }
     }
-    let avatar_url = str_of(user_info, &["avatar_url"]);
-    if avatar_url.starts_with("http://") || avatar_url.starts_with("https://") {
+    let avatar_url = normalize_http_url(&str_of(user_info, &["avatar_url"]));
+    if !avatar_url.is_empty() {
         return avatar_url;
     }
     let avatar_id = u32_of(user_info, &["avatar"]).max(1);
@@ -159,6 +180,17 @@ pub fn parse_bbs_avatar_url(user_info: &Value, is_oversea: bool) -> String {
         format!("https://img-os-static.hoyolab.com/avatar/avatar{avatar_id}.png")
     } else {
         format!("https://bbs-static.miyoushe.com/avatar/avatar{avatar_id}.png")
+    }
+}
+
+fn normalize_http_url(raw: &str) -> String {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix("//") {
+        format!("https://{rest}")
+    } else if s.starts_with("http://") || s.starts_with("https://") {
+        s.to_string()
+    } else {
+        String::new()
     }
 }
 
@@ -188,13 +220,22 @@ fn send_full_info(
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(acc.timeout_secs.clamp(1, 8)))
         .build()?;
+    // 与战绩/绑定角色请求共用持久化设备身份与指纹，避免因设备不一致被风控拒绝。
+    let cookie_fp = if !acc.device_fp.is_empty() {
+        acc.device_fp.clone()
+    } else {
+        crate::hoyolab::extract_cookie_device_fp(&acc.cookie).unwrap_or_default()
+    };
+    let (device_id, device_fp) =
+        crate::hoyolab::resolve_device_pair(&acc.device_id, &cookie_fp, url);
     let mut rb = client
         .get(url)
         .header("Cookie", cookie)
         .header("User-Agent", ua)
+        .header("Accept", "application/json")
         .header("x-rpc-app_version", ver)
         .header("x-rpc-client_type", if is_cn_app { "2" } else { "5" })
-        .header("x-rpc-device_id", &acc.device_id)
+        .header("x-rpc-device_id", &device_id)
         .header(
             "Referer",
             if acc.is_oversea {
@@ -206,13 +247,8 @@ fn send_full_info(
     if !ds.is_empty() {
         rb = rb.header("DS", ds);
     }
-    let fp = if !acc.device_fp.is_empty() {
-        acc.device_fp.clone()
-    } else {
-        crate::hoyolab::extract_cookie_device_fp(&acc.cookie).unwrap_or_default()
-    };
-    if !fp.is_empty() {
-        rb = rb.header("x-rpc-device_fp", &fp);
+    if !device_fp.is_empty() {
+        rb = rb.header("x-rpc-device_fp", &device_fp);
     }
     let json: Value = rb.send()?.json()?;
     parse_retcode_data(json)
@@ -261,7 +297,7 @@ pub fn fetch_bbs_avatar_url_with_base(
             &url,
             CookieType::SToken,
             "2.119.0",
-            "Mozilla/5.0 (Linux; Android 13) Mobile miHoYoBBS/2.119.0",
+            "Mozilla/5.0 (Linux; Android 15) Mobile miHoYoBBS/2.119.0",
         ) {
             let uinfo = data.get("user_info").unwrap_or(&data);
             return Ok(parse_bbs_avatar_url(uinfo, false));
@@ -275,9 +311,9 @@ pub fn fetch_bbs_avatar_url_with_base(
         (Some(b), false) => format!("{}/cn_wapi_full?uid={aid}", b.trim_end_matches('/')),
         (Some(b), true) => format!("{}/cn_wapi_full", b.trim_end_matches('/')),
         (None, false) => {
-            format!("https://bbs-api.mihoyo.com/user/wapi/getUserFullInfo?uid={aid}&gids=2")
+            format!("https://bbs-api.miyoushe.com/user/wapi/getUserFullInfo?uid={aid}&gids=2")
         }
-        (None, true) => "https://bbs-api.mihoyo.com/user/wapi/getUserFullInfo?gids=2".to_string(),
+        (None, true) => "https://bbs-api.miyoushe.com/user/wapi/getUserFullInfo?gids=2".to_string(),
     };
     let data = send_full_info(
         acc,
@@ -288,6 +324,22 @@ pub fn fetch_bbs_avatar_url_with_base(
     )?;
     let uinfo = data.get("user_info").unwrap_or(&data);
     Ok(parse_bbs_avatar_url(uinfo, false))
+}
+
+/// 查询单个游戏角色的名片头像（弱风控的 `roleBasicInfo` 返回的 `AvatarUrl`）。
+pub fn fetch_role_avatar_url(acc: &HoyolabAccount) -> AppResult<String> {
+    let q = acc.query_role_id_server();
+    let cn_basic = format!(
+        "https://api-takumi-record.mihoyo.com/game_record/app/genshin/api/roleBasicInfo?{q}"
+    );
+    let os_basic =
+        format!("https://bbs-api-os.hoyolab.com/game_record/app/genshin/api/roleBasicInfo?{q}");
+    let data = acc.get_game_record(&cn_basic, &os_basic)?;
+    let url = avatar_from_game_record_data(&data, &data);
+    if url.is_empty() {
+        return Err(AppError::Parse("roleBasicInfo 未返回角色头像".into()));
+    }
+    Ok(url)
 }
 
 pub fn is_risk_5003(e: &AppError) -> bool {

@@ -204,7 +204,11 @@ fn qr_success_flow_updates_credentials_only_after_finalize_and_closes_polling() 
     assert!(h.app.settings.cookie.contains("cookie_token_v2=ct-999"));
     assert!(!h.app.settings.remember_cookie);
 
-    // 后台收尾返回概览成功
+    // 后台收尾返回概览成功（对齐用户场景：战绩 5003 风控降级，但仍带社区/角色头像）
+    let mut profile = snap_ana::account::demo_profile();
+    profile.stats_unavailable = true;
+    profile.avatar_url = "https://bbs-static.miyoushe.com/avatar/avatar12.png".into();
+    profile.game_avatar_url = "https://bbs-static.miyoushe.com/avatar/avatar34.png".into();
     h.app.bridge.inject_event(TaskEvent::QrFinalizeDone {
         generation: gen,
         uid: "123456789".into(),
@@ -216,8 +220,9 @@ fn qr_success_flow_updates_credentials_only_after_finalize_and_closes_polling() 
             region: "cn_gf01".into(),
             region_name: "天空岛".into(),
             level: 60,
+            avatar_url: String::new(),
         }],
-        profile: Ok(snap_ana::account::demo_profile()),
+        profile: Ok(profile),
     });
     h.settle();
 
@@ -233,6 +238,101 @@ fn qr_success_flow_updates_credentials_only_after_finalize_and_closes_polling() 
         "status text must not claim cookie was saved to disk when remember_cookie is false: {}",
         h.app.qr_status_text
     );
+    // 登录成功后登录弹窗自动关闭（不再需要用户点「完成」）
+    assert!(
+        h.find(Role::Dialog, "米游社登录").is_none(),
+        "login dialog must close automatically after QR login succeeds"
+    );
+    assert!(!h.app.login_dialog_was_open);
+
+    // 玩家概览中的社区头像与角色名片头像写回账号列表，供弹出层与侧栏展示
+    let active_cookie = h.app.settings.cookie.clone();
+    let account = h
+        .app
+        .settings
+        .accounts
+        .iter()
+        .find(|a| a.cookie == active_cookie)
+        .expect("logged-in account must be present in account list");
+    assert_eq!(
+        account.avatar_url,
+        "https://bbs-static.miyoushe.com/avatar/avatar12.png"
+    );
+    assert_eq!(
+        account.roles[0].avatar_url,
+        "https://bbs-static.miyoushe.com/avatar/avatar34.png"
+    );
+}
+
+#[test]
+fn manual_cookie_login_success_auto_closes_dialog_and_rejection_keeps_it_open() {
+    let mut h = make_harness((1360.0, 860.0));
+    open_dialog(&mut h);
+    h.app.login_tab = 1;
+    h.settle();
+
+    // 校验失败：保留弹窗，让用户修正 Cookie
+    let attempt = h.app.login_attempt_id;
+    h.app.bridge.inject_event(TaskEvent::CookieLoginChecked {
+        attempt,
+        cookie: "stoken=s-only; account_id_v2=999".into(),
+        uid: "123456789".into(),
+        roles: vec![],
+        profile: Err(snap_ana::error::AppError::InvalidInput(
+            "Cookie 校验失败".into(),
+        )),
+        warning: None,
+    });
+    h.settle();
+    assert!(
+        h.find(Role::Dialog, "米游社登录").is_some(),
+        "failed manual cookie check must keep the dialog open"
+    );
+
+    // 校验成功：写入凭据后自动关闭弹窗
+    let attempt = h.app.login_attempt_id;
+    h.app.bridge.inject_event(TaskEvent::CookieLoginChecked {
+        attempt,
+        cookie: "cookie_token_v2=ct-manual; account_id_v2=20002; account_mid_v2=mid-m".into(),
+        uid: "123456789".into(),
+        roles: vec![snap_ana::hoyolab::GameRole {
+            game_uid: "123456789".into(),
+            nickname: "胡桃本桃".into(),
+            region: "cn_gf01".into(),
+            region_name: "天空岛".into(),
+            level: 60,
+            avatar_url: String::new(),
+        }],
+        profile: Ok(snap_ana::account::demo_profile()),
+        warning: None,
+    });
+    h.settle();
+    assert!(h.app.settings.cookie.contains("cookie_token_v2=ct-manual"));
+    assert!(
+        h.find(Role::Dialog, "米游社登录").is_none(),
+        "login dialog must close automatically after manual Cookie login succeeds"
+    );
+    assert!(!h.app.login_dialog_was_open);
+}
+
+#[test]
+fn account_avatar_loaded_event_updates_account_avatar() {
+    let mut h = make_harness((1360.0, 860.0));
+    let id = snap_ana::accounts::account_key(&h.app.settings.cookie);
+    let url = "https://bbs-static.miyoushe.com/avatar/avatar99.png";
+    h.app.bridge.inject_event(TaskEvent::AccountAvatarLoaded {
+        id: id.clone(),
+        res: Ok(url.into()),
+    });
+    h.settle();
+    let account = h
+        .app
+        .settings
+        .accounts
+        .iter()
+        .find(|a| a.id == id)
+        .expect("active account must exist");
+    assert_eq!(account.avatar_url, url);
 }
 
 #[test]

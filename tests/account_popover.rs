@@ -31,6 +31,7 @@ fn role(uid: &str, nickname: &str, region: &str, region_name: &str, level: u32) 
         region: region.into(),
         region_name: region_name.into(),
         level,
+        avatar_url: String::new(),
     }
 }
 
@@ -42,6 +43,7 @@ fn account(name: &str, cookie: &str, uid: &str, roles: Vec<GameRole>) -> Account
         is_oversea: snap_ana::accounts::is_oversea(uid, &roles),
         roles,
         uid: uid.into(),
+        avatar_url: String::new(),
     }
 }
 

@@ -343,6 +343,10 @@ pub struct HutaoApp {
     pub cookie_refreshing: Option<String>,
     /// 最近一次发起绑定角色补查的账号 id（同一账号连续打开弹出层不重复补查）。
     pub roles_fetch_started: Option<String>,
+    /// 最近一次独立发起社区头像补拉的账号 id（失败后同一次登录内不重复请求）。
+    pub avatar_fetch_started: Option<String>,
+    /// 最近一次发起角色名片头像补拉的账号 id。
+    pub role_avatars_fetch_started: Option<String>,
     pub player_profile: Option<crate::account::PlayerProfile>,
 
     // 签到、公告与兑换码
@@ -574,6 +578,8 @@ impl HutaoApp {
             account_epoch: 0,
             cookie_refreshing: None,
             roles_fetch_started: None,
+            avatar_fetch_started: None,
+            role_avatars_fetch_started: None,
             player_profile: None,
 
             services_tab: 0,
@@ -1140,7 +1146,9 @@ impl HutaoApp {
                                         .success();
                                 }
                             }
+                            self.sync_active_account_avatar(&p.avatar_url, &p.game_avatar_url);
                             self.player_profile = Some(p);
+                            self.ensure_active_account_avatar(ui);
                         }
                         Err(e) => {
                             if quiet {
@@ -1292,7 +1300,9 @@ impl HutaoApp {
 
                     match profile {
                         Ok(p) => {
+                            self.sync_active_account_avatar(&p.avatar_url, &p.game_avatar_url);
                             self.player_profile = Some(p.clone());
+                            self.ensure_active_account_avatar(ui);
                             self.qr_stage = QrStage::Succeeded;
                             self.qr_status_text = if p.stats_unavailable {
                                 format!(
@@ -1313,6 +1323,7 @@ impl HutaoApp {
                             self.home_auto_loaded_for = None;
                             self.home_auto_error = None;
                             self.save_settings();
+                            self.finish_login_and_close_dialog(ui);
                             ui.toast(format_args!("欢迎，{}", p.nickname)).success();
                         }
                         Err(e) => {
@@ -1334,6 +1345,9 @@ impl HutaoApp {
                             if !uid.is_empty() {
                                 self.home_auto_loaded_for = None;
                                 self.home_auto_error = None;
+                                // 凭据与 UID 已验证并写入：同样视为登录成功，关闭弹窗并独立补拉头像
+                                self.ensure_active_account_avatar(ui);
+                                self.finish_login_and_close_dialog(ui);
                             }
                             if uid.is_empty() {
                                 self.login_tab = 1;
@@ -1392,7 +1406,10 @@ impl HutaoApp {
 
                     match profile {
                         Ok(p) => {
+                            self.sync_active_account_avatar(&p.avatar_url, &p.game_avatar_url);
                             self.player_profile = Some(p.clone());
+                            self.ensure_active_account_avatar(ui);
+                            self.finish_login_and_close_dialog(ui);
                             if let Some(w) = warning {
                                 self.manual_hint = format!(
                                     "账号 {}（UID {}）已登录，但提示：{}",
@@ -1425,6 +1442,8 @@ impl HutaoApp {
                                 if !self.settings.cookie.trim().is_empty() {
                                     self.home_auto_loaded_for = None;
                                     self.home_auto_error = None;
+                                    self.ensure_active_account_avatar(ui);
+                                    self.finish_login_and_close_dialog(ui);
                                 }
                                 ui.toast("Cookie 已保存，档案暂未加载")
                                     .description(e.to_string())
@@ -1481,6 +1500,53 @@ impl HutaoApp {
                     self.remember_active_credential();
                     self.set_active_account_details("", roles);
                     self.save_settings();
+                }
+
+                TaskEvent::AccountAvatarLoaded { id, res } => match res {
+                    Ok(url) => {
+                        let is_active =
+                            self.active_account().map(|a| a.id).as_deref() == Some(id.as_str());
+                        let mut changed = false;
+                        if let Some(a) = self.settings.accounts.iter_mut().find(|a| a.id == id) {
+                            if !url.trim().is_empty() && a.avatar_url != url {
+                                a.avatar_url = url.clone();
+                                changed = true;
+                            }
+                        }
+                        if is_active {
+                            if let Some(p) = self.player_profile.as_mut() {
+                                if p.avatar_url.trim().is_empty() {
+                                    p.avatar_url = url.clone();
+                                }
+                            }
+                        }
+                        if changed {
+                            self.save_settings();
+                        }
+                    }
+                    Err(e) => {
+                        crate::logger::log_warn(&format!("账号 {id} 社区头像查询失败：{e}"));
+                    }
+                },
+
+                TaskEvent::RoleAvatarsLoaded { id, avatars } => {
+                    if avatars.is_empty() {
+                        continue;
+                    }
+                    let mut changed = false;
+                    if let Some(a) = self.settings.accounts.iter_mut().find(|a| a.id == id) {
+                        for (uid, url) in avatars {
+                            if let Some(role) = a.roles.iter_mut().find(|r| r.game_uid == uid) {
+                                if !url.trim().is_empty() && role.avatar_url != url {
+                                    role.avatar_url = url;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if changed {
+                        self.save_settings();
+                    }
                 }
 
                 TaskEvent::SignInQueried { epoch, res, quiet } => {
@@ -1872,6 +1938,11 @@ impl HutaoApp {
                     // 扫码已确认或手动登录校验中：凭据已写入、UID 与资料尚未就绪
                     let login_busy =
                         self.qr_stage == QrStage::Finalizing || self.cookie_login_loading;
+                    // 玩家概览尚未返回或未带社区头像时，用账号列表里已缓存的米游社头像兜底
+                    let account_avatar = self
+                        .active_account()
+                        .map(|a| a.avatar_url)
+                        .unwrap_or_default();
                     let (nickname, subtitle, avatar_url, game_avatar_url) = match profile {
                         Some(p) => (
                             p.nickname.clone(),
@@ -1880,13 +1951,17 @@ impl HutaoApp {
                                 page_home::server_display_name(&p.uid),
                                 p.level
                             ),
-                            p.avatar_url.clone(),
+                            if p.avatar_url.trim().is_empty() {
+                                account_avatar.clone()
+                            } else {
+                                p.avatar_url.clone()
+                            },
                             p.game_avatar_url.clone(),
                         ),
                         None if login_busy => (
                             "正在登录…".to_string(),
                             "同步中".to_string(),
-                            String::new(),
+                            account_avatar.clone(),
                             String::new(),
                         ),
                         None if has_credentials => {
@@ -1894,14 +1969,14 @@ impl HutaoApp {
                                 (
                                     "正在加载…".to_string(),
                                     "同步中".to_string(),
-                                    String::new(),
+                                    account_avatar.clone(),
                                     String::new(),
                                 )
                             } else {
                                 (
                                     "已登录".to_string(),
                                     "点击查看账号信息".to_string(),
-                                    String::new(),
+                                    account_avatar.clone(),
                                     String::new(),
                                 )
                             }
@@ -2133,6 +2208,17 @@ impl HutaoApp {
         self.save_settings();
         self.home_auto_loaded_for = None;
         self.home_auto_error = None;
+    }
+
+    /// 登录成功（凭据已写入 / 账号已就绪）后自动关闭登录弹窗并停止扫码相关状态。
+    fn finish_login_and_close_dialog(&mut self, ui: &mut Ui<'_>) {
+        // 递增 generation 使任何迟到的二维码创建/轮询结果失效
+        self.stop_qr_session();
+        self.login_request_tab = None;
+        if ui.is_dialog_open("hoyolab-login") {
+            ui.close_dialog("hoyolab-login");
+        }
+        self.login_dialog_was_open = false;
     }
 
     /// 左下角头像点击弹出的「米游社登录」对话框（CPUI 弹窗内容宽约 448px，内部全部使用 w_fill 自适应）。
@@ -3196,6 +3282,10 @@ fn log_task_event(ev: &TaskEvent) {
             } else {
                 log::log_info(&format!("绑定角色补查成功：{} 个角色", roles.len()));
             }
+        }
+        TaskEvent::AccountAvatarLoaded { res, .. } => check!(res, "账号社区头像查询"),
+        TaskEvent::RoleAvatarsLoaded { avatars, .. } => {
+            log::log_info(&format!("角色名片头像查询完成：{} 个", avatars.len()));
         }
         TaskEvent::SignInQueried { res, .. } => check!(res, "签到状态查询"),
         TaskEvent::SignInPerformed(_, r) => check!(r, "每日签到"),

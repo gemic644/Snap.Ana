@@ -100,6 +100,16 @@ pub enum TaskEvent {
         id: String,
         roles: Vec<crate::hoyolab::GameRole>,
     },
+    /// 账号米游社社区头像查询结果（与玩家概览解耦，登录/切号/刷新资料后独立补拉）。
+    AccountAvatarLoaded {
+        id: String,
+        res: AppResult<String>,
+    },
+    /// 角色名片头像查询结果（`roleBasicInfo` 的 `AvatarUrl`）。
+    RoleAvatarsLoaded {
+        id: String,
+        avatars: Vec<(String, String)>,
+    },
 
     SignInQueried {
         epoch: u64,
@@ -773,6 +783,64 @@ impl TaskBridge {
             let roles = crate::qrcode_login::fetch_bound_roles_with_timeout(&cookie, is_oversea, 8)
                 .unwrap_or_default();
             let _ = tx.send(TaskEvent::RolesFetched { id, roles });
+            waker.wake();
+        });
+    }
+
+    /// 独立查询账号的米游社社区头像（不依赖玩家概览是否被 5003 风控）。
+    pub fn start_fetch_account_avatar(
+        &self,
+        waker: Waker,
+        id: String,
+        cookie: String,
+        is_oversea: bool,
+    ) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = (|| -> AppResult<String> {
+                let placeholder = if is_oversea { "800000001" } else { "100000001" };
+                let mut acc = crate::hoyolab::HoyolabAccount::new(placeholder, cookie)?;
+                acc.is_oversea = is_oversea;
+                acc.timeout_secs = 10;
+                let url = crate::account::fetch_bbs_avatar_url(&acc)?;
+                let url = url.trim().to_string();
+                if url.is_empty() {
+                    return Err(AppError::Parse("米游社用户信息未返回头像".into()));
+                }
+                Ok(url)
+            })();
+            let _ = tx.send(TaskEvent::AccountAvatarLoaded { id, res });
+            waker.wake();
+        });
+    }
+
+    /// 查询账号下各游戏角色的名片头像；单个角色失败不影响其它角色。
+    pub fn start_fetch_role_avatars(
+        &self,
+        waker: Waker,
+        id: String,
+        cookie: String,
+        roles: Vec<(String, bool)>,
+    ) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let mut avatars = Vec::new();
+            for (uid, is_oversea) in roles {
+                let res = crate::hoyolab::HoyolabAccount::new(&uid, &cookie)
+                    .map(|mut acc| {
+                        acc.is_oversea = is_oversea || crate::models::is_oversea_uid(&uid);
+                        acc.timeout_secs = 8;
+                        acc
+                    })
+                    .and_then(|acc| crate::account::fetch_role_avatar_url(&acc));
+                if let Ok(url) = res {
+                    let url = url.trim().to_string();
+                    if !url.is_empty() {
+                        avatars.push((uid, url));
+                    }
+                }
+            }
+            let _ = tx.send(TaskEvent::RoleAvatarsLoaded { id, avatars });
             waker.wake();
         });
     }
