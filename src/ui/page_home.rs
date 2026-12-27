@@ -518,23 +518,31 @@ impl HutaoApp {
             .filter(|p| !p.nickname.is_empty() && (logged_in || self.offline_mode));
         let show_profile = profile.is_some();
         let loading = self.home_profile_loading;
+        let account_avatar = self
+            .active_account()
+            .map(|a| a.avatar_url)
+            .unwrap_or_default();
         let (nickname, desc, avatar_url, game_avatar_url) = match profile {
             Some(p) => (
                 p.nickname.clone(),
                 format!("{} | Lv.{}", server_display_name(&p.uid), p.level),
-                p.avatar_url.clone(),
+                if p.avatar_url.trim().is_empty() {
+                    account_avatar.clone()
+                } else {
+                    p.avatar_url.clone()
+                },
                 p.game_avatar_url.clone(),
             ),
             None if logged_in && loading => (
                 "正在获取角色信息…".to_string(),
                 "同步中".to_string(),
-                String::new(),
+                account_avatar.clone(),
                 String::new(),
             ),
             None if logged_in => (
                 "暂无角色信息".to_string(),
                 "点击刷新主页重试".to_string(),
-                String::new(),
+                account_avatar.clone(),
                 String::new(),
             ),
             None => (

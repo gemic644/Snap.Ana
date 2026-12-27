@@ -143,6 +143,7 @@ mod tests {
             is_oversea: false,
             roles: Vec::new(),
             uid: "123456789".into(),
+            avatar_url: String::new(),
         }
     }
 

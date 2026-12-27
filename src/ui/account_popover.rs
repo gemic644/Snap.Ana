@@ -126,6 +126,7 @@ impl HutaoApp {
                 is_oversea: is_oversea(&uid, &[]),
                 roles: Vec::new(),
                 uid,
+                avatar_url: String::new(),
             }),
         }
     }
@@ -140,9 +141,100 @@ impl HutaoApp {
             }
             if !roles.is_empty() {
                 a.is_oversea = is_oversea(&a.uid, &roles);
-                a.roles = roles;
+                // 绑定接口不返回角色头像：合并保留已缓存的头像 URL，避免重新登录后闪回文字占位
+                let mut merged = roles;
+                for r in merged.iter_mut() {
+                    if r.avatar_url.trim().is_empty() {
+                        if let Some(old) = a.roles.iter().find(|o| o.game_uid == r.game_uid) {
+                            r.avatar_url = old.avatar_url.clone();
+                        }
+                    }
+                }
+                a.roles = merged;
             }
         }
+    }
+
+    /// 把玩家概览里的社区头像 / 当前角色名片头像写回账号列表，供侧栏与弹出层持久展示。
+    pub(super) fn sync_active_account_avatar(&mut self, avatar_url: &str, game_avatar_url: &str) {
+        let cookie = self.settings.cookie.trim();
+        if cookie.is_empty() {
+            return;
+        }
+        let id = account_key(cookie);
+        let uid = self.settings.uid_input.trim().to_string();
+        let avatar = avatar_url.trim();
+        let game_avatar = game_avatar_url.trim();
+        let mut changed = false;
+        if let Some(a) = self.settings.accounts.iter_mut().find(|a| a.id == id) {
+            if !avatar.is_empty() && a.avatar_url != avatar {
+                a.avatar_url = avatar.to_string();
+                changed = true;
+            }
+            if !game_avatar.is_empty() {
+                if let Some(role) = a.roles.iter_mut().find(|r| r.game_uid == uid) {
+                    if role.avatar_url != game_avatar {
+                        role.avatar_url = game_avatar.to_string();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.save_settings();
+        }
+    }
+
+    /// 当前账号缺少社区头像时后台独立补拉一次（不依赖玩家概览接口；失败后本次登录内不重复请求）。
+    pub(super) fn ensure_active_account_avatar(&mut self, ui: &mut Ui<'_>) {
+        if self.offline_mode {
+            return;
+        }
+        // 玩家概览已带社区头像时无需单独请求（仅带战绩头像时仍需为「用户」列表补拉米游社头像）
+        let has_profile_avatar = self
+            .player_profile
+            .as_ref()
+            .is_some_and(|p| !p.avatar_url.trim().is_empty());
+        if has_profile_avatar {
+            return;
+        }
+        let Some(a) = self.active_account() else {
+            return;
+        };
+        if !a.avatar_url.trim().is_empty() {
+            return;
+        }
+        if self.avatar_fetch_started.as_deref() == Some(a.id.as_str()) {
+            return;
+        }
+        self.avatar_fetch_started = Some(a.id.clone());
+        self.bridge
+            .start_fetch_account_avatar(ui.waker(), a.id, a.cookie, a.is_oversea);
+    }
+
+    /// 账号下角色缺少名片头像时后台补拉一次（打开账号弹出层时按需触发）。
+    fn ensure_active_role_avatars(&mut self, ui: &mut Ui<'_>) {
+        if self.offline_mode {
+            return;
+        }
+        let Some(a) = self.active_account() else {
+            return;
+        };
+        let missing: Vec<(String, bool)> = a
+            .roles
+            .iter()
+            .filter(|r| r.avatar_url.trim().is_empty())
+            .map(|r| (r.game_uid.clone(), r.region.starts_with("os_")))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        if self.role_avatars_fetch_started.as_deref() == Some(a.id.as_str()) {
+            return;
+        }
+        self.role_avatars_fetch_started = Some(a.id.clone());
+        self.bridge
+            .start_fetch_role_avatars(ui.waker(), a.id, a.cookie, missing);
     }
 
     /// 登录流程即将覆盖当前凭据：先把当前凭据留在账号列表，返回它的账号 id。
@@ -290,6 +382,8 @@ impl HutaoApp {
         self.account_epoch = self.bridge.bump_account_epoch();
         self.cookie_refreshing = None;
         self.roles_fetch_started = None;
+        self.avatar_fetch_started = None;
+        self.role_avatars_fetch_started = None;
         self.note_loading = false;
         self.game_record_loading = false;
         self.home_calendar_loading = false;
@@ -534,6 +628,12 @@ impl HutaoApp {
                 );
             }
         }
+        self.ensure_active_account_avatar(ui);
+        self.ensure_active_role_avatars(ui);
+        let active_avatar = active
+            .as_ref()
+            .map(|a| a.avatar_url.clone())
+            .unwrap_or_default();
         ui.column().w(width).p(8).gap(6).children(|ui| {
             if active.is_none() {
                 ui.column().w_fill().h(120.0).center().children(|ui| {
@@ -556,7 +656,16 @@ impl HutaoApp {
             }
             let uid = self.settings.uid_input.trim();
             for role in roles {
-                if Self::role_row(ui, role, role.game_uid == uid, accent, muted).clicked() {
+                if Self::role_row(
+                    ui,
+                    role,
+                    role.game_uid == uid,
+                    accent,
+                    muted,
+                    &active_avatar,
+                )
+                .clicked()
+                {
                     actions.push(AccountAction::SwitchRole(role.game_uid.clone()));
                 }
             }
@@ -591,6 +700,7 @@ impl HutaoApp {
         selected: bool,
         accent: Color,
         muted: Color,
+        fallback_avatar_url: &str,
     ) -> Response {
         let nickname = role.nickname.trim();
         let region = if role.region_name.trim().is_empty() {
@@ -609,10 +719,19 @@ impl HutaoApp {
             .hover(|s| if selected { s } else { s.bg(muted) })
             .children_with_response(|ui| {
                 Self::selection_bar(ui, selected, accent);
-                // 原版角色头像底色 #FFDAB79B；没有头像图片时显示昵称缩写
-                ui.avatar(if nickname.is_empty() { "?" } else { nickname })
-                    .size(AVATAR_SIZE)
-                    .bg(Color::hex(0xdab79b));
+                // 原版角色头像底色 #FFDAB79B；优先角色名片头像，其次账号社区头像，均无时显示昵称缩写
+                let role_avatar = if role.avatar_url.trim().is_empty() {
+                    fallback_avatar_url
+                } else {
+                    role.avatar_url.as_str()
+                };
+                Self::round_avatar(
+                    ui,
+                    if nickname.is_empty() { "?" } else { nickname },
+                    role_avatar,
+                    AVATAR_SIZE,
+                    Some(Color::hex(0xdab79b)),
+                );
                 ui.column().w_fill().min_w(0).gap(2).children(|ui| {
                     ui.text(nickname).w_fill().truncate();
                     ui.text(format!("{region} | Lv.{}", role.level))
@@ -645,7 +764,7 @@ impl HutaoApp {
             .hover(|s| if selected { s } else { s.bg(muted) })
             .children_with_response(|ui| {
                 Self::selection_bar(ui, selected, accent);
-                ui.avatar(&name).size(AVATAR_SIZE);
+                Self::round_avatar(ui, &name, &account.avatar_url, AVATAR_SIZE, None);
                 ui.text(&name).w_fill().truncate();
                 if account.is_oversea {
                     ui.text("HoYoLAB").text_sm().muted();
@@ -682,6 +801,22 @@ impl HutaoApp {
                 }
             })
             .1
+    }
+
+    /// 圆形头像：有已缓存的网络头像则显示图片，否则回退到昵称缩写（可指定底色）。
+    fn round_avatar(ui: &mut Ui<'_>, label: &str, url: &str, size: f32, bg: Option<Color>) {
+        let bmp = if url.trim().starts_with("http") {
+            crate::ui::load_icon_cached(ui, url.trim())
+        } else {
+            None
+        };
+        if let Some(bmp) = bmp {
+            ui.avatar(label).size(size).image(&bmp);
+        } else if let Some(bg) = bg {
+            ui.avatar(label).size(size).bg(bg);
+        } else {
+            ui.avatar(label).size(size);
+        }
     }
 
     fn apply_account_action(&mut self, ui: &mut Ui<'_>, action: AccountAction) {

@@ -1024,6 +1024,7 @@ fn login_profile_decouples_index_failure_from_role_verification() {
         region: "cn_gf01".into(),
         region_name: "天空岛".into(),
         level: 58,
+        avatar_url: String::new(),
     }];
 
     // index 风控/网络失败，但绑定角色已验证 -> 返回 Ok 且 stats_unavailable=true（昵称等级真实来自绑定接口）
@@ -1106,11 +1107,33 @@ fn bbs_avatar_url_prefers_hd_then_avatar_url_then_default() {
         "https://upload-bbs.miyoushe.com/avatar/normal.png"
     );
 
-    // 2. 无匹配 hd_resources 时回退 avatar_url
+    // 2. 无匹配 hd_resources 时回退 avatar_url；协议相对地址补全为 https
     let u2 = json!({ "avatar_url": "https://upload-bbs.miyoushe.com/avatar/normal.png", "avatar": "10" });
     assert_eq!(
         parse_bbs_avatar_url(&u2, false),
         "https://upload-bbs.miyoushe.com/avatar/normal.png"
+    );
+    let u_proto =
+        json!({ "avatar_url": "//upload-bbs.miyoushe.com/avatar/proto.png", "avatar": "10" });
+    assert_eq!(
+        parse_bbs_avatar_url(&u_proto, false),
+        "https://upload-bbs.miyoushe.com/avatar/proto.png"
+    );
+
+    // avatar_type 指向 WebP 且 format 为字符串时也能命中对应高清资源
+    let u_typed = json!({
+        "avatar_url": "https://upload-bbs.miyoushe.com/avatar/normal.png",
+        "avatar_ext": {
+            "avatar_type": 1,
+            "hd_resources": [
+                { "format": "4", "url": "https://upload-bbs.miyoushe.com/avatar/hd.png" },
+                { "format": "1", "url": "https://upload-bbs.miyoushe.com/avatar/hd.webp" }
+            ]
+        }
+    });
+    assert_eq!(
+        parse_bbs_avatar_url(&u_typed, false),
+        "https://upload-bbs.miyoushe.com/avatar/hd.webp"
     );
 
     // 3. 都无则回退默认头像（国服 bbs-static / 海外 img-os-static）
@@ -1178,7 +1201,7 @@ fn bbs_avatar_fetch_cn_stoken_signs_k2_and_filters_cookie() {
     assert_eq!(r.header("x-rpc-client_type"), Some("2"));
     assert_eq!(
         r.header("User-Agent"),
-        Some("Mozilla/5.0 (Linux; Android 13) Mobile miHoYoBBS/2.119.0")
+        Some("Mozilla/5.0 (Linux; Android 15) Mobile miHoYoBBS/2.119.0")
     );
     assert_eq!(r.header("Referer"), Some("https://bbs.mihoyo.com/"));
     assert_eq!(r.header("x-rpc-device_id"), Some("did-bbs"));

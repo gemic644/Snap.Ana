@@ -465,6 +465,16 @@ impl HoyolabAccount {
                     .unwrap_or("")
                     .to_string(),
                 level: r.get("level").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                avatar_url: ["game_head_icon", "AvatarUrl", "avatar_url"]
+                    .iter()
+                    .find_map(|k| {
+                        r.get(*k)
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+                    })
+                    .unwrap_or("")
+                    .to_string(),
             })
             .filter(|r| !r.game_uid.is_empty())
             .collect())
@@ -663,6 +673,9 @@ pub struct GameRole {
     pub region: String,
     pub region_name: String,
     pub level: u32,
+    /// 角色名片头像 URL（来自 `roleBasicInfo` 的 `AvatarUrl` 或绑定接口的 `game_head_icon`）。
+    #[serde(default)]
+    pub avatar_url: String,
 }
 
 pub fn parse_retcode_data<T: DeserializeOwned>(v: Value) -> AppResult<T> {

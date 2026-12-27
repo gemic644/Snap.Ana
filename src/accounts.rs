@@ -25,6 +25,9 @@ pub struct Account {
     /// 当前选中的角色 UID。
     #[serde(default)]
     pub uid: String,
+    /// 米游社社区头像 URL（登录或刷新资料时从 `getUserFullInfo` 拉取，供侧栏与账号弹出层展示）。
+    #[serde(default)]
+    pub avatar_url: String,
 }
 
 impl Account {
@@ -82,6 +85,7 @@ pub fn account_from_cookie(cookie: &str, uid: &str) -> Account {
         cookie,
         roles: Vec::new(),
         uid,
+        avatar_url: String::new(),
     }
 }
 
@@ -119,6 +123,7 @@ mod tests {
             region: "cn_gf01".into(),
             region_name: "天空岛".into(),
             level: 60,
+            avatar_url: String::new(),
         };
         let mut account = account_from_cookie("account_id_v2=1", "123456789");
         assert_eq!(account.display_name(), "通行证 1");
@@ -136,6 +141,7 @@ mod tests {
             region: "os_usa".into(),
             region_name: "美服".into(),
             level: 60,
+            avatar_url: String::new(),
         };
         assert!(is_oversea("612345678", std::slice::from_ref(&os_role)));
         assert!(is_oversea("612345678", &[]));
