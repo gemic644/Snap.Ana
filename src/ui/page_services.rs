@@ -30,10 +30,12 @@ impl HutaoApp {
                 .disabled(loading)
                 .clicked()
             {
-                match self.build_hoyolab_account() {
-                    Ok(acc) => self.bridge.start_query_sign_in(ui.waker(), acc, false),
-                    Err(e) => {
-                        ui.toast("请先完善账号信息").description(e).warning();
+                if !self.offline_blocked(ui) {
+                    match self.build_hoyolab_account() {
+                        Ok(acc) => self.bridge.start_query_sign_in(ui.waker(), acc, false),
+                        Err(e) => {
+                            ui.toast("请先完善账号信息").description(e).warning();
+                        }
                     }
                 }
             }
@@ -44,10 +46,12 @@ impl HutaoApp {
                 .disabled(loading)
                 .clicked()
             {
-                match self.build_hoyolab_account() {
-                    Ok(acc) => self.bridge.start_perform_sign_in(ui.waker(), acc),
-                    Err(e) => {
-                        ui.toast("请先完善账号信息").description(e).warning();
+                if !self.offline_blocked(ui) {
+                    match self.build_hoyolab_account() {
+                        Ok(acc) => self.bridge.start_perform_sign_in(ui.waker(), acc),
+                        Err(e) => {
+                            ui.toast("请先完善账号信息").description(e).warning();
+                        }
                     }
                 }
             }
@@ -155,8 +159,10 @@ impl HutaoApp {
                 .disabled(self.ann_loading)
                 .clicked()
             {
-                self.bridge
-                    .start_fetch_announcements(ui.waker(), "cn_gf01".into(), false);
+                if !self.offline_blocked(ui) {
+                    self.bridge
+                        .start_fetch_announcements(ui.waker(), "cn_gf01".into(), false);
+                }
             }
             if ui.button("载入演示公告").outline().clicked() {
                 self.bridge.start_load_demo_announcements(ui.waker());
@@ -240,8 +246,10 @@ impl HutaoApp {
             if id != self.selected_ann_id || self.selected_ann_content.is_empty() {
                 self.selected_ann_id = id;
                 self.selected_ann_content.clear();
-                self.bridge
-                    .start_fetch_ann_content(ui.waker(), id, "cn_gf01".into(), false);
+                if !self.offline_blocked(ui) {
+                    self.bridge
+                        .start_fetch_ann_content(ui.waker(), id, "cn_gf01".into(), false);
+                }
             }
         }
     }
@@ -252,7 +260,9 @@ impl HutaoApp {
             ui.text("米游社公开直播接口会定期放出原石兑换码（版本前瞻期间集中发布，平时接口返回活动已结束属于正常现象）。").text_sm().muted();
             ui.row().w_fill().gap(10).mt(8).children(|ui| {
                 if ui.button("拉取当前直播兑换码").primary().icon(IconName::Download).clicked() {
-                    self.bridge.start_fetch_livestream_codes(ui.waker());
+                    if !self.offline_blocked(ui) {
+                        self.bridge.start_fetch_livestream_codes(ui.waker());
+                    }
                 }
                 if ui.button("填入测试兑换码演示").outline().clicked() {
                     self.livestream_codes = vec!["TESTCODE2026".into(), "GENSHINGIFT".into()];

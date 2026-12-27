@@ -205,6 +205,45 @@ impl CancelFlag {
     }
 }
 
+/// 后台任务类别：用于标题栏「后台任务」面板区分进度展示与可取消动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKind {
+    GachaFetch,
+    Other,
+}
+
+/// 标题栏「后台任务」面板展示的当前运行任务快照。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTaskInfo {
+    pub id: u64,
+    pub kind: TaskKind,
+    pub label: String,
+    pub cancellable: bool,
+    pub cancelling: bool,
+}
+
+struct TaskEntry {
+    id: u64,
+    kind: TaskKind,
+    label: String,
+    cancel: Option<CancelFlag>,
+    cancelling: bool,
+}
+
+/// 任务线程的 RAII 守卫：线程结束（无论正常或 panic）时从注册表移除对应条目。
+struct TaskGuard {
+    tasks: Arc<Mutex<Vec<TaskEntry>>>,
+    id: u64,
+}
+
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.retain(|t| t.id != self.id);
+        }
+    }
+}
+
 pub struct TaskBridge {
     tx: mpsc::Sender<TaskEvent>,
     rx: mpsc::Receiver<TaskEvent>,
@@ -212,6 +251,8 @@ pub struct TaskBridge {
     auto_inject_shared: Arc<crate::injector::auto::AutoInjectShared>,
     auto_monitor_started: Arc<AtomicBool>,
     account_epoch: Arc<AtomicU64>,
+    tasks: Arc<Mutex<Vec<TaskEntry>>>,
+    next_task_id: AtomicU64,
 }
 
 impl Default for TaskBridge {
@@ -233,6 +274,93 @@ impl TaskBridge {
             )),
             auto_monitor_started: Arc::new(AtomicBool::new(false)),
             account_epoch: Arc::new(AtomicU64::new(0)),
+            tasks: Arc::new(Mutex::new(Vec::new())),
+            next_task_id: AtomicU64::new(1),
+        }
+    }
+
+    fn register_task(&self, kind: TaskKind, label: &str, cancel: Option<CancelFlag>) -> TaskGuard {
+        let id = self.next_task_id.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.push(TaskEntry {
+                id,
+                kind,
+                label: label.to_string(),
+                cancel,
+                cancelling: false,
+            });
+        }
+        TaskGuard {
+            tasks: Arc::clone(&self.tasks),
+            id,
+        }
+    }
+
+    fn spawn_tracked<F>(&self, kind: TaskKind, label: &str, cancel: Option<CancelFlag>, f: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let guard = self.register_task(kind, label, cancel);
+        std::thread::spawn(move || {
+            let _guard = guard;
+            f();
+        });
+    }
+
+    /// 当前正在运行的后台任务快照（标题栏「后台任务」面板使用）。
+    pub fn active_tasks(&self) -> Vec<ActiveTaskInfo> {
+        self.tasks
+            .lock()
+            .map(|tasks| {
+                tasks
+                    .iter()
+                    .map(|t| ActiveTaskInfo {
+                        id: t.id,
+                        kind: t.kind,
+                        label: t.label.clone(),
+                        cancellable: t.cancel.is_some(),
+                        cancelling: t.cancelling,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 请求取消指定后台任务；仅支持取消的任务返回 true。
+    pub fn cancel_task(&self, id: u64) -> bool {
+        if let Ok(mut tasks) = self.tasks.lock() {
+            if let Some(task) = tasks.iter_mut().find(|t| t.id == id) {
+                if let Some(flag) = &task.cancel {
+                    flag.cancel();
+                    task.cancelling = true;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 测试注入：注册一个不启动线程的后台任务条目，返回任务 id。
+    #[doc(hidden)]
+    pub fn register_test_task(&self, label: &str, cancellable: bool) -> u64 {
+        let id = self.next_task_id.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.push(TaskEntry {
+                id,
+                kind: TaskKind::Other,
+                label: label.to_string(),
+                cancel: cancellable.then(CancelFlag::default),
+                cancelling: false,
+            });
+        }
+        id
+    }
+
+    /// 测试注入：移除 `register_test_task` 注册的条目。
+    #[doc(hidden)]
+    pub fn remove_test_task(&self, id: u64) {
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.retain(|t| t.id != id);
         }
     }
 
@@ -373,9 +501,14 @@ impl TaskBridge {
     ) {
         let tx = self.tx.clone();
         let flag = cancel.inner();
-        std::thread::spawn(move || {
-            Self::execute_gacha_fetch(&tx, &waker, query, only_type, lazy, db, flag);
-        });
+        self.spawn_tracked(
+            TaskKind::GachaFetch,
+            "祈愿记录抓取",
+            Some(cancel.clone()),
+            move || {
+                Self::execute_gacha_fetch(&tx, &waker, query, only_type, lazy, db, flag);
+            },
+        );
     }
 
     /// 直接抓取：后台先用当前登录账号的 stoken 换取祈愿授权（失败则回退游戏缓存），
@@ -392,36 +525,46 @@ impl TaskBridge {
     ) {
         let tx = self.tx.clone();
         let flag = cancel.inner();
-        std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::FetchProgress(FetchProgress {
-                message: "正在通过当前账号获取祈愿记录授权...".into(),
-                ..Default::default()
-            }));
-            waker.wake();
-            match resolve_gacha_query(account.as_ref(), exe_path.as_deref()) {
-                Ok(query) => {
-                    if flag.load(Ordering::Relaxed) {
-                        let _ = tx.send(TaskEvent::FetchDone(Err(AppError::Cancelled)));
-                        waker.wake();
-                        return;
+        self.spawn_tracked(
+            TaskKind::GachaFetch,
+            "祈愿记录抓取",
+            Some(cancel.clone()),
+            move || {
+                let _ = tx.send(TaskEvent::FetchProgress(FetchProgress {
+                    message: "正在通过当前账号获取祈愿记录授权...".into(),
+                    ..Default::default()
+                }));
+                waker.wake();
+                match resolve_gacha_query(account.as_ref(), exe_path.as_deref()) {
+                    Ok(query) => {
+                        if flag.load(Ordering::Relaxed) {
+                            let _ = tx.send(TaskEvent::FetchDone(Err(AppError::Cancelled)));
+                            waker.wake();
+                            return;
+                        }
+                        Self::execute_gacha_fetch(&tx, &waker, query, only_type, lazy, db, flag);
                     }
-                    Self::execute_gacha_fetch(&tx, &waker, query, only_type, lazy, db, flag);
+                    Err(e) => {
+                        let _ = tx.send(TaskEvent::FetchDone(Err(e)));
+                        waker.wake();
+                    }
                 }
-                Err(e) => {
-                    let _ = tx.send(TaskEvent::FetchDone(Err(e)));
-                    waker.wake();
-                }
-            }
-        });
+            },
+        );
     }
 
     pub fn start_extract_url(&self, waker: Waker, exe_path: String) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let res = extract_url_from_webcache(&PathBuf::from(exe_path));
-            let _ = tx.send(TaskEvent::UrlExtracted(res));
-            waker.wake();
-        });
+        self.spawn_tracked(
+            TaskKind::Other,
+            "从游戏缓存提取祈愿链接",
+            None,
+            move || {
+                let res = extract_url_from_webcache(&PathBuf::from(exe_path));
+                let _ = tx.send(TaskEvent::UrlExtracted(res));
+                waker.wake();
+            },
+        );
     }
 
     pub fn start_fetch_note(
@@ -433,7 +576,7 @@ impl TaskBridge {
         quiet: bool,
     ) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "刷新实时便笺", None, move || {
             let res = if is_demo {
                 Ok(crate::demo::sample_daily_note(&uid))
             } else {
@@ -452,7 +595,7 @@ impl TaskBridge {
         automation: AutomationConfig,
     ) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "启动游戏", None, move || {
             let res = crate::launcher::prepare_launch_config(&mut cfg, &hoyolab_cookie)
                 .and_then(|_| crate::launcher::launch_game(&cfg));
             let pid = res.as_ref().ok().copied();
@@ -473,20 +616,25 @@ impl TaskBridge {
         manual: bool,
     ) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let res = crate::launcher::version::fetch_remote_versions(scheme);
-            let _ = tx.send(TaskEvent::RemoteVersionsLoaded {
-                scheme,
-                manual,
-                res,
-            });
-            waker.wake();
-        });
+        self.spawn_tracked(
+            TaskKind::Other,
+            "查询游戏远程版本",
+            None,
+            move || {
+                let res = crate::launcher::version::fetch_remote_versions(scheme);
+                let _ = tx.send(TaskEvent::RemoteVersionsLoaded {
+                    scheme,
+                    manual,
+                    res,
+                });
+                waker.wake();
+            },
+        );
     }
 
     pub fn start_uigf_import(&self, waker: Waker, path: PathBuf, db_path: PathBuf) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "导入 UIGF 记录", None, move || {
             let res = (|| -> AppResult<(usize, String, usize)> {
                 let (items, uids, version) = crate::uigf::import_uigf_file(&path)?;
                 let db = Database::open(&db_path)?;
@@ -500,7 +648,7 @@ impl TaskBridge {
 
     pub fn start_uigf_export(&self, waker: Waker, items: Vec<GachaItem>, path: PathBuf, csv: bool) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "导出祈愿记录", None, move || {
             let res = if csv {
                 crate::uigf::export_csv(&items, &path)
             } else {
@@ -515,54 +663,69 @@ impl TaskBridge {
     /// 上期失败不影响当期展示。
     pub fn start_fetch_abyss(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        let uid = acc.uid.clone();
-        std::thread::spawn(move || {
-            let mut reports = Vec::new();
-            let mut first_err = None;
-            for schedule_type in [1u32, 2u32] {
-                match crate::game_record::fetch_spiral_abyss(&acc, schedule_type) {
-                    Ok(report) => reports.push(report),
-                    Err(e) => {
-                        if first_err.is_none() {
-                            first_err = Some(e);
+        self.spawn_tracked(
+            TaskKind::Other,
+            "查询深境螺旋记录",
+            None,
+            move || {
+                let uid = acc.uid.clone();
+                let mut reports = Vec::new();
+                let mut first_err = None;
+                for schedule_type in [1u32, 2u32] {
+                    match crate::game_record::fetch_spiral_abyss(&acc, schedule_type) {
+                        Ok(report) => reports.push(report),
+                        Err(e) => {
+                            if first_err.is_none() {
+                                first_err = Some(e);
+                            }
                         }
                     }
+                    if schedule_type == 1 {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
                 }
-                if schedule_type == 1 {
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-            }
-            let res = if reports.is_empty() {
-                Err(first_err
-                    .unwrap_or_else(|| AppError::Parse("深境螺旋接口未返回可用的记录".into())))
-            } else {
-                Ok(reports)
-            };
-            let _ = tx.send(TaskEvent::AbyssLoaded { epoch, uid, res });
-            waker.wake();
-        });
+                let res = if reports.is_empty() {
+                    Err(first_err
+                        .unwrap_or_else(|| AppError::Parse("深境螺旋接口未返回可用的记录".into())))
+                } else {
+                    Ok(reports)
+                };
+                let _ = tx.send(TaskEvent::AbyssLoaded { epoch, uid, res });
+                waker.wake();
+            },
+        );
     }
 
     pub fn start_fetch_role_combat(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::RoleCombatLoaded(
-                epoch,
-                crate::game_record::fetch_role_combat(&acc),
-            ));
-            waker.wake();
-        });
+        self.spawn_tracked(
+            TaskKind::Other,
+            "查询幻想真境剧诗记录",
+            None,
+            move || {
+                let _ = tx.send(TaskEvent::RoleCombatLoaded(
+                    epoch,
+                    crate::game_record::fetch_role_combat(&acc),
+                ));
+                waker.wake();
+            },
+        );
     }
 
     pub fn start_fetch_hard_challenge(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::HardChallengeLoaded(
-                epoch,
-                crate::game_record::fetch_hard_challenge(&acc),
-            ));
-            waker.wake();
-        });
+        self.spawn_tracked(
+            TaskKind::Other,
+            "查询幽境危战记录",
+            None,
+            move || {
+                let _ = tx.send(TaskEvent::HardChallengeLoaded(
+                    epoch,
+                    crate::game_record::fetch_hard_challenge(&acc),
+                ));
+                waker.wake();
+            },
+        );
     }
 
     pub fn start_fetch_ledger(
@@ -573,7 +736,7 @@ impl TaskBridge {
         quiet: bool,
     ) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "查询旅行者札记", None, move || {
             let res = crate::game_record::fetch_ledger_month(&acc, month);
             let _ = tx.send(TaskEvent::LedgerLoaded { epoch, res, quiet });
             waker.wake();
@@ -587,7 +750,7 @@ impl TaskBridge {
         quiet: bool,
     ) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "查询活动日历", None, move || {
             let res = crate::game_record::fetch_act_calendar_data(&acc);
             let _ = tx.send(TaskEvent::CalendarLoaded { epoch, res, quiet });
             waker.wake();
@@ -611,7 +774,7 @@ impl TaskBridge {
 
     pub fn start_fetch_characters(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "加载角色面板", None, move || {
             let res = (|| -> AppResult<(Vec<crate::account::CharacterSummary>, Vec<crate::account::CharacterDetail>)> {
                 let list = crate::account::fetch_character_list(&acc)?;
                 let ids: Vec<u32> = list.iter().map(|c| c.id).filter(|&id| id > 0).collect();
@@ -655,7 +818,7 @@ impl TaskBridge {
         quiet: bool,
     ) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "加载账号概览", None, move || {
             let res = crate::account::fetch_player_index(&acc);
             let _ = tx.send(TaskEvent::PlayerProfileLoaded { epoch, res, quiet });
             waker.wake();
@@ -676,7 +839,7 @@ impl TaskBridge {
 
     pub fn start_create_qr(&self, waker: Waker, is_oversea: bool, generation: u64) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "创建登录二维码", None, move || {
             let res = crate::qrcode_login::create_qr_session(is_oversea);
             let _ = tx.send(TaskEvent::QrCreated(generation, res));
             waker.wake();
@@ -707,7 +870,7 @@ impl TaskBridge {
         fallback_uid: String,
     ) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "完成扫码登录", None, move || {
             let mut uid = if is_valid_game_uid(&fallback_uid) {
                 fallback_uid.trim().to_string()
             } else {
@@ -756,7 +919,7 @@ impl TaskBridge {
         cookie: String,
     ) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "校验 Cookie 并登录", None, move || {
             let guess_oversea = if crate::models::is_oversea_uid(uid.trim())
                 && matches!(uid.trim().as_bytes().iter().nth_back(8), Some(b'6'..=b'9'))
             {
@@ -840,7 +1003,7 @@ impl TaskBridge {
     /// 「刷新 Cookie」：用账号 Cookie 中的 stoken 换取新的 cookie_token（失败时返回原因文本）。
     pub fn start_refresh_cookie(&self, waker: Waker, id: String, cookie: String, is_oversea: bool) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "刷新账号 Cookie", None, move || {
             let result = crate::qrcode_login::refresh_cookie_token(&cookie, is_oversea);
             let _ = tx.send(TaskEvent::CookieRefreshed { id, result });
             waker.wake();
@@ -850,7 +1013,7 @@ impl TaskBridge {
     /// 拉取账号绑定的游戏角色（失败时返回空列表，调用方不再重试）。
     pub fn start_fetch_roles(&self, waker: Waker, id: String, cookie: String, is_oversea: bool) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "查询绑定角色", None, move || {
             let roles = crate::qrcode_login::fetch_bound_roles_with_timeout(&cookie, is_oversea, 8)
                 .unwrap_or_default();
             let _ = tx.send(TaskEvent::RolesFetched { id, roles });
@@ -867,7 +1030,7 @@ impl TaskBridge {
         is_oversea: bool,
     ) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "加载米游社头像", None, move || {
             let res = (|| -> AppResult<String> {
                 let placeholder = if is_oversea { "800000001" } else { "100000001" };
                 let mut acc = crate::hoyolab::HoyolabAccount::new(placeholder, cookie)?;
@@ -894,7 +1057,7 @@ impl TaskBridge {
         roles: Vec<(String, bool)>,
     ) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "加载角色头像", None, move || {
             let mut avatars = Vec::new();
             for (uid, is_oversea) in roles {
                 let res = crate::hoyolab::HoyolabAccount::new(&uid, &cookie)
@@ -923,7 +1086,7 @@ impl TaskBridge {
         quiet: bool,
     ) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "查询签到状态", None, move || {
             let res = crate::signin::query_sign_in(&acc);
             let _ = tx.send(TaskEvent::SignInQueried { epoch, res, quiet });
             waker.wake();
@@ -932,7 +1095,7 @@ impl TaskBridge {
 
     pub fn start_perform_sign_in(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "执行每日签到", None, move || {
             let _ = tx.send(TaskEvent::SignInPerformed(
                 epoch,
                 crate::signin::perform_sign_in(&acc),
@@ -955,7 +1118,7 @@ impl TaskBridge {
 
     pub fn start_fetch_announcements(&self, waker: Waker, region: String, is_oversea: bool) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "加载游戏公告", None, move || {
             let _ = tx.send(TaskEvent::AnnouncementsLoaded(
                 crate::announcement::fetch_announcements(&region, is_oversea),
             ));
@@ -984,7 +1147,7 @@ impl TaskBridge {
         is_oversea: bool,
     ) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "加载公告详情", None, move || {
             let res = crate::announcement::fetch_announcement_html(ann_id, &region, is_oversea)
                 .map(|html| (ann_id, crate::announcement::html_to_text(&html)));
             let _ = tx.send(TaskEvent::AnnContentLoaded(res));
@@ -994,32 +1157,47 @@ impl TaskBridge {
 
     pub fn start_fetch_livestream_codes(&self, waker: Waker) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::LivestreamCodesLoaded(
-                crate::announcement::fetch_livestream_codes(),
-            ));
-            waker.wake();
-        });
+        self.spawn_tracked(
+            TaskKind::Other,
+            "加载前瞻直播兑换码",
+            None,
+            move || {
+                let _ = tx.send(TaskEvent::LivestreamCodesLoaded(
+                    crate::announcement::fetch_livestream_codes(),
+                ));
+                waker.wake();
+            },
+        );
     }
 
     pub fn start_fetch_rates(&self, waker: Waker, mode: crate::community::RateKind, last: bool) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::RatesLoaded(
-                crate::community::fetch_avatar_rates(mode, last),
-            ));
-            waker.wake();
-        });
+        self.spawn_tracked(
+            TaskKind::Other,
+            "加载角色使用率统计",
+            None,
+            move || {
+                let _ = tx.send(TaskEvent::RatesLoaded(
+                    crate::community::fetch_avatar_rates(mode, last),
+                ));
+                waker.wake();
+            },
+        );
     }
 
     pub fn start_fetch_overview(&self, waker: Waker, last: bool) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(TaskEvent::OverviewLoaded(
-                crate::community::fetch_abyss_overview(last),
-            ));
-            waker.wake();
-        });
+        self.spawn_tracked(
+            TaskKind::Other,
+            "加载深渊概览统计",
+            None,
+            move || {
+                let _ = tx.send(TaskEvent::OverviewLoaded(
+                    crate::community::fetch_abyss_overview(last),
+                ));
+                waker.wake();
+            },
+        );
     }
 
     pub fn start_inject_game(
@@ -1071,7 +1249,12 @@ impl TaskBridge {
             .manual_inject_busy
             .store(true, Ordering::Release);
         let shared = Arc::clone(&self.auto_inject_shared);
-        std::thread::spawn(move || {
+        let label = if attach_running {
+            "附加注入到游戏进程"
+        } else {
+            "启动游戏并注入"
+        };
+        self.spawn_tracked(TaskKind::Other, label, None, move || {
             let res = (|| {
                 if !attach_running {
                     crate::launcher::prepare_launch_config(&mut launch_cfg, &hoyolab_cookie)?;
@@ -1141,49 +1324,54 @@ impl TaskBridge {
 
     pub fn start_yae_achievement_capture(&self, waker: Waker) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let res = (|| -> AppResult<String> {
-                let handle =
-                    crate::yae::start_yae_session(crate::yae::YaeSessionConfig::default())?;
-                let deadline = std::time::Instant::now() + Duration::from_secs(90);
-                while std::time::Instant::now() < deadline {
-                    if let Some(r) = handle.try_result() {
-                        let out = r?;
-                        if out.achievements.is_empty() {
-                            return Err(AppError::Parse(
-                                "已收到 Yae 会话结束，但未解析到有效成就包".into(),
+        self.spawn_tracked(
+            TaskKind::Other,
+            "等待 Yae 成就抓包",
+            None,
+            move || {
+                let res = (|| -> AppResult<String> {
+                    let handle =
+                        crate::yae::start_yae_session(crate::yae::YaeSessionConfig::default())?;
+                    let deadline = std::time::Instant::now() + Duration::from_secs(90);
+                    while std::time::Instant::now() < deadline {
+                        if let Some(r) = handle.try_result() {
+                            let out = r?;
+                            if out.achievements.is_empty() {
+                                return Err(AppError::Parse(
+                                    "已收到 Yae 会话结束，但未解析到有效成就包".into(),
+                                ));
+                            }
+                            let uiaf = crate::yae::parser::build_uiaf_json(&out.achievements);
+                            let out_path = crate::storage::default_data_dir()
+                                .join("yae_achievement_export.json");
+                            if let Some(parent) = out_path.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            std::fs::write(&out_path, &uiaf)?;
+                            return Ok(format!(
+                                "捕获 {} 条成就，已导出至 {}",
+                                out.achievements.len(),
+                                out_path.display()
                             ));
                         }
-                        let uiaf = crate::yae::parser::build_uiaf_json(&out.achievements);
-                        let out_path =
-                            crate::storage::default_data_dir().join("yae_achievement_export.json");
-                        if let Some(parent) = out_path.parent() {
-                            std::fs::create_dir_all(parent)?;
-                        }
-                        std::fs::write(&out_path, &uiaf)?;
-                        return Ok(format!(
-                            "捕获 {} 条成就，已导出至 {}",
-                            out.achievements.len(),
-                            out_path.display()
-                        ));
+                        std::thread::sleep(Duration::from_millis(500));
                     }
-                    std::thread::sleep(Duration::from_millis(500));
-                }
-                handle.cancel();
-                Err(AppError::InvalidInput(
-                    "90 秒内未收到 Yae 客户端连接（需管理员权限，并配合游戏端 Yae 注入模块）"
-                        .into(),
-                ))
-            })();
-            let _ = tx.send(TaskEvent::YaeCaptureDone(res));
-            waker.wake();
-        });
+                    handle.cancel();
+                    Err(AppError::InvalidInput(
+                        "90 秒内未收到 Yae 客户端连接（需管理员权限，并配合游戏端 Yae 注入模块）"
+                            .into(),
+                    ))
+                })();
+                let _ = tx.send(TaskEvent::YaeCaptureDone(res));
+                waker.wake();
+            },
+        );
     }
 
     /// 后台检查应用更新（manual=true 时无更新也弹提示；false 为静默检查，有更新才提示）。
     pub fn start_check_update(&self, waker: Waker, manual: bool) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "检查应用更新", None, move || {
             let result = crate::updater::check_for_update(
                 crate::updater::DEFAULT_UPDATE_ENDPOINT,
                 crate::updater::UPDATER_PUBKEY,
@@ -1197,7 +1385,7 @@ impl TaskBridge {
     /// 后台下载并安装更新（内部用 minisign 公钥验签；验签失败不会执行安装）。
     pub fn start_install_update(&self, waker: Waker, target_version: String) {
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_tracked(TaskKind::Other, "下载应用更新", None, move || {
             // 用于节流：仅在百分比整数变化时发送一次进度，避免每块回调刷爆 UI 消息队列
             let tx2 = tx.clone();
             let waker2 = waker.clone();
@@ -1247,4 +1435,49 @@ fn spawn_automation(
         let _ = tx.send(TaskEvent::AutomationDone(outcome));
         waker.wake();
     });
+}
+
+#[cfg(test)]
+mod task_registry_tests {
+    use super::*;
+
+    #[test]
+    fn tracked_task_registers_and_removes_on_finish() {
+        let bridge = TaskBridge::new();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        bridge.spawn_tracked(TaskKind::Other, "测试任务", None, move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+        });
+        started_rx.recv().unwrap();
+        let tasks = bridge.active_tasks();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].label, "测试任务");
+        assert!(!tasks[0].cancellable);
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !bridge.active_tasks().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(bridge.active_tasks().is_empty());
+    }
+
+    #[test]
+    fn cancellable_task_marks_cancelling() {
+        let bridge = TaskBridge::new();
+        let id = bridge.register_test_task("可取消任务", true);
+        let tasks = bridge.active_tasks();
+        assert_eq!(tasks.len(), 1);
+        assert!(tasks[0].cancellable);
+        assert!(!tasks[0].cancelling);
+        assert!(bridge.cancel_task(id));
+        assert!(bridge.active_tasks()[0].cancelling);
+        bridge.remove_test_task(id);
+        assert!(bridge.active_tasks().is_empty());
+
+        let other = bridge.register_test_task("不可取消任务", false);
+        assert!(!bridge.cancel_task(other));
+        bridge.remove_test_task(other);
+    }
 }

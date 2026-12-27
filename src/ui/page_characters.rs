@@ -419,14 +419,16 @@ impl HutaoApp {
             self.bridge.start_fetch_demo_characters(ui.waker());
         }
         if fetch_clicked {
-            match self.build_hoyolab_account() {
-                Ok(acc) => {
-                    self.char_loading = true;
-                    self.bridge.start_fetch_characters(ui.waker(), acc);
-                    ui.toast("正在后台拉取角色列表与面板详情...").primary();
-                }
-                Err(msg) => {
-                    ui.toast("请先设置账号凭据").description(msg).warning();
+            if !self.offline_blocked(ui) {
+                match self.build_hoyolab_account() {
+                    Ok(acc) => {
+                        self.char_loading = true;
+                        self.bridge.start_fetch_characters(ui.waker(), acc);
+                        ui.toast("正在后台拉取角色列表与面板详情...").primary();
+                    }
+                    Err(msg) => {
+                        ui.toast("请先设置账号凭据").description(msg).warning();
+                    }
                 }
             }
         }

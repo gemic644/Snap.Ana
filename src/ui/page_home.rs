@@ -153,7 +153,7 @@ impl HutaoApp {
                         {
                             self.services_tab = 2;
                             self.page = Page::Services;
-                            if self.livestream_codes.is_empty() {
+                            if self.livestream_codes.is_empty() && !self.offline_blocked(ui) {
                                 self.bridge.start_fetch_livestream_codes(ui.waker());
                             }
                         }
@@ -164,25 +164,25 @@ impl HutaoApp {
                             .icon(IconName::Refresh)
                             .clicked()
                         {
-                            self.ann_loading = true;
-                            self.bridge.start_fetch_announcements(
-                                ui.waker(),
-                                "cn_gf01".into(),
-                                false,
-                            );
-                            if self.offline_mode {
-                                ui.toast("离线模式下不会请求网络").warning();
-                            } else if self.home_auto_key().is_some() {
-                                if self.trigger_home_fetch(ui.waker()) {
-                                    ui.toast("正在刷新主页数据…").primary();
+                            if !self.offline_blocked(ui) {
+                                self.ann_loading = true;
+                                self.bridge.start_fetch_announcements(
+                                    ui.waker(),
+                                    "cn_gf01".into(),
+                                    false,
+                                );
+                                if self.home_auto_key().is_some() {
+                                    if self.trigger_home_fetch(ui.waker()) {
+                                        ui.toast("正在刷新主页数据…").primary();
+                                    }
+                                } else {
+                                    ui.toast("请先绑定米游社账号")
+                                        .description(
+                                            "点击左下角头像扫码登录，或填入 Cookie 与 UID 后自动加载实时数据",
+                                        )
+                                        .warning()
+                                        .duration(std::time::Duration::from_secs(8));
                                 }
-                            } else {
-                                ui.toast("请先绑定米游社账号")
-                                    .description(
-                                        "点击左下角头像扫码登录，或填入 Cookie 与 UID 后自动加载实时数据",
-                                    )
-                                    .warning()
-                                    .duration(std::time::Duration::from_secs(8));
                             }
                         }
                     });
@@ -242,7 +242,7 @@ impl HutaoApp {
                             .clicked()
                         {
                             self.home_ann_tab = idx;
-                            if self.announcements.is_empty() {
+                            if self.announcements.is_empty() && !self.offline_blocked(ui) {
                                 self.ann_loading = true;
                                 self.bridge.start_fetch_announcements(
                                     ui.waker(),
@@ -267,7 +267,7 @@ impl HutaoApp {
                         .bg(surface)
                         .border(1, border_c)
                         .children(|ui| {
-                            ui.text("离线演示模式：公告区未发起网络请求（可点击顶部“刷新主页”开启联网模式后拉取）")
+                            ui.text("离线模式：公告区未发起网络请求（点击右上角「离线模式 · 重新连接」恢复联网后拉取）")
                                 .muted()
                                 .text_sm();
                         });
@@ -345,14 +345,19 @@ impl HutaoApp {
                                     self.services_tab = 1;
                                     self.selected_ann_id = ann_id;
                                     self.selected_ann_index = Some(0);
-                                    self.selected_ann_content =
-                                        format!("{} — {}\n\n正在加载公告正文...", title, subtitle);
-                                    self.bridge.start_fetch_ann_content(
-                                        ui.waker(),
-                                        ann_id,
-                                        "cn_gf01".into(),
-                                        false,
-                                    );
+                                    if self.offline_blocked(ui) {
+                                        self.selected_ann_content =
+                                            format!("{} — {}\n\n离线模式下不加载公告正文", title, subtitle);
+                                    } else {
+                                        self.selected_ann_content =
+                                            format!("{} — {}\n\n正在加载公告正文...", title, subtitle);
+                                        self.bridge.start_fetch_ann_content(
+                                            ui.waker(),
+                                            ann_id,
+                                            "cn_gf01".into(),
+                                            false,
+                                        );
+                                    }
                                     self.page = Page::Services;
                                 }
                             }
@@ -1158,7 +1163,11 @@ impl HutaoApp {
             .1;
 
         if do_sign {
-            if self.settings.cookie.trim().is_empty() || self.settings.uid_input.trim().is_empty() {
+            if self.offline_blocked(ui) {
+                // 离线模式下不发起签到请求
+            } else if self.settings.cookie.trim().is_empty()
+                || self.settings.uid_input.trim().is_empty()
+            {
                 self.page = Page::Services;
                 self.services_tab = 0;
                 ui.toast("请先点击左下角头像完成米游社登录，或在实时便笺页填写账号凭据")
