@@ -309,13 +309,13 @@ impl MetadataStore {
 
     pub fn avatar_icon_url(&self, id: u32) -> Option<String> {
         self.avatar_by_id(id).map(|a| {
-            if !a.icon_file.is_empty() {
-                format!(
-                    "https://upload-os-bbs.mihoyo.com/game_record/genshin/character_icon/{}.png",
-                    a.icon_file
-                )
-            } else {
+            // Enka CDN 收录更全（米游社旧 CDN 对新角色返回 404 / 连接超时）
+            if !a.icon_enka.is_empty() {
                 a.icon_enka.clone()
+            } else if !a.icon_file.is_empty() {
+                format!("https://enka.network/ui/{}.png", a.icon_file)
+            } else {
+                a.icon_url.clone()
             }
         })
     }

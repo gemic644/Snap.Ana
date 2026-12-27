@@ -166,9 +166,14 @@ fn gacha_export_clear_confirm_and_uigf_import_restores_records() {
     let temp_dir = tempfile::tempdir().unwrap();
 
     t.navigate("祈愿记录");
-    t.h.click(Role::Button, "演示数据");
+    t.h.click(Role::Button, "…");
+    t.h.advance(Duration::from_millis(400));
+    let demo_item =
+        t.h.find(Role::MenuItem, "演示数据")
+            .expect("more menu popover must show 演示数据 after animation");
+    t.h.click_at(demo_item.center());
     t.settle();
-    assert!(!t.h.app.items.is_empty(), "demo button populates items");
+    assert!(!t.h.app.items.is_empty(), "demo menu item populates items");
     let initial_count = t.h.app.items.len();
 
     // 1) 通过「…」菜单 ->「导出 UIGF v4」导出到临时文件
