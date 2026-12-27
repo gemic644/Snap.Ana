@@ -3,9 +3,7 @@ pub use icons::load_icon_cached;
 mod account_popover;
 mod assets;
 mod page_achievements;
-mod page_backpack;
 mod page_characters;
-mod page_cultivation;
 mod page_endgame;
 mod page_feedback;
 mod page_gacha;
@@ -51,10 +49,8 @@ pub enum Page {
     Gacha,
     Endgame,
     Characters,
-    Backpack,
     Achievements,
     Wiki,
-    Cultivation,
     DailyNote,
     Services,
     Launch,
@@ -102,8 +98,6 @@ pub enum NavKey {
     Achievements,
     DailyNote,
     Avatars,
-    Backpack,
-    Cultivation,
     Abyss,
     RoleCombat,
     HardChallenge,
@@ -128,8 +122,6 @@ impl NavKey {
             Page::Achievements => Some(Self::Achievements),
             Page::DailyNote => Some(Self::DailyNote),
             Page::Characters => Some(Self::Avatars),
-            Page::Backpack => Some(Self::Backpack),
-            Page::Cultivation => Some(Self::Cultivation),
             Page::Endgame => Some(match endgame_tab {
                 1 => Self::RoleCombat,
                 2 => Self::HardChallenge,
@@ -162,8 +154,6 @@ impl NavKey {
                 app.page = Page::Characters;
                 app.char_detail_tab = 0;
             }
-            Self::Backpack => app.page = Page::Backpack,
-            Self::Cultivation => app.page = Page::Cultivation,
             Self::Abyss => {
                 app.page = Page::Endgame;
                 app.endgame_tab = 0;
@@ -279,32 +269,13 @@ pub struct HutaoApp {
     pub reliquary_score_preset: usize,
     pub custom_score_subs: [String; 4],
 
-    // 图鉴与养成
+    // 图鉴
     pub wiki_tab: usize,
     pub wiki_search: String,
     pub wiki_selected_index: usize,
     pub wiki_monster_level: i64,
-    pub cult_kind: usize,
-    pub cult_target_id: u32,
-    pub cult_target_name: String,
-    pub cult_from_level: i64,
-    pub cult_to_level: i64,
-    pub cult_items: Vec<crate::cultivation::CultivationItem>,
-    pub cult_plans: Vec<crate::cultivation::CultivationPlan>,
-    pub cult_dirty: bool,
-    pub cult_tab: usize,
-    pub cult_sub_tab: usize,
-    pub cult_selected_plan: usize,
-    pub cult_search: String,
 
-    // 背包与成就
-    pub backpack_search: String,
-    pub backpack_rarity_filter: usize,
-    pub backpack_summary_note: String,
-    pub backpack_sort_by_missing: bool,
-    pub backpack_tab: usize,
-    pub backpack_archive_name: String,
-    pub backpack_sort_desc: bool,
+    // 成就
     pub achievement_archives: Vec<AchievementArchive>,
     pub achievement_archive_sel: String,
     pub achievement_search: String,
@@ -526,26 +497,6 @@ impl HutaoApp {
             wiki_search: String::new(),
             wiki_selected_index: 0,
             wiki_monster_level: 110,
-            cult_kind: 0,
-            cult_target_id: 10000046,
-            cult_target_name: "胡桃".to_string(),
-            cult_from_level: 80,
-            cult_to_level: 90,
-            cult_items: Vec::new(),
-            cult_plans: Vec::new(),
-            cult_dirty: true,
-            cult_tab: 0,
-            cult_sub_tab: 0,
-            cult_selected_plan: 0,
-            cult_search: String::new(),
-
-            backpack_search: String::new(),
-            backpack_rarity_filter: 0,
-            backpack_summary_note: String::new(),
-            backpack_sort_by_missing: false,
-            backpack_tab: 2,
-            backpack_archive_name: String::new(),
-            backpack_sort_desc: true,
             achievement_archives: Vec::new(),
             achievement_archive_sel: String::new(),
             achievement_search: String::new(),
@@ -808,16 +759,7 @@ impl HutaoApp {
             .with_db_conn(crate::interchange::list_achievement_archives)
             .unwrap_or_default();
         self.achievement_archive_sel = "演示成就".into();
-        let demo_mats = crate::interchange::demo_material_counts();
-        let _ = self.with_db_conn(|c| crate::interchange::save_material_counts(c, &demo_mats));
-        self.backpack_summary_note = format!(
-            "已载入演示背包库存（{} 种材料）",
-            self.with_db_conn(crate::cultivation::get_owned_counts)
-                .map(|m| m.len())
-                .unwrap_or(0)
-        );
         self.community_rates = crate::community::demo_rates();
-        self.cult_dirty = true;
         self.plugin_list = crate::plugins::scan_plugins(&crate::plugins::default_plugins_dir());
     }
 
@@ -3120,13 +3062,9 @@ impl App for HutaoApp {
                                     "深渊、幻想真境剧诗、幽境危战、旅行者的札记与活动日历",
                                 ),
                                 Page::Characters => ("我的角色", "角色面板、武器、圣遗物与评分"),
-                                Page::Backpack => ("背包物品", "UIIF 物品库存导入导出与评分"),
                                 Page::Achievements => ("成就管理", "UIAF 成就档案与完成度统计"),
                                 Page::Wiki => {
                                     ("资料百科", "角色资料、武器资料、圣遗物与怪物抗性查询")
-                                }
-                                Page::Cultivation => {
-                                    ("养成计划", "角色/天赋/武器突破材料计算与计划管理")
                                 }
                                 Page::DailyNote => {
                                     ("实时便笺", "原粹树脂倒计时、委托、洞天宝钱与派遣")
@@ -3159,10 +3097,8 @@ impl App for HutaoApp {
                                 Page::Gacha => self.render_gacha(ui),
                                 Page::Endgame => self.render_endgame(ui),
                                 Page::Characters => self.render_characters(ui),
-                                Page::Backpack => self.render_backpack(ui),
                                 Page::Achievements => self.render_achievements(ui),
                                 Page::Wiki => self.render_wiki(ui),
-                                Page::Cultivation => self.render_cultivation(ui),
                                 Page::DailyNote => self.render_note(ui),
                                 Page::Services => self.render_services(ui),
                                 Page::Launch => self.render_launch(ui),

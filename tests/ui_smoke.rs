@@ -1,4 +1,4 @@
-//! 全部 15 个页面的 CPUI 离屏渲染冒烟测试：
+//! 全部 13 个页面的 CPUI 离屏渲染冒烟测试：
 //! 验证空数据库初始态与填充演示数据态下，每一页都能完整渲染出非纯色像素界面（不 panic、不空白）。
 
 use std::sync::Arc;
@@ -33,7 +33,6 @@ fn populate_demo(app: &mut HutaoApp) {
         app.selected_ann_content = format!("{}：版本更新内容示例。", first.title);
     }
 
-    let conn_db = app.db.clone();
     let demo_ach = snap_ana::interchange::demo_achievements();
     app.with_db_conn(|c| {
         snap_ana::interchange::save_achievement_archive(
@@ -51,16 +50,6 @@ fn populate_demo(app: &mut HutaoApp) {
         .unwrap();
     app.achievement_archive_sel = "演示成就".into();
 
-    app.with_db_conn(|c| {
-        snap_ana::interchange::save_material_counts(
-            c,
-            &snap_ana::interchange::demo_material_counts(),
-        )
-    })
-    .unwrap();
-    app.backpack_summary_note = "已导入演示背包库存（125 种材料）".into();
-    let _ = conn_db;
-
     app.community_rates = snap_ana::community::demo_rates();
 }
 
@@ -70,7 +59,7 @@ fn set_launch_path(app: &mut HutaoApp) {
 }
 
 #[test]
-fn all_15_pages_render_in_empty_and_populated_states() {
+fn all_13_pages_render_in_empty_and_populated_states() {
     let data_dir = tempfile::tempdir().unwrap();
     std::env::set_var("SNAP_HUTAO_DATA_DIR", data_dir.path());
     let dir = tempfile::tempdir().unwrap();
@@ -86,10 +75,8 @@ fn all_15_pages_render_in_empty_and_populated_states() {
         Page::Gacha,
         Page::Endgame,
         Page::Characters,
-        Page::Backpack,
         Page::Achievements,
         Page::Wiki,
-        Page::Cultivation,
         Page::DailyNote,
         Page::Services,
         Page::Launch,

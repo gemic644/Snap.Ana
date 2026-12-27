@@ -1,4 +1,4 @@
-//! 后台任务执行桥：把网络请求、游戏启动、DLL 注入、UIGF/UIIF 读写与 Yae 抓包放到后台线程执行，
+//! 后台任务执行桥：把网络请求、游戏启动、DLL 注入、UIGF 读写与 Yae 抓包放到后台线程执行，
 //! 通过 `mpsc` 投递结果并用 `cpui::Waker` 唤醒主线程重绘，确保界面永不卡死。
 
 use std::path::PathBuf;
@@ -1142,9 +1142,8 @@ impl TaskBridge {
                         }
                         std::fs::write(&out_path, &uiaf)?;
                         return Ok(format!(
-                            "捕获 {} 条成就、{} 个背包物品，已导出至 {}",
+                            "捕获 {} 条成就，已导出至 {}",
                             out.achievements.len(),
-                            out.inventory.len(),
                             out_path.display()
                         ));
                     }

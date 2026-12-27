@@ -1,5 +1,5 @@
 //! 我的角色页（原版 2.0.2.0 页面布局复刻）：
-//! 顶栏（列表/网格切换、排序、属性推荐、筛选角色、导出文本、养成计算、…）；
+//! 顶栏（列表/网格切换、排序、属性推荐、筛选角色、导出文本、…）；
 //! 左侧角色列表（头像 + 名字 + Lv.，底部「共 N 位角色」）；
 //! 右侧深色角色详情卡（头像、名字、星级、等级、角色总分、武器、天赋/圣遗物槽位）、
 //! 「角色属性」折叠卡、主属性推荐四卡、圣遗物评分卡。
@@ -148,15 +148,6 @@ impl HutaoApp {
                     } else {
                         ui.toast("请先加载角色数据").warning();
                     }
-                }
-                if ui
-                    .button("养成计算")
-                    .outline()
-                    .small()
-                    .icon(IconName::Flask)
-                    .clicked()
-                {
-                    self.page = super::Page::Cultivation;
                 }
                 if ui.button("…").ghost().small().tooltip("更多操作").clicked() {
                     ui.open_dialog("char-score-tool");

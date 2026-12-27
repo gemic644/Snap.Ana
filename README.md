@@ -8,7 +8,7 @@
 
 <p align="center">
   基于 <b>Rust</b> + <b>CPUI</b>（纯 CPU 即时模式渲染）的原神桌面工具箱<br/>
-  包含祈愿统计、深渊/剧诗/危战、角色圣遗物评分、UIAF/UIIF、签到公告、扫码登录、图鉴养成，以及 <b>UnlockerIsland DLL 注入解锁（帧率 / FOV / 去雾等）</b>
+  包含祈愿统计、深渊/剧诗/危战、角色圣遗物评分、UIAF、签到公告、扫码登录、图鉴百科，以及 <b>UnlockerIsland DLL 注入解锁（帧率 / FOV / 去雾等）</b>
 </p>
 
 ---
@@ -31,10 +31,8 @@ Snap.Ana 以《原神》角色「安娜丝塔夏」（Anastasya，称号「霜�
 | **每日签到 / 公告 / 兑换码** | 米游社签到状态与奖励查询、一键签到（识别已签到与 Geetest 风控提示）；游戏官方公告列表与正文阅读（HTML 转纯文本）；前瞻直播码获取 | LunaSol 签到接口（LK2 盐 Gen1 DS）+ 官方公告 API（免 Cookie） |
 | **深渊 / 剧诗 / 危战** | 深境螺旋（当期/上期楼层星级、上下半角色阵容、战斗胜率、出场榜）、幻想真境剧诗（轮次与奖章）、幽境危战、旅行者的札记（原石/摩拉收入与来源构成）、活动日历、HOMA 社区角色出场率/使用率/持有率统计 | 米游社 GameRecord 接口 + HOMA 公开社区统计 |
 | **角色面板与评分** | 拉取米游社角色展柜与详情（命座、武器、面板属性、圣遗物主副词条）；5 部位圣遗物自动评分（ACE/S/A/B/C/D 评级）；内置 6 种权重预设与手动录入圣遗物评分器；武器图鉴查询；角色头像与武器图标网络加载并本地缓存 | 米游社 `character/list`、`character/detail` + `ReliquaryScoreCalculator` 精确公式 |
-| **背包 (UIIF)** | 导入/导出 UIIF v1.0 格式，材料库存写入 SQLite，与养成计算器联动扣减缺口 | `UIIF` 交换格式 + SQLite |
 | **成就 (UIAF)** | 多档案管理、导入/导出 UIAF v1.1、完成度统计、关键词与状态筛选；内置 **Yae 命名管道服务端**（`\\.\pipe\YaeAchievementPipe`），可按 Yae 协议从游戏内 Yae 客户端捕获 Protobuf 包并自动推断字段还原 UIAF | `UIAF` 格式 + `Yae` 管道协议与 Protobuf 解析算法 |
 | **图鉴百科** | 128 名角色、259 把武器、65 套圣遗物、937 种材料、**353 种怪物（含元素抗性、基础生命/攻击）**、1621 条成就元数据——全部离线内嵌，无需联网即可查询 | MIT 开源项目 `theBowja/genshin-db` 精简打包内嵌 |
-| **养成计算** | 角色等级（含突破材料、经验书与摩拉）、天赋等级（含天赋书、周本材料、智识之冕）、武器突破计算；自动扣减背包库存得出缺口；养成计划保存到 SQLite | 官方等级经验表 + 内嵌突破材料表 |
 | **祈愿记录 (UIGF)** | 在线抓取（URL / 游戏 `webCaches` 自动提取，懒更新/全量/限速/取消）、7 卡池合并统计（含千星奇域）、软保底概率预测、双击行修改 UP/歪 并落库；UIGF v2/v3/v4 导入、UIGF v4.0 / CSV 导出（时区无损往返） | 米哈游 `getGachaLog` API + SQLite |
 | **游戏启动** | 完整 Unity 参数（全屏/无边框/独占全屏/分辨率/显示器/`-platform_type`）、分辨率预设、**多配置启动预设存档切换**、**本地游戏时长统计**、**游戏目录只读属性一键清理**、**版本卡（本地 / 最新版本、刷新版本、修复游戏、更新游戏、预下载）**、唤起官方启动器、**自动化任务**（游戏启动后拉起 BetterGI，可手动指定路径或走 `bettergi://` 协议） | Unity 启动参数 + 本地 SQLite + 启动器 `getGameBranches` 接口 |
 | **游戏注入解锁 (Unlocker)** | **解锁帧率**（含切后台自动降帧省电）、**自定义视野 FOV**、**去雾**、抗透视、潜水去马赛克、除草、快速进队、隐藏任务横幅、禁用镜头移动、隐藏伤害数字、强制触屏 UI、手柄键鼠热切换、合成台重定向、冒险之证重定向（快速凯瑟琳）、弱地图检查、游戏时钟加速、对话快速跳过、显示派蒙/旧版派蒙菜单、自定义合成台热键、调试控制台等 **30+ 开关** | `UnlockerIsland.dll`（MinHook Hook + 特征码自动扫偏移）+ 命名共享内存 `4F3E8543-40F7-4808-82DC-21E48A6037A7` 每 500ms 下发配置 |
@@ -179,7 +177,6 @@ python scripts/generate_update_manifest.py --version <版本> --repo gemic644/Sn
 
 - **UIGF**：导入 v2.2~v4.0，导出 v4.0（兼容其他抽卡分析工具）。
 - **UIAF**：导入/导出 v1.1，状态字段写为数字（`1` 未完成、`2` 已完成待领、`3` 已领取），读取兼容字符串枚举名。
-- **UIIF**：导入/导出 v1.0，材料数量直接写入库存表并驱动养成缺口计算。
 
 ### 反馈中心与一键提交 Issue
 
@@ -200,8 +197,8 @@ python scripts/generate_update_manifest.py --version <版本> --repo gemic644/Sn
 | 解锁帧率 / FOV / 去雾等注入解锁 | **完整实现** | 共享内存 ABI、解锁器 DLL 逻辑、挂起注入与 500ms 参数同步；解锁器源码来自 MIT 开源实现并内置特征码自动扫描偏移。注入仍受游戏反作弊与版本更新影响，风险自负。 |
 | 祈愿记录、UIGF、实时便笺、签到、公告、扫码登录、角色面板、圣遗物评分 | **完整实现** | 均走米哈游官方接口与公开交换格式；评分公式采用 `ReliquaryScoreCalculator.cs` 的精确公式。 |
 | 深渊 / 剧诗 / 危战 / 札记 | **完整实现** | 米游社 GameRecord 接口（Gen2 签名），解析相关层数/轮次/收入数据；若米哈游风控返回 `1034` 需先在浏览器登录米游社过验证码。 |
-| 图鉴百科与养成计算 | **完整实现（本地内嵌）** | 角色/武器/圣遗物/材料/怪物抗性数据内嵌自 `theBowja/genshin-db`（MIT），无需额外下载元数据包；版本更新可在源码更新 JSON 后重编译。 |
-| 成就与背包抓取（Yae） | **管道协议兼容，依赖客户端组件** | 已完整实现 `Yae` 命名管道服务端（`YaeAchievementPipe`）与 Protobuf 字段推断/背包解析。但要让游戏主动向该管道推送数据，仍需游戏进程内运行 `Yae` 抓包模块（`Snap.ContentDelivery` 私有分发仓库目前匿名访问返回 401/404，故未在包内打包闭源 `Yae.dll`）。不使用抓包时，可直接导入第三方 Yae 工具生成的 `UIAF`/`UIIF` 文件，功能完全一致。 |
+| 图鉴百科 | **完整实现（本地内嵌）** | 角色/武器/圣遗物/材料/怪物抗性数据内嵌自 `theBowja/genshin-db`（MIT），无需额外下载元数据包；版本更新可在源码更新 JSON 后重编译。 |
+| 成就抓取（Yae） | **管道协议兼容，依赖客户端组件** | 已完整实现 `Yae` 命名管道服务端（`YaeAchievementPipe`）与 Protobuf 字段推断。但要让游戏主动向该管道推送数据，仍需游戏进程内运行 `Yae` 抓包模块（`Snap.ContentDelivery` 私有分发仓库目前匿名访问返回 401/404，故未在包内打包闭源 `Yae.dll`）。不使用抓包时，可直接导入第三方 Yae 工具生成的 `UIAF` 文件，功能完全一致。 |
 | 插件系统 | **原生 Rust 插件 + 目录管理** | 插件依赖 .NET 与 WinUI 3 XAML 控件树，无法在纯 Rust 进程中直接加载执行；本版提供原生 Rust 动态库插件 ABI（`info`/`invoke`）与启用管理。 |
 | 账号密码登录与 Geetest 自动过码 | **未实现（安全考虑）** | 密码登录与自动验证码需要过米哈游风控加密与 Geetest 挑战；本版提供**扫码登录**与系统浏览器登录指引替代，更安全稳定。 |
 | 手机验证码登录、HoYoLAB 第三方 / 账密登录、旅行工具 | **待实现（入口已保留）** | 均依赖内嵌网页控件（WebView）：登录需在应用内打开网页并通过 JS 桥接回传 token，旅行工具依赖站点脚本与登录态；CPUI 0.4.3 不提供网页控件，已向 CPUI 提交功能请求 [DEEIX-AI/cpui#675](https://github.com/DEEIX-AI/cpui/issues/675)。账号弹出层保留这些入口，点击会提示未实现并指向该请求。 |
@@ -227,13 +224,12 @@ src/
 ├── qrcode_login/           # 通行证二维码生成（纯 Rust PNG 编码）、轮询与 stoken 换取 cookie_token（扫码与「刷新 Cookie」共用）
 ├── metadata/               # 内嵌离线元数据（角色/武器/圣遗物/材料/怪物抗性/成就 + 升级成长曲线）
 ├── reliquary_score/        # 圣遗物评分算法、权重预设与词条评级
-├── cultivation/            # 等级/天赋/武器材料计算、库存扣减与计划存档
-├── interchange/            # UIAF v1.1 与 UIIF v1.0 导入导出与档案管理
+├── interchange/            # UIAF v1.1 导入导出与成就档案管理
 ├── yae/                    # Yae 命名管道服务端 + 手写零依赖 Protobuf 解析器 + 成就字段自动推断
 ├── plugins/                # 原生动态库插件扫描、启停状态、LoadLibrary/GetProcAddress 加载与调用
 ├── community/              # HOMA 公开社区深渊角色使用率统计
 ├── gacha/  uigf/  dailynote/  launcher/  storage/  config/  demo/  background/
-└── ui/                     # 15 个 CPUI 页面 + 账号弹出层 + 网络图标缓存加载 + 离屏截图器
+└── ui/                     # 13 个 CPUI 页面 + 账号弹出层 + 网络图标缓存加载 + 离屏截图器
 build.rs                    # 调用 Windows SDK rc.exe 将 assets/icon.ico 嵌入 PE 资源
 scripts/
 ├── build-native.bat        # 编译 UnlockerIsland.dll 与测试夹具
@@ -259,10 +255,10 @@ Release 工作流（`.github/workflows/release.yml`）在打包 NSIS 安装器�
 
 测试用例按真实场景组织，全部离线可重复执行（网络测试使用 `127.0.0.1` 本地模拟服务器，不访问外网、不需要真实 Cookie）：
 
-- **核心逻辑与跨工具互导（`tests/core_tests.rs`、`tests/business_scenarios.rs`、`tests/system_and_tools_tests.rs`）**：DS 签名复算、国服/美服/欧服多账号 SQLite 跨时区往返、懒更新翻页在已知边界停止、UIGF v2/v3/v4 与 CSV 互导、UIAF 三种导入模式（贪婪/懒惰/覆盖）与事务原子性回滚、UIIF 部分合并与养成缺口扣减、突破档位边界与天赋皇冠统计、武器与角色 90 级面板白值（如护摩之杖暴伤 `66.2%`、胡桃生命 `15552`）、圣遗物推荐评分与特殊能量角色规则、Cookie 隐私落盘保护（子进程隔离环境变量测试）。
+- **核心逻辑与跨工具互导（`tests/core_tests.rs`、`tests/business_scenarios.rs`、`tests/system_and_tools_tests.rs`）**：DS 签名复算、国服/美服/欧服多账号 SQLite 跨时区往返、懒更新翻页在已知边界停止、UIGF v2/v3/v4 与 CSV 互导、UIAF 三种导入模式（贪婪/懒惰/覆盖）与事务原子性回滚、武器与角色 90 级面板白值（如护摩之杖暴伤 `66.2%`、胡桃生命 `15552`）、圣遗物推荐评分与特殊能量角色规则、Cookie 隐私落盘保护（子进程隔离环境变量测试）。
 - **米游社真实接口 DTO 与 API 契约（`tests/business_scenarios.rs`、`tests/hoyolab_api_contract.rs`）**：按官方 C# DTO 字段结构构造深渊、幻想真境剧诗、幽境危战、角色列表/详情/玩家档案、活动日历响应验证解析；本地 HTTP 服务验证请求头 `DS` 独立验签、国服/海外盐差异、签到 Cookie 过滤（不发送 `login_ticket`/`stoken`）、签到幂等与 Geetest 风控提示、公告 HTML 清洗、HOMA 主备域名切换。
 - **协议与原生二进制端到端（`tests/protocol_and_api_e2e.rs`、`tests/injector_e2e.rs`、`tests/updater_e2e.rs`）**：Yae 命名管道真实客户端连接完成 `0xFA/0xFB/0xFD/0xFE/0x04/0x03/0xFF` 协议握手与抓包、取消唤醒与断连清理、损坏/截断 Protobuf 字节安全处理；真实编译并 `LoadLibraryW` 加载插件桩 DLL 调用 `info`/`invoke`/`free` ABI 并验证内存安全与多线程并发；`generate_update_manifest.py` 生成结果与客户端更新器验签全链路契约；真实远程线程注入子进程；minisign 签名安装包验签拒绝篡改。
-- **UI 交互与完整工作流（`tests/ui_interaction.rs`、`tests/ui_workflows.rs`、`tests/ui_smoke.rs`、`tests/login_dialog.rs`、`tests/account_popover.rs`）**：15 个页面在「空库/演示数据 × 深浅主题」下离屏渲染；账号弹出层的多账号切换、角色切换、复制 / 移除、刷新 Cookie 与切换后旧请求结果作废；`cpui-test` 真实鼠标键盘与文件对话框模拟驱动完整工作流：祈愿导出 → 二次确认清空 → UIGF 导入恢复、设置页按 UID 查看/删除档案、养成计划新建（库存抵扣）与删除、成就存档空名校验/导入模式/导出/删除、启动预设保存/应用/删除与剪贴板复制、真实子进程启动与反馈诊断报告导出。
+- **UI 交互与完整工作流（`tests/ui_interaction.rs`、`tests/ui_workflows.rs`、`tests/ui_smoke.rs`、`tests/login_dialog.rs`、`tests/account_popover.rs`）**：13 个页面在「空库/演示数据 × 深浅主题」下离屏渲染；账号弹出层的多账号切换、角色切换、复制 / 移除、刷新 Cookie 与切换后旧请求结果作废；`cpui-test` 真实鼠标键盘与文件对话框模拟驱动完整工作流：祈愿导出 → 二次确认清空 → UIGF 导入恢复、设置页按 UID 查看/删除档案、成就存档空名校验/导入模式/导出/删除、启动预设保存/应用/删除与剪贴板复制、真实子进程启动与反馈诊断报告导出。
 
 ## 许可证与致谢
 

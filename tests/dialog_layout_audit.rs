@@ -14,7 +14,7 @@ use cpui::{Key, TextScale};
 use cpui_test::{Harness, Setup};
 use snap_ana::config::AppSettings;
 use snap_ana::storage::Database;
-use snap_ana::ui::{HutaoApp, Page};
+use snap_ana::ui::HutaoApp;
 
 const ROLES: &[Role] = &[
     Role::Button,
@@ -159,11 +159,6 @@ fn goto_link(h: &mut Harness<HutaoApp>, label: &str, win: (f32, f32)) {
     );
     let (x, y) = el.center();
     h.click_at((x, y));
-    h.advance(Duration::from_millis(250));
-}
-
-fn goto_page(h: &mut Harness<HutaoApp>, page: Page) {
-    h.app.page = page;
     h.advance(Duration::from_millis(250));
 }
 
@@ -343,24 +338,7 @@ fn all_other_dialogs_never_clip_controls_across_sizes_and_scales() {
             failures.push(format!("{case}: 成就 导入 button missing/offscreen"));
         }
 
-        // 2. 背包：创建存档
-        goto_page(&mut h, Page::Backpack);
-        if safe_click_button(&mut h, "创建存档", win) {
-            h.advance(Duration::from_millis(400));
-            collect(&mut failures, &h, "设置背包存档的名称", win, &case);
-            assert_close_via_button(
-                &mut failures,
-                &mut h,
-                "设置背包存档的名称",
-                &["取消"],
-                win,
-                &case,
-            );
-        } else {
-            failures.push(format!("{case}: 背包 创建存档 button missing/offscreen"));
-        }
-
-        // 3. 角色：圣遗物评分工具
+        // 2. 角色：圣遗物评分工具
         goto_link(&mut h, "我的角色", win);
         if safe_click_button(&mut h, "…", win) {
             h.advance(Duration::from_millis(400));
@@ -379,19 +357,7 @@ fn all_other_dialogs_never_clip_controls_across_sizes_and_scales() {
             ));
         }
 
-        // 4. 养成计划：新建计划
-        goto_page(&mut h, Page::Cultivation);
-        if safe_click_button(&mut h, "新建计划", win) {
-            h.advance(Duration::from_millis(400));
-            collect(&mut failures, &h, "新建养成计划", win, &case);
-            assert_close_via_button(&mut failures, &mut h, "新建养成计划", &["取消"], win, &case);
-        } else {
-            failures.push(format!(
-                "{case}: 养成计划 新建计划 button missing/offscreen"
-            ));
-        }
-
-        // 5. 实时便笺：通知设置
+        // 3. 实时便笺：通知设置
         goto_link(&mut h, "实时便笺", win);
         if safe_click_button(&mut h, "通知设置", win) {
             h.advance(Duration::from_millis(400));
@@ -403,7 +369,7 @@ fn all_other_dialogs_never_clip_controls_across_sizes_and_scales() {
             ));
         }
 
-        // 6. 反馈中心：一键提交 Issue（离线模式）-> Issue 已准备就绪弹窗
+        // 4. 反馈中心：一键提交 Issue（离线模式）-> Issue 已准备就绪弹窗
         goto_link(&mut h, "反馈中心", win);
         if safe_click_button(&mut h, "一键提交 Issue", win) {
             h.advance(Duration::from_millis(400));
@@ -628,49 +594,6 @@ fn top_tabs_are_fully_visible_and_clickable_under_text_scaling() {
                     }
                 }
                 None => failures.push(format!("{case}: gacha tab {label} missing")),
-            }
-        }
-
-        // 养成计划：材料清单 / 背包物品 与 养成物品 / 材料统计
-        goto_page(&mut h, Page::Cultivation);
-        h.advance(Duration::from_millis(100));
-        for (label, sub) in [
-            ("材料清单", false),
-            ("背包物品", false),
-            ("养成物品", true),
-            ("材料统计", true),
-        ] {
-            if sub {
-                h.app.cult_tab = 0;
-                h.advance(Duration::from_millis(200));
-            }
-            match h.find(Role::Tab, label) {
-                Some(el) => {
-                    let r = el.rect();
-                    if r.x < 0.0 || r.right() > win.0 {
-                        failures.push(format!("{case}: cult tab {label} offscreen {r:?}"));
-                        continue;
-                    }
-                    h.click_at(el.center());
-                    h.advance(Duration::from_millis(250));
-                    let active = if sub {
-                        h.app.cult_sub_tab
-                    } else {
-                        h.app.cult_tab
-                    };
-                    let expected = match label {
-                        "材料清单" => 0,
-                        "背包物品" => 1,
-                        "养成物品" => 0,
-                        _ => 1,
-                    };
-                    if active != expected {
-                        failures.push(format!(
-                            "{case}: clicking cult tab {label} rect {r:?} failed (got {active}, want {expected})"
-                        ));
-                    }
-                }
-                None => failures.push(format!("{case}: cult tab {label} missing")),
             }
         }
     }

@@ -2,7 +2,7 @@
 //!
 //! 原版的 C# 插件依赖 .NET 运行时与 WinUI XAML 控件树，无法在纯 Rust 进程中直接执行；
 //! 本模块提供面向原生 Rust/C 动态库的安全加载、状态管理与命令调用接口，
-//! 并兼容通过 `manifest.json` / `plugin.toml` 声明元数据以及数据交换格式（UIAF / UIIF / UIGF）。
+//! 并兼容通过 `manifest.json` / `plugin.toml` 声明元数据以及数据交换格式（UIAF / UIGF）。
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -376,7 +376,7 @@ pub fn plugin_abi_help_text() -> &'static str {
      1. snap_ana_plugin_info() -> *const c_char ：可选，返回静态 UTF-8 JSON 描述插件元数据；\n\
      2. snap_ana_plugin_invoke(req: *const c_char) -> *mut c_char ：必选，接收 UTF-8 JSON 请求，返回堆分配的 UTF-8 JSON 响应；\n\
      3. snap_ana_plugin_free(ptr: *mut c_char) ：强烈建议导出（如 Rust 插件用 CString::into_raw / from_raw 成对实现），宿主在读取完响应后调用它释放内存；若不导出，宿主保守不释放以避免跨运行库堆冲突。\n\n\
-     为什么原版 C# 插件不能直接加载：原版插件依赖 .NET CLR、WinUI XAML 控件实例与 WinRT 投影对象，而本程序是零 .NET 依赖的原生 Rust 进程。若需与原版插件生态交换数据（如 Paimon / uigf 工具），请使用成就 UIAF、背包 UIIF、祈愿 UIGF 标准 JSON 互导。"
+     为什么原版 C# 插件不能直接加载：原版插件依赖 .NET CLR、WinUI XAML 控件实例与 WinRT 投影对象，而本程序是零 .NET 依赖的原生 Rust 进程。若需与原版插件生态交换数据（如 Paimon / uigf 工具），请使用成就 UIAF、祈愿 UIGF 标准 JSON 互导。"
 }
 
 /// 把用户选择的插件文件夹复制到插件目录（原版「安装插件」的操作逻辑），返回安装后的插件名。

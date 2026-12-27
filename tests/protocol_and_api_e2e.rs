@@ -1,5 +1,5 @@
 //! 协议与原生二进制端到端测试：
-//! 1. Yae 命名管道完整协议（0xFA / 0xFB / 0xFD 配置下发、0xFE 恢复主线程、0x04 数据包、0x03 属性值、0xFF 结束会话）；
+//! 1. Yae 命名管道完整协议（0xFA / 0xFB / 0xFD 配置下发、0xFE 恢复主线程、0x04 成就包、0x03 属性值、0xFF 结束会话）；
 //! 2. Protobuf wire format 解析器对截断、超大 varint 长度、非法 tag 等损坏字节的安全处理（不 panic、不溢出）；
 //! 3. 原生插件真实 C ABI 测试：编译并加载真实 DLL，调用 `snap_ana_plugin_info` / `invoke` / `free` 并验证返回值与边界；
 //! 4. 自动更新清单生成脚本 `scripts/generate_update_manifest.py` 与客户端 `check_for_update` / 下载验签全链路契约。
@@ -40,27 +40,6 @@ fn bytes_field(out: &mut Vec<u8>, field: u32, body: &[u8]) {
     out.extend_from_slice(body);
 }
 
-fn build_material_item(item_id: u32, guid: u64, count: u32) -> Vec<u8> {
-    let mut item = Vec::new();
-    varint_field(&mut item, 1, item_id as u64);
-    varint_field(&mut item, 2, guid);
-    let mut mat = Vec::new();
-    varint_field(&mut mat, 1, count as u64);
-    bytes_field(&mut item, 5, &mat);
-    item
-}
-
-/// 构造标准 `repeated Item`（field 1 repeated message）StoreData 包：包含 varint 头部字段与多个 Item 块
-fn build_store_packet(items: &[Vec<u8>]) -> Vec<u8> {
-    let mut outer = Vec::new();
-    // 顶层先写一个 varint 字段（如 store_type），再写多个 repeated Item
-    varint_field(&mut outer, 2, 1);
-    for it in items {
-        bytes_field(&mut outer, 1, it);
-    }
-    outer
-}
-
 fn build_achievement_packet() -> Vec<u8> {
     // 字段编号：id=13, status=4, current=7, total=21, timestamp=19；共 25 条 (> 20 阈值)
     let mut packet = Vec::new();
@@ -93,7 +72,7 @@ fn yae_test_lock() -> std::sync::MutexGuard<'static, ()> {
 
 #[cfg(target_os = "windows")]
 #[test]
-fn yae_named_pipe_full_protocol_session_captures_achievements_and_inventory() {
+fn yae_named_pipe_full_protocol_session_captures_achievements() {
     let _guard = yae_test_lock();
     use std::io::{Read, Write};
     use std::os::windows::ffi::OsStrExt;
@@ -221,21 +200,7 @@ fn yae_named_pipe_full_protocol_session_captures_achievements_and_inventory() {
         "player prop frame must be acknowledged with byte 1"
     );
 
-    // 6. 发送背包 StoreData 包（0x04 + cmd_id u16 + len i32 + protobuf bytes），验证拼接多个 Item 被逐个解析
-    let store_packet = build_store_packet(&[
-        build_material_item(104003, 111, 250),
-        build_material_item(202, 222, 8_500_000),
-    ]);
-    let mut pkt_frame = vec![0x04u8];
-    pkt_frame.extend_from_slice(&7777u16.to_le_bytes());
-    pkt_frame.extend_from_slice(&(store_packet.len() as i32).to_le_bytes());
-    pkt_frame.extend_from_slice(&store_packet);
-    (&mut *client).write_all(&pkt_frame).unwrap();
-    (&mut *client).flush().unwrap();
-    (&mut *client).read_exact(&mut ack).unwrap();
-    assert_eq!(ack[0], 1);
-
-    // 7. 发送包含「已完成」和「进行中」两个快照的成就包：较早状态 3 先到达，随后同一条成就以 status 1 的旧数据重复到达，合并时不得倒退
+    // 6. 发送包含「已完成」和「进行中」两个快照的成就包：较早状态 3 先到达，随后同一条成就以 status 1 的旧数据重复到达，合并时不得倒退
     let ach_packet = build_achievement_packet();
     let mut ach_frame = vec![0x04u8];
     ach_frame.extend_from_slice(&8888u16.to_le_bytes());
@@ -246,7 +211,7 @@ fn yae_named_pipe_full_protocol_session_captures_achievements_and_inventory() {
     (&mut *client).read_exact(&mut ack).unwrap();
     assert_eq!(ack[0], 1);
 
-    // 8. 结束会话 0xFF：服务端回写 1 字节 ack 并关闭会话返回汇总结果
+    // 7. 结束会话 0xFF：服务端回写 1 字节 ack 并关闭会话返回汇总结果
     (&mut *client).write_all(&[0xFF]).unwrap();
     (&mut *client).flush().unwrap();
     (&mut *client).read_exact(&mut ack).unwrap();
@@ -269,30 +234,9 @@ fn yae_named_pipe_full_protocol_session_captures_achievements_and_inventory() {
     assert!(handle.is_finished() && !handle.is_running());
 
     assert!(r1.ended_by_client);
-    assert_eq!(
-        r1.packets.len(),
-        2,
-        "sent 1 store packet + 1 achievement packet via 0x04"
-    );
+    assert_eq!(r1.packets.len(), 1, "sent 1 achievement packet via 0x04");
     assert_eq!(r1.props, vec![(1001, 3200.5)]);
     assert_eq!(r2.props, r1.props);
-
-    // 背包拼接解析：2 个 Item 都必须被单独还原（此前合并字段的 bug 只会剩 1 个 item）
-    assert_eq!(
-        r1.inventory.len(),
-        2,
-        "concatenated Item messages in one StoreData block must be parsed individually"
-    );
-    assert!(r1.inventory.iter().any(|it| it.item_id == 104003
-        && matches!(
-            it.kind,
-            snap_ana::yae::parser::ItemKind::Material { count: 250 }
-        )));
-    assert!(r1.inventory.iter().any(|it| it.item_id == 202
-        && matches!(
-            it.kind,
-            snap_ana::yae::parser::ItemKind::Material { count: 8_500_000 }
-        )));
 
     // 成就解析：25 条全部识别，同 ID 去重
     assert_eq!(r1.achievements.len(), 25);
@@ -326,8 +270,8 @@ fn yae_session_cancelled_before_connect_returns_promptly_and_allows_reuse() {
 }
 
 #[test]
-fn protobuf_and_store_parsers_reject_corrupt_or_truncated_packets_safely() {
-    use snap_ana::yae::parser::{parse_achievement_packet, try_parse_store_data};
+fn protobuf_parsers_reject_corrupt_or_truncated_packets_safely() {
+    use snap_ana::yae::parser::parse_achievement_packet;
     use snap_ana::yae::protobuf::read_varint;
 
     // 1. 超长未终止 varint（超过 10 字节 64 位范围）必须返回 None 而不是溢出 panic
@@ -340,43 +284,9 @@ fn protobuf_and_store_parsers_reject_corrupt_or_truncated_packets_safely() {
     tag(&mut evil_len, 1, 2);
     write_varint(&mut evil_len, u64::MAX - 1);
     evil_len.extend_from_slice(&[0x01, 0x02, 0x03]);
-    assert!(try_parse_store_data(&evil_len).is_none());
+    assert_eq!(snap_ana::yae::protobuf::iter_fields(&evil_len).count(), 0);
 
-    // 3. 截断的背包数据（声明 100 字节实际只有 5 字节）必须返回 None 以触发上层「保留旧库存」保护
-    let mut truncated = Vec::new();
-    tag(&mut truncated, 1, 2);
-    write_varint(&mut truncated, 100);
-    truncated.extend_from_slice(b"abcde");
-    assert_eq!(
-        try_parse_store_data(&truncated),
-        None,
-        "truncated store packet must return None so callers keep previous inventory"
-    );
-
-    // 4. 多个 Item 块中第 2 个 Item 的 wire 结构损坏（material 长度越界） -> 整包返回 None，不返回残缺列表
-    let mut wrap = Vec::new();
-    bytes_field(&mut wrap, 1, &build_material_item(104003, 111, 50));
-    let mut broken_item = Vec::new();
-    varint_field(&mut broken_item, 1, 104004);
-    tag(&mut broken_item, 5, 2);
-    write_varint(&mut broken_item, 500); // 声明 500 字节但只有 1 字节
-    broken_item.push(1);
-    bytes_field(&mut wrap, 1, &broken_item);
-    assert!(
-        try_parse_store_data(&wrap).is_none(),
-        "partial list from malformed second item must be rejected wholesale"
-    );
-
-    // 外层包含非 Item 字段的 LengthDelimited 块（如 field 20 的子配置，不以 field 1 item_id 开头）被安全跳过
-    let mut with_noise = Vec::new();
-    varint_field(&mut with_noise, 2, 1);
-    bytes_field(&mut with_noise, 20, &[0x10, 0x05]); // field 2 = 5, not field 1
-    bytes_field(&mut with_noise, 1, &build_material_item(202, 1, 500));
-    let parsed_noise = try_parse_store_data(&with_noise).unwrap();
-    assert_eq!(parsed_noise.len(), 1);
-    assert_eq!(parsed_noise[0].item_id, 202);
-
-    // 5. 成就包字段不足 20 条时必须返回空（避免把普通小协议包误判为全量成就包）
+    // 3. 成就包字段不足 20 条时必须返回空（避免把普通小协议包误判为全量成就包）
     let mut few = Vec::new();
     for i in 0..5u32 {
         let mut e = Vec::new();
@@ -388,7 +298,7 @@ fn protobuf_and_store_parsers_reject_corrupt_or_truncated_packets_safely() {
     }
     assert!(parse_achievement_packet(&few, None).is_empty());
 
-    // 6. 固定 wire 类型（Fixed32/Fixed64）与 varint 混合的真实消息迭代不会 panic
+    // 4. 固定 wire 类型（Fixed32/Fixed64）与 varint 混合的真实消息迭代不会 panic
     let mut mixed = Vec::new();
     tag(&mut mixed, 1, 5);
     mixed.extend_from_slice(&123u32.to_le_bytes());

@@ -1,7 +1,7 @@
 //! 反馈中心集成测试：
 //! - 品牌与文案对齐 Snap.Ana（移除胡桃服务、Loopback 假功能等遗留）
 //! - 常见问题默认展示（修复空关键词误报「暂无搜索结果」）与真实键盘搜索过滤
-//! - 功能指南导航到对应页面（含注入选项、幽境危战、背包物品、插件管理）
+//! - 功能指南导航到对应页面（含注入选项、幽境危战、插件管理）
 //! - 一键提交 Issue：离线模式不打开浏览器，自动生成包含全部磁盘/内存日志与客户端信息的报告，
 //!   复制到剪贴板并写入本地附件文件，且全程脱敏 Cookie 与 authkey。
 
@@ -158,13 +158,12 @@ fn faq_search_filters_with_real_keyboard_input_and_restores() {
 }
 
 #[test]
-fn feature_guide_navigates_to_unlocker_hard_challenge_and_backpack() {
+fn feature_guide_navigates_to_unlocker_and_hard_challenge() {
     let (mut h, _db, _out) = make_harness(AppSettings::default());
 
     for (label, expected_page) in [
         ("注入选项", Page::Launch),
         ("幽境危战", Page::Endgame),
-        ("背包物品", Page::Backpack),
         ("插件管理", Page::Plugins),
     ] {
         // 每次回到反馈中心（通过真实侧边栏点击，而非直接改字段）
