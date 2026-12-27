@@ -6,7 +6,7 @@
 
 use cpui::{Color, IconName, Sizing, Style, Ui};
 
-use super::HutaoApp;
+use super::{scroll_gutter, HutaoApp};
 use crate::reliquary_score::{score_rank, score_with_weights, ReliquaryScoreConfig};
 
 fn active_score_config(preset: usize) -> ReliquaryScoreConfig {
@@ -162,7 +162,7 @@ impl HutaoApp {
         // ── 主体：左侧角色列表 + 右侧详情 ──────────────────────────
         ui.row().w_fill().h_fill().px(16).pt(14).pb(20).gap(12).children(|ui| {
             ui.column().w(240).h_fill().gap(6).children(|ui| {
-                ui.scroll().w_fill().h_fill().gap(4).children(|ui| {
+                scroll_gutter(ui).w_fill().h_fill().gap(4).children(|ui| {
                     let search = self.char_search.trim().to_string();
                     let total = self.char_details.len();
                     let mut shown = 0usize;
@@ -231,7 +231,7 @@ impl HutaoApp {
                     }
                     Some(d) => {
                         let cfg = active_score_config(self.reliquary_score_preset);
-                        ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+                        scroll_gutter(ui).w_fill().h_fill().gap(10).children(|ui| {
                             // ── 深色角色详情卡 ──────────────────────
                             let dark = Color::hex(0x3f3f46);
                             let white = Color::hex(0xffffff);

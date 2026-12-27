@@ -4,7 +4,7 @@
 
 use cpui::{Color, IconName, Ui};
 
-use super::{accent_color, HutaoApp};
+use super::{accent_color, scroll_gutter, HutaoApp};
 
 fn dir_size(path: &std::path::Path) -> u64 {
     let mut total = 0u64;
@@ -155,7 +155,7 @@ impl HutaoApp {
                 .min_w(0)
                 .h_fill()
                 .children(|ui| {
-                    ui.scroll().fill().gap(12).children(|ui| {
+                    scroll_gutter(ui).fill().gap(12).children(|ui| {
                         // ── 外观 ──
                         section(ui, "外观", |ui| {
                             row(ui, "语言", "设置呈现语言", |ui| {
@@ -177,7 +177,7 @@ impl HutaoApp {
                             });
                             row(ui, "主题强调色", "更改界面强调色（默认朱砂红）", |ui| {
                                 let accents = [
-                                    (0usize, "朱砂红 (胡桃)"),
+                                    (0usize, "朱砂红"),
                                     (1usize, "琥珀橙"),
                                     (2usize, "晴空蓝"),
                                     (3usize, "翡翠绿"),
@@ -389,7 +389,7 @@ impl HutaoApp {
 
             // ══════════════ 右列：Logo / 应用行为 ══════════════
             ui.column().w(360).h_fill().min_w(0).children(|ui| {
-                ui.scroll().fill().gap(12).children(|ui| {
+                scroll_gutter(ui).fill().gap(12).children(|ui| {
                     ui.card().w_fill().children(|ui| {
                         ui.column().w_fill().items_center().gap(10).py(8).children(|ui| {
                             if let Some(b) = super::assets::bitmap("brand:logo") {

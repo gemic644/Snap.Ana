@@ -11,7 +11,7 @@ use crate::interchange::{
 };
 use crate::metadata::MetadataStore;
 
-use super::HutaoApp;
+use super::{scroll_gutter, HutaoApp};
 
 impl HutaoApp {
     fn reload_achievement_archives(&mut self) {
@@ -143,7 +143,7 @@ impl HutaoApp {
             });
         } else {
             // ── 有存档：工具栏 + 统计 + 搜索 + 表格 ───────────────
-            ui.scroll().fill().p(16).gap(12).children(|ui| {
+            scroll_gutter(ui).fill().p(16).gap(12).children(|ui| {
                 ui.card().w_fill().children(|ui| {
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
                         let opts: Vec<(String, String)> = self

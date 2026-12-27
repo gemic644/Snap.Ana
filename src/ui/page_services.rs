@@ -2,7 +2,7 @@
 
 use cpui::{Color, IconName, TableColumn, Ui};
 
-use super::HutaoApp;
+use super::{scroll_gutter, HutaoApp};
 
 impl HutaoApp {
     pub fn render_services(&mut self, ui: &mut Ui<'_>) {
@@ -68,7 +68,7 @@ impl HutaoApp {
             }
         });
 
-        ui.scroll().fill().children(|ui| {
+        scroll_gutter(ui).fill().children(|ui| {
             if let Some(st) = self.sign_in_status.clone() {
                 ui.card().w_fill().children(|ui| {
                     ui.row()
@@ -228,7 +228,7 @@ impl HutaoApp {
                                         .unwrap_or("公告详情"),
                                 );
                                 ui.separator();
-                                ui.scroll().fill().children(|ui| {
+                                scroll_gutter(ui).fill().children(|ui| {
                                     if self.selected_ann_content.is_empty() {
                                         ui.text("正文加载中或暂无正文...").muted();
                                     } else {

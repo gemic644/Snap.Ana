@@ -41,7 +41,7 @@ use crate::qrcode_login::{QrSession, QrStatus};
 use crate::signin::SignInStatus;
 use crate::storage::Database;
 
-pub const ACCENT_HEX: [u32; 6] = [0x1f6feb, 0xe35345, 0xd97706, 0x16a34a, 0x7c3aed, 0xdb2777];
+pub const ACCENT_HEX: [u32; 6] = [0xe35345, 0xd97706, 0x1f6feb, 0x16a34a, 0x7c3aed, 0xdb2777];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -1957,7 +1957,7 @@ impl HutaoApp {
 
                 // 导航项区域可纵向滚动并占满剩余高度；底部用户卡片与「设置」固定在窗口内，
                 // 避免窗口变矮或系统文本放大时底部入口被推出可视区域。
-                ui.scroll().w_fill().h_fill().gap(2).children(|ui| {
+                scroll_gutter(ui).w_fill().h_fill().gap(2).children(|ui| {
                     if self.sidebar_expanded {
                         ui.sidebar_item(&mut sel, NavKey::Home, "主页")
                             .icon(assets::icon_source("nav:home"));
@@ -2123,7 +2123,7 @@ impl HutaoApp {
         let mut do_refresh = false;
         let mut do_open_dir = false;
 
-        ui.scroll().fill().p(16).gap(16).children(|ui| {
+        scroll_gutter(ui).fill().p(16).gap(16).children(|ui| {
             // 工具栏：安装插件 / 刷新 / 打开插件目录 / 共 N 个插件
             ui.card().w_fill().children(|ui| {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
@@ -3453,6 +3453,11 @@ fn log_task_event(ev: &TaskEvent) {
         | TaskEvent::FetchProgress(_)
         | TaskEvent::UpdateDownloadProgress(_, _) => {}
     }
+}
+
+/// 带滚动条预留空间的滚动区域，避免滚动条遮挡内容。
+pub(crate) fn scroll_gutter<'u, 'a>(ui: &'u mut Ui<'a>) -> cpui::Container<'u, 'a> {
+    ui.scroll().scrollbar_gutter()
 }
 
 pub fn accent_color(index: usize) -> Color {

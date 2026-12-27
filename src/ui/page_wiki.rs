@@ -6,7 +6,7 @@ use cpui::{Color, IconName, Sizing, Ui};
 
 use crate::metadata::{element_color_hex, MetadataStore};
 
-use super::HutaoApp;
+use super::{scroll_gutter, HutaoApp};
 
 fn birthday_label(mmdd: &str) -> String {
     if mmdd.len() == 4 {
@@ -120,7 +120,7 @@ impl HutaoApp {
         ui.row().w_fill().h_fill().gap(12).children(|ui| {
             // 左侧角色列表
             ui.column().w(260).h_fill().children(|ui| {
-                ui.scroll().w_fill().h_fill().gap(2).children(|ui| {
+                scroll_gutter(ui).w_fill().h_fill().gap(2).children(|ui| {
                     for (idx, a) in filtered.iter().enumerate() {
                         let is_sel = idx == self.wiki_selected_index;
                         let bg = if is_sel { ui.theme().muted } else { ui.theme().surface };
@@ -145,7 +145,7 @@ impl HutaoApp {
 
             // 右侧角色详情
             ui.column().w(Sizing::Grow(1.0)).min_w(0).h_fill().children(|ui| {
-                ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+                scroll_gutter(ui).w_fill().h_fill().gap(10).children(|ui| {
                     let elem_color = Color::hex(element_color_hex(&selected.element));
                     ui.card().w_fill().children(|ui| {
                         ui.row().w_fill().gap(12).items_start().children(|ui| {
@@ -285,7 +285,7 @@ impl HutaoApp {
 
         ui.row().w_fill().h_fill().gap(12).children(|ui| {
             ui.column().w(260).h_fill().children(|ui| {
-                ui.scroll().w_fill().h_fill().gap(2).children(|ui| {
+                scroll_gutter(ui).w_fill().h_fill().gap(2).children(|ui| {
                     for (idx, w) in filtered.iter().enumerate() {
                         let is_sel = idx == self.wiki_selected_index;
                         let bg = if is_sel {
@@ -328,7 +328,7 @@ impl HutaoApp {
                 .min_w(0)
                 .h_fill()
                 .children(|ui| {
-                    ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+                    scroll_gutter(ui).w_fill().h_fill().gap(10).children(|ui| {
                         ui.card().w_fill().children(|ui| {
                             ui.row().w_fill().gap(12).items_start().children(|ui| {
                                 let url = selected.icon_url();
@@ -442,7 +442,7 @@ impl HutaoApp {
 
         ui.row().w_fill().h_fill().gap(12).children(|ui| {
             ui.column().w(260).h_fill().children(|ui| {
-                ui.scroll().w_fill().h_fill().gap(2).children(|ui| {
+                scroll_gutter(ui).w_fill().h_fill().gap(2).children(|ui| {
                     for (idx, e) in filtered.iter().enumerate() {
                         let is_sel = idx == self.wiki_selected_index;
                         let bg = if is_sel {
@@ -480,7 +480,7 @@ impl HutaoApp {
                 .min_w(0)
                 .h_fill()
                 .children(|ui| {
-                    ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+                    scroll_gutter(ui).w_fill().h_fill().gap(10).children(|ui| {
                         ui.card().w_fill().children(|ui| {
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
                                 ui.text(&selected.name).text_size(20.0).font_bold();

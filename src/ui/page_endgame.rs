@@ -2,7 +2,7 @@
 
 use cpui::{Color, IconName, Sizing, TableColumn, Ui};
 
-use super::HutaoApp;
+use super::{scroll_gutter, HutaoApp};
 use crate::game_record::avatar_name_fallback;
 
 impl HutaoApp {
@@ -80,17 +80,17 @@ impl HutaoApp {
 
             match self.endgame_tab {
                 3 => {
-                    ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+                    scroll_gutter(ui).w_fill().h_fill().gap(12).children(|ui| {
                         render_ledger(self, ui);
                     });
                 }
                 4 => {
-                    ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+                    scroll_gutter(ui).w_fill().h_fill().gap(12).children(|ui| {
                         render_calendar(self, ui);
                     });
                 }
                 5 => {
-                    ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+                    scroll_gutter(ui).w_fill().h_fill().gap(12).children(|ui| {
                         render_community_rates(self, ui);
                     });
                 }
@@ -98,7 +98,7 @@ impl HutaoApp {
                     // ── 左侧分期列表 + 右侧详情（各自独立滚动）─────────────────────
                     ui.row().w_fill().h_fill().gap(12).children(|ui| {
                         ui.column().w(280).h_fill().children(|ui| {
-                            ui.scroll().w_fill().h_fill().gap(4).children(|ui| {
+                            scroll_gutter(ui).w_fill().h_fill().gap(4).children(|ui| {
                                 if tab == 0 {
                                     render_abyss_schedule_list(self, ui);
                                 } else {
@@ -112,7 +112,7 @@ impl HutaoApp {
                             .min_w(0)
                             .h_fill()
                             .children(|ui| {
-                                ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+                                scroll_gutter(ui).w_fill().h_fill().gap(12).children(|ui| {
                                     if self.endgame_view_tab == 1 {
                                         render_endgame_summary(self, ui, tab);
                                     } else {
