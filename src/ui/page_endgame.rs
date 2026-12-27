@@ -11,7 +11,7 @@ impl HutaoApp {
         let mut load_demo = false;
 
         ui.column().fill().p(16).gap(12).children(|ui| {
-            // ── 顶部工具栏：分期详情 / 本期统计 + 上传数据 / 历史图表与 AI 分析 / 刷新数据 ──
+            // ── 顶部工具栏：分期详情 / 本期统计 + 上传数据 / 刷新数据 ──
             ui.card().w_fill().children(|ui| {
                 ui.flow().w_fill().items_center().gap(8).children(|ui| {
                     if self.endgame_tab <= 2 {
@@ -45,15 +45,6 @@ impl HutaoApp {
                             .clicked()
                     {
                         ui.toast("上传战绩需要登录胡桃云服务").warning();
-                    }
-                    if ui
-                        .button("历史图表与 AI 分析")
-                        .outline()
-                        .small()
-                        .icon(IconName::Diagram)
-                        .clicked()
-                    {
-                        ui.toast("当前版本未接入历史图表与 AI 分析服务").warning();
                     }
                     if ui
                         .button("刷新数据")
