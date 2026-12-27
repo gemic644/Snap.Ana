@@ -49,14 +49,6 @@ fn assets() -> &'static Assets {
                 include_bytes!("../../assets/nav/AvatarProperty.png"),
             ),
             (
-                "nav:backpack",
-                include_bytes!("../../assets/nav/Backpack.png"),
-            ),
-            (
-                "nav:cultivation",
-                include_bytes!("../../assets/nav/Cultivation.png"),
-            ),
-            (
                 "nav:abyss",
                 include_bytes!("../../assets/nav/SpiralAbyss.png"),
             ),

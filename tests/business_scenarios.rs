@@ -1,5 +1,5 @@
 //! 核心业务场景回归测试：
-//! 以真实玩家使用路径（多账号祈愿同步与导入导出、背包与养成联动、深渊/剧诗/危战查询、角色圣遗物面板与评分）
+//! 以真实玩家使用路径（多账号祈愿同步与导入导出、深渊/剧诗/危战查询、角色圣遗物面板与评分）
 //! 构造输入并断言最终可观察结果（SQLite 落库、文件内容、界面模型字段）。
 
 mod common;
@@ -9,11 +9,6 @@ use serde_json::json;
 use snap_ana::account::{
     parse_character_details_data, parse_character_list_data, parse_player_index_data,
 };
-use snap_ana::cultivation::{
-    apply_owned_counts, calc_avatar_level_materials, calc_avatar_talent_materials,
-    calc_talent_materials, calc_weapon_level_materials, get_owned_counts, list_plans, save_plan,
-    CultivationPlan,
-};
 use snap_ana::gacha::{
     compute_all_summaries, find_url_in_bytes, predict_pulls, GachaLogClient, GachaQuery,
 };
@@ -21,9 +16,8 @@ use snap_ana::game_record::{
     parse_abyss, parse_act_calendar_data, parse_hard_challenge, parse_role_combat,
 };
 use snap_ana::interchange::{
-    export_uiaf, import_uiaf, import_uiif, list_achievement_archives,
-    merge_achievement_items_with_mode, save_achievement_archive, AchievementArchive,
-    AchievementRecord,
+    export_uiaf, import_uiaf, list_achievement_archives, merge_achievement_items_with_mode,
+    save_achievement_archive, AchievementArchive, AchievementRecord,
 };
 use snap_ana::metadata::MetadataStore;
 use snap_ana::models::{server_tz_offset_hours, GachaItem, GachaType, Quality};
@@ -735,7 +729,7 @@ fn daily_note_transformer_and_resin_states_match_official_semantics() {
 }
 
 // ============================================================================
-// 场景 7：UIGF/祈愿抓取之外的核心交换格式——成就 UIAF 三种导入模式与背包 UIIF 联动
+// 场景 7：UIGF/祈愿抓取之外的核心交换格式——成就 UIAF 三种导入模式
 // ============================================================================
 
 fn ach(id: u32, status: i32, current: u32) -> AchievementRecord {
@@ -855,253 +849,8 @@ fn achievement_archive_save_is_atomic_and_preserves_other_archives() {
     assert_eq!(loaded2[0].items[0].id, 20);
 }
 
-#[test]
-fn uiif_partial_import_preserves_unlisted_materials_and_links_to_cultivation_gap() {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    snap_ana::interchange::save_material_counts(&conn, &[(104003, 500), (104012, 200)]).unwrap();
-
-    // 导入 UIIF：只包含 1 种材料（大英雄的经验改为 120 本）+ 2 把同等级同突破但不同 guid 的护摩之杖 + 家具
-    let uiif = json!({
-        "info": { "uiif_version": "v1.0", "export_app": "Yae" },
-        "list": [
-            { "itemId": 104003, "material": { "count": 120 } },
-            { "itemId": 13501, "guid": 9001, "equip": { "weapon": { "level": 90, "promoteLevel": 6, "affixMap": { "1": 1 } } } },
-            { "itemId": 13501, "guid": 9002, "equip": { "weapon": { "level": 90, "promoteLevel": 6, "affixMap": { "1": 5 } } } },
-            { "itemId": 371001, "furniture": { "count": 12 } }
-        ]
-    });
-    let summary = import_uiif(&conn, uiif.to_string().as_bytes()).unwrap();
-    assert_eq!(summary.material_kinds, 1);
-    assert_eq!(summary.weapons, 2);
-    assert_eq!(summary.furniture, 1);
-
-    let owned = get_owned_counts(&conn).unwrap();
-    assert_eq!(
-        owned.get(&104003),
-        Some(&120),
-        "listed material overwritten"
-    );
-    assert_eq!(
-        owned.get(&104012),
-        Some(&200),
-        "unlisted material (mystic enhancement ore) must NOT be wiped by partial UIIF import"
-    );
-    assert_eq!(
-        owned.get(&371001),
-        Some(&12),
-        "furniture count saved to inventory"
-    );
-
-    let equip_rows: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM inventory_equips WHERE kind='weapon'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        equip_rows, 2,
-        "two copies of the same weapon with different guids must both be kept"
-    );
-
-    // 与养成计算联动：胡桃 1->90 需要大量经验书，背包 120 本应自动抵扣缺口且不为负
-    let meta = MetadataStore::get();
-    let mut lv_items = calc_avatar_level_materials(meta, 10000046, 1, 90);
-    apply_owned_counts(&mut lv_items, &owned);
-    let books = lv_items
-        .iter()
-        .find(|i| i.item_id == 104003)
-        .expect("exp book present");
-    assert!(books.needed > 120);
-    assert_eq!(books.owned, 120);
-    assert_eq!(books.missing, books.needed - 120);
-
-    // 导入空装备列表时旧装备表清空（新一次全量背包快照语义），而材料仍合并保留
-    let mat_only = json!({
-        "info": { "uiif_version": "v1.0" },
-        "list": [ { "itemId": 202, "material": { "count": 999 } } ]
-    });
-    import_uiif(&conn, mat_only.to_string().as_bytes()).unwrap();
-    let owned2 = get_owned_counts(&conn).unwrap();
-    assert_eq!(owned2.get(&202), Some(&999));
-    assert_eq!(owned2.get(&104003), Some(&120));
-    assert!(import_uiif(&conn, b"not json").is_err());
-}
-
 // ============================================================================
-// 场景 8：角色/武器突破与天赋材料精确计算、养成计划编辑持久化
-// ============================================================================
-
-#[test]
-fn cultivation_ascension_boundaries_and_exact_material_totals() {
-    let meta = MetadataStore::get();
-    let hutao_id = 10000046u32;
-
-    // 等级经验表：1->90 精确总和 8,362,650
-    assert_eq!(calc_avatar_level_materials(meta, hutao_id, 90, 90).len(), 0);
-    assert_eq!(calc_avatar_level_materials(meta, hutao_id, 80, 70).len(), 0);
-    assert_eq!(snap_ana::cultivation::avatar_exp_between(1, 90), 8_362_650);
-    assert_eq!(snap_ana::cultivation::avatar_exp_between(1, 2), 1000);
-    assert_eq!(
-        snap_ana::cultivation::avatar_exp_between(0, 2),
-        1000,
-        "levels below 1 clamp to 1"
-    );
-
-    // 突破档位边界：
-    // 20->40 需要 ascend1；40->40（停在 40 未突破）不需要突破材料；
-    // 40->50 需要 ascend2（因为玩家从 40 突破到 40 满级再升，只需第 2 次突破）；
-    // 80->90 必须包含第 6 次突破材料（霓裳花 60、未熟之玉 20、燃愿玛瑙 6）
-    let s1 = calc_avatar_level_materials(meta, hutao_id, 1, 20);
-    assert!(
-        !s1.iter().any(|i| i.name.contains("霓裳花")),
-        "leveling 1->20 within initial ascension requires no ascension materials"
-    );
-    let s_20_40 = calc_avatar_level_materials(meta, hutao_id, 20, 40);
-    assert!(
-        s_20_40.iter().any(|i| i.item_id == 104111 && i.needed == 1),
-        "20->40 needs ascend1 sliver"
-    );
-    let s_40_50 = calc_avatar_level_materials(meta, hutao_id, 40, 50);
-    let seg2 = meta
-        .avatar_by_id(hutao_id)
-        .unwrap()
-        .costs
-        .get("ascend2")
-        .unwrap();
-    let expected_frag2 = seg2
-        .iter()
-        .find(|e| e.name.contains("燃愿玛瑙断片"))
-        .unwrap()
-        .count;
-    assert!(
-        s_40_50
-            .iter()
-            .any(|i| i.name.contains("燃愿玛瑙断片") && i.needed == expected_frag2),
-        "40->50 starting at exact cap 40 must require stage-2 ascension materials"
-    );
-
-    // 20->20 停在门槛不突破，50->50 不突破
-    assert!(calc_avatar_level_materials(meta, hutao_id, 40, 40).is_empty());
-
-    // 1->90 摩拉构成：突破摩拉总和（2+4+6+8+10+12 = 42 万 + 第 1 阶 2 万等按 costs 求和）+ 经验摩拉
-    let lv_all = calc_avatar_level_materials(meta, hutao_id, 1, 90);
-    let exp_mora = 8_362_650 / 5;
-    let promote_mora: u32 = (1..=6)
-        .flat_map(|s| {
-            meta.avatar_by_id(hutao_id)
-                .unwrap()
-                .costs
-                .get(&format!("ascend{s}"))
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter(|e| e.id == 202)
-        .map(|e| e.count)
-        .sum();
-    let mora = lv_all.iter().find(|i| i.item_id == 202).unwrap();
-    assert_eq!(
-        mora.needed,
-        exp_mora + promote_mora,
-        "level-up mora (exp/5) + ascension mora must both be counted"
-    );
-
-    // 武器突破：护摩之杖 90->1 与 1->1 返回空；1->90 包含精锻用魔矿与摩拉
-    let w_items = calc_weapon_level_materials(meta, 13501, 1, 90);
-    assert!(w_items.iter().any(|i| i.name.contains("精锻用魔矿")));
-    assert!(calc_weapon_level_materials(meta, 13501, 1, 1).is_empty());
-
-    // 天赋 1->10：官方各等级天赋书与摩拉表（摩拉总和 1,652,500、智识之冕 1 个、周本材料 13 个）
-    let t = calc_avatar_talent_materials(meta, hutao_id, 1, 10);
-    assert!(t
-        .iter()
-        .any(|i| i.name.contains("智识之冕") && i.needed == 1));
-    assert_eq!(
-        t.iter().find(|i| i.item_id == 202).unwrap().needed,
-        1_652_500
-    );
-    assert_eq!(
-        t.iter()
-            .find(|i| i.name.contains("周本天赋材料"))
-            .unwrap()
-            .needed,
-        6
-    );
-
-    // 天赋 8->10：只需 9 级（12 本哲学）与 10 级（16 本哲学）+ 1 顶皇冠
-    let t8 = calc_talent_materials(meta, 8, 10, "蒙德");
-    assert_eq!(
-        t8.iter()
-            .find(|i| i.name.contains("智识之冕"))
-            .unwrap()
-            .needed,
-        1
-    );
-    assert_eq!(
-        t8.iter()
-            .filter(|i| i.name.contains("哲学"))
-            .map(|i| i.needed)
-            .sum::<u32>(),
-        28
-    );
-    // 地区天赋书系列不能错算成「自由」：璃月 -> 繁荣，稻妻 -> 天光，枫丹 -> 公平
-    let t_liyue = calc_talent_materials(meta, 1, 2, "璃月");
-    assert!(
-        t_liyue
-            .iter()
-            .any(|i| i.name.contains("「繁荣」的教导") && i.needed == 3),
-        "Liyue talent books must be 「繁荣」的教导, not 「自由」: {t_liyue:?}"
-    );
-    // 胡桃天赋材料通过角色归属映射到「勤劳」系列而非地区默认或错误的自由系列
-    let hutao_t = calc_avatar_talent_materials(meta, 10000046, 1, 2);
-    assert!(hutao_t.iter().any(|i| i.name.contains("「勤劳」的教导")));
-    assert!(calc_talent_materials(meta, 10, 10, "璃月").is_empty());
-}
-
-#[test]
-fn cultivation_plan_update_preserves_second_range_fields() {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    let p0 = CultivationPlan {
-        id: 0,
-        kind: "角色天赋".into(),
-        target_name: "胡桃".into(),
-        target_id: 10000046,
-        from_level: 6,
-        to_level: 10,
-        second_from: 1,
-        second_to: 4,
-        items: vec![],
-        created_at: String::new(),
-    };
-    save_plan(&conn, &p0).unwrap();
-    let listed = list_plans(&conn).unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!((listed[0].second_from, listed[0].second_to), (1, 4));
-
-    // 更新已有计划：修改等级区间但保留/修改 second_from/second_to，重新读取不得丢失
-    let mut p1 = listed[0].clone();
-    p1.from_level = 8;
-    p1.to_level = 10;
-    p1.second_from = 5;
-    p1.second_to = 7;
-    save_plan(&conn, &p1).unwrap();
-
-    let listed2 = list_plans(&conn).unwrap();
-    assert_eq!(
-        listed2.len(),
-        1,
-        "update with id>0 must update in place, not insert a new row"
-    );
-    assert_eq!((listed2[0].from_level, listed2[0].to_level), (8, 10));
-    assert_eq!(
-        (listed2[0].second_from, listed2[0].second_to),
-        (5, 7),
-        "second_from/second_to must be persisted on update"
-    );
-}
-
-// ============================================================================
-// 场景 9：角色与武器基础面板数值（对照官方公开面板白值）
+// 场景 8：角色与武器基础面板数值（对照官方公开面板白值）
 // ============================================================================
 
 #[test]
@@ -1149,7 +898,7 @@ fn weapon_base_stats_match_official_level_90_values() {
 }
 
 // ============================================================================
-// 场景 10：圣遗物评分（预设权重、米游社推荐规则、特殊能量角色充能处理、评级边界）
+// 场景 9：圣遗物评分（预设权重、米游社推荐规则、特殊能量角色充能处理、评级边界）
 // ============================================================================
 
 #[test]
@@ -1207,7 +956,7 @@ fn reliquary_scoring_presets_recommendation_and_rank_boundaries() {
 }
 
 // ============================================================================
-// 场景 11：米游社真实接口 DTO 解析（对照原版 C# DTO 的字段名与嵌套结构）
+// 场景 10：米游社真实接口 DTO 解析（对照原版 C# DTO 的字段名与嵌套结构）
 // ============================================================================
 
 #[test]

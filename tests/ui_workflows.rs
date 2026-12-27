@@ -303,66 +303,7 @@ fn settings_delete_single_uid_archive_and_persist_accent_color() {
 }
 
 // ============================================================================
-// 工作流 3：养成计划新建（背包库存扣减缺口）与删除闭环
-// ============================================================================
-
-#[test]
-fn cultivation_new_plan_dialog_uses_inventory_and_can_be_deleted() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = Arc::new(Database::open(&dir.path().join("cult.sqlite")).unwrap());
-    db.with_conn(|c| snap_ana::interchange::save_material_counts(c, &[(100029, 60)]))
-        .unwrap();
-
-    let mut t = TestApp::new(db.clone(), AppSettings::default());
-    t.navigate("养成计划");
-
-    assert!(t.h.app.cult_plans.is_empty());
-    t.h.click(Role::Button, "新建计划");
-    t.settle();
-    assert!(
-        t.h.find(Role::Dialog, "新建养成计划").is_some(),
-        "新建养成计划 modal dialog must be visible"
-    );
-
-    t.h.click(Role::Button, "保存计划");
-    t.settle();
-
-    assert_eq!(t.h.app.cult_plans.len(), 1);
-    let saved = &t.h.app.cult_plans[0];
-    assert_eq!(saved.target_name, "胡桃");
-    assert_eq!((saved.from_level, saved.to_level), (80, 90));
-    let silk = saved
-        .items
-        .iter()
-        .find(|i| i.item_id == 100029)
-        .expect("silk flower item present");
-    assert_eq!(silk.needed, 60);
-    assert_eq!(silk.owned, 60);
-    assert_eq!(
-        silk.missing, 0,
-        "60 owned silk flowers fully cover 60 needed"
-    );
-
-    let reopened = Database::open(t.db_path()).unwrap();
-    assert_eq!(
-        reopened
-            .with_conn(snap_ana::cultivation::list_plans)
-            .unwrap()
-            .len(),
-        1
-    );
-
-    t.h.click(Role::Button, "删除当前计划");
-    t.settle();
-    assert!(t.h.app.cult_plans.is_empty());
-    assert!(reopened
-        .with_conn(snap_ana::cultivation::list_plans)
-        .unwrap()
-        .is_empty());
-}
-
-// ============================================================================
-// 工作流 4：成就存档创建（空名称拒绝）、导入模式遵守、导出与删除
+// 工作流 3：成就存档创建（空名称拒绝）、导入模式遵守、导出与删除
 // ============================================================================
 
 #[test]

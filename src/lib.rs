@@ -2,7 +2,7 @@
 //!
 //! 覆盖以下游戏工具箱能力：
 //! 祈愿记录与 UIGF、深渊 / 幻想真境剧诗 / 幽境危战 / 札记、角色面板与圣遗物评分、
-//! 成就（UIAF）与背包（UIIF）、每日签到、图鉴与养成计算、公告与扫码登录，
+//! 成就（UIAF）、每日签到、图鉴百科、公告与扫码登录，
 //! 以及 UnlockerIsland 注入解锁（解锁帧率、FOV、去雾等）。
 
 pub mod account;
@@ -11,7 +11,6 @@ pub mod announcement;
 pub mod background;
 pub mod community;
 pub mod config;
-pub mod cultivation;
 pub mod dailynote;
 pub mod demo;
 pub mod error;

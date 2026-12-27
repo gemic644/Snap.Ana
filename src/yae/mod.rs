@@ -1,4 +1,4 @@
-//! Yae 游戏抓包会话模块：命名管道服务端 + Protobuf 解析 + 成就/背包结构还原。
+//! Yae 游戏抓包会话模块：命名管道服务端 + Protobuf 解析 + 成就结构还原。
 
 pub mod parser;
 pub mod protobuf;
@@ -10,7 +10,6 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-pub use parser::ParsedInventoryItem;
 
 pub const PIPE_NAME: &str = "YaeAchievementPipe";
 
@@ -46,7 +45,6 @@ pub struct YaeSessionResult {
     pub packets: Vec<(u16, Vec<u8>)>,
     pub props: Vec<(u32, f64)>,
     pub achievements: Vec<(u32, u32, i32, i64)>,
-    pub inventory: Vec<ParsedInventoryItem>,
     pub ended_by_client: bool,
 }
 
@@ -403,9 +401,8 @@ impl PipeServer {
             return Err(AppError::Cancelled);
         }
 
-        // 汇总成就与背包解析
+        // 汇总成就解析
         let mut all_ach: Vec<(u32, u32, i32, i64)> = Vec::new();
-        let mut all_inv: Vec<ParsedInventoryItem> = Vec::new();
         for (_, bytes) in &result.packets {
             let ach = parser::parse_achievement_packet(bytes, cfg.achievement_fields.as_ref());
             for a in ach {
@@ -417,11 +414,9 @@ impl PipeServer {
                     all_ach.push(a);
                 }
             }
-            all_inv.extend(parser::parse_store_items(bytes));
         }
 
         result.achievements = all_ach;
-        result.inventory = all_inv;
         Ok(result)
     }
 }

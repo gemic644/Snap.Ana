@@ -159,11 +159,9 @@ fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
         ("实时便笺", Page::DailyNote),
         ("深境螺旋", Page::Endgame),
         ("我的角色", Page::Characters),
-        ("养成计划", Page::Cultivation),
         ("角色资料", Page::Wiki),
         ("祈愿记录", Page::Gacha),
         ("成就管理", Page::Achievements),
-        ("背包物品", Page::Backpack),
         ("启动游戏", Page::Launch),
         ("插件管理", Page::Plugins),
         ("设置", Page::Settings),
@@ -176,6 +174,14 @@ fn all_15_sidebar_items_navigate_and_unlocker_toggle_persists() {
         assert_eq!(
             h.app.page, expected,
             "sidebar click {label} should navigate to {expected:?}"
+        );
+    }
+
+    // 已从侧边栏移除「背包物品」与「养成计划」入口
+    for removed in ["背包物品", "养成计划"] {
+        assert!(
+            h.find(Role::Link, removed).is_none(),
+            "sidebar should no longer contain {removed}"
         );
     }
 

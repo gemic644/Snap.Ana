@@ -40,8 +40,8 @@ const FEEDBACK_FAQ: &[(&str, &str)] = &[
         "游戏大版本更新后内存偏移与特征码可能变化。可在下方「提交反馈」附带日志（日志中已记录具体失败项），或前往 GitHub Releases 查看适配更新。",
     ),
     (
-        "成就 / 背包通过 Yae 抓不到数据",
-        "本工具内置 Yae 命名管道服务端（\\\\.\\pipe\\YaeAchievementPipe），但游戏内仍需运行兼容的 Yae 抓包组件才会推送数据。不使用抓包时，可直接导入第三方工具导出的 UIAF v1.1 / UIIF v1.0 文件，功能完全一致。",
+        "成就通过 Yae 抓不到数据",
+        "本工具内置 Yae 命名管道服务端（\\\\.\\pipe\\YaeAchievementPipe），但游戏内仍需运行兼容的 Yae 抓包组件才会推送数据。不使用抓包时，可直接导入第三方工具导出的 UIAF v1.1 文件，功能完全一致。",
     ),
     (
         "插件目录中的插件未显示或无法加载",
@@ -57,7 +57,7 @@ const FEEDBACK_FAQ: &[(&str, &str)] = &[
     ),
     (
         "本地数据与日志保存在哪里",
-        "数据库位于 %LOCALAPPDATA%\\SnapAna\\gacha.sqlite（祈愿、背包、成就、养成计划、设置）；运行日志位于同目录 logs\\ 下（按天滚动，自动脱敏 Cookie 与 token）。可用 UIGF / UIAF / UIIF 导出备份。",
+        "数据库位于 %LOCALAPPDATA%\\SnapAna\\gacha.sqlite（祈愿、成就、设置）；运行日志位于同目录 logs\\ 下（按天滚动，自动脱敏 Cookie 与 token）。可用 UIGF / UIAF 导出备份。",
     ),
 ];
 
@@ -78,12 +78,10 @@ const FEATURE_GUIDE: &[(&str, &str)] = &[
     ("成就管理", "UIAF 多档案、导入导出与 Yae 管道自动捕获"),
     ("实时便笺", "原粹树脂倒计时、每日委托、洞天宝钱与探索派遣"),
     ("我的角色", "角色展柜、圣遗物词条评分与手动评分工具"),
-    ("背包物品", "UIIF 库存导入导出，与养成材料缺口联动"),
-    ("养成计划", "角色、天赋、武器突破材料计算并扣减库存"),
     ("深境螺旋", "当期/上期深渊星级、上下半阵容与出场率统计"),
     ("幻想真境剧诗", "剧诗轮次、角色登场与奖章记录"),
     ("幽境危战", "幽境危战关卡成绩与挑战记录"),
-    ("角色资料", "128 名角色图鉴、养成材料与米游社攻略跳转"),
+    ("角色资料", "128 名角色图鉴、突破材料与米游社攻略跳转"),
     ("武器资料", "259 把武器图鉴与突破素材查询"),
     ("怪物资料", "353 种怪物元素抗性与基础属性查询"),
     ("插件管理", "本地原生插件扫描、启用/停用与目录管理"),
@@ -761,8 +759,6 @@ fn guide_nav_target(label: &str) -> Option<NavKey> {
         "成就管理" => Some(NavKey::Achievements),
         "实时便笺" => Some(NavKey::DailyNote),
         "我的角色" => Some(NavKey::Avatars),
-        "背包物品" => Some(NavKey::Backpack),
-        "养成计划" => Some(NavKey::Cultivation),
         "深境螺旋" => Some(NavKey::Abyss),
         "幻想真境剧诗" => Some(NavKey::RoleCombat),
         "幽境危战" => Some(NavKey::HardChallenge),

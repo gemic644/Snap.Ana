@@ -988,10 +988,6 @@ impl HutaoApp {
         if new_selected != selected_date {
             self.home_calendar_day_offset = (new_selected - today).num_days();
         }
-        if card.clicked() {
-            // 原版 CalendarCard 点击进入养成计划页
-            self.page = Page::Cultivation;
-        }
     }
 
     fn home_card_signin(

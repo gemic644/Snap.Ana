@@ -51,8 +51,7 @@ impl HutaoApp {
         }
     }
 
-    fn wiki_toolbar(&mut self, ui: &mut Ui<'_>, placeholder: &str) -> bool {
-        let mut add_to_cultivation = false;
+    fn wiki_toolbar(&mut self, ui: &mut Ui<'_>, placeholder: &str) {
         ui.card().w_fill().children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 if ui
@@ -78,25 +77,14 @@ impl HutaoApp {
                     .w_fill()
                     .clearable()
                     .icon(IconName::Search);
-                if self.wiki_tab == 0
-                    && ui
-                        .button("添加到养成计划")
-                        .outline()
-                        .small()
-                        .icon(IconName::Flask)
-                        .clicked()
-                {
-                    add_to_cultivation = true;
-                }
             });
         });
-        add_to_cultivation
     }
 
     // ── 角色资料 ──────────────────────────────────────────────────
     fn render_avatar_wiki(&mut self, ui: &mut Ui<'_>) {
         let meta = MetadataStore::get();
-        let add = self.wiki_toolbar(ui, "筛选角色");
+        self.wiki_toolbar(ui, "筛选角色");
         let q = self.wiki_search.trim().to_lowercase();
         let filtered: Vec<&'static crate::metadata::AvatarMeta> = meta
             .avatars()
@@ -120,13 +108,6 @@ impl HutaoApp {
             self.wiki_selected_index = 0;
         }
         let selected = filtered[self.wiki_selected_index];
-        if add {
-            self.cult_target_id = selected.id;
-            self.cult_target_name = selected.name.clone();
-            self.cult_kind = 0;
-            self.cult_dirty = true;
-            self.page = super::Page::Cultivation;
-        }
 
         ui.row().w_fill().h_fill().gap(12).children(|ui| {
             // 左侧角色列表
@@ -271,7 +252,7 @@ impl HutaoApp {
     // ── 武器资料 ──────────────────────────────────────────────────
     fn render_weapon_wiki(&mut self, ui: &mut Ui<'_>) {
         let meta = MetadataStore::get();
-        let _ = self.wiki_toolbar(ui, "筛选武器");
+        self.wiki_toolbar(ui, "筛选武器");
         let q = self.wiki_search.trim().to_lowercase();
         let filtered: Vec<&'static crate::metadata::WeaponMeta> = meta
             .weapons()
@@ -428,7 +409,7 @@ impl HutaoApp {
     // ── 怪物资料 ──────────────────────────────────────────────────
     fn render_monster_wiki(&mut self, ui: &mut Ui<'_>) {
         let meta = MetadataStore::get();
-        let _ = self.wiki_toolbar(ui, "筛选怪物");
+        self.wiki_toolbar(ui, "筛选怪物");
         let q = self.wiki_search.trim().to_lowercase();
         let filtered: Vec<&'static crate::metadata::EnemyMeta> = meta
             .enemies()

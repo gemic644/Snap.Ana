@@ -1,10 +1,9 @@
-//! 新增功能模块综合测试：元数据图鉴、圣遗物评分公式、UIAF/UIIF 交换格式、Yae Protobuf 解析与字段推断、原生插件 ABI 加载。
+//! 新增功能模块综合测试：元数据图鉴、圣遗物评分公式、UIAF 交换格式、Yae Protobuf 解析与字段推断、原生插件 ABI 加载。
 
 use rusqlite::Connection;
 use snap_ana::interchange::{
-    export_uiaf, export_uiif_from_inventory, import_uiaf, import_uiif, list_achievement_archives,
-    merge_achievement_items, save_achievement_archive, save_material_counts, AchievementArchive,
-    AchievementRecord,
+    export_uiaf, import_uiaf, list_achievement_archives, merge_achievement_items,
+    save_achievement_archive, AchievementArchive, AchievementRecord,
 };
 use snap_ana::metadata::MetadataStore;
 use snap_ana::reliquary_score::{
@@ -179,46 +178,6 @@ fn uiaf_roundtrip_and_merge_and_archive_persistence() {
     assert_eq!(loaded[0].items.len(), 2);
 }
 
-#[test]
-fn uiif_material_import_updates_inventory_and_roundtrips() {
-    let conn = Connection::open_in_memory().unwrap();
-    let uiif = r#"{
-        "info": { "uiif_version": "v1.0", "export_app": "test" },
-        "list": [
-            { "itemId": 104003, "material": { "count": 120 } },
-            { "itemId": 202, "material": { "count": 500000 } },
-            { "itemId": 13501, "equip": { "weapon": { "level": 90, "promoteLevel": 6, "affixMap": { "1": 1 } } } }
-        ]
-    }"#;
-    let summary = import_uiif(&conn, uiif.as_bytes()).unwrap();
-    assert_eq!(summary.material_kinds, 2);
-    assert_eq!(summary.weapons, 1);
-
-    let owned = snap_ana::cultivation::get_owned_counts(&conn).unwrap();
-    assert_eq!(owned.get(&104003).copied(), Some(120));
-    assert_eq!(owned.get(&202).copied(), Some(500_000));
-
-    // 导出再导入仍然保持相同库存
-    let exported = export_uiif_from_inventory(&conn).unwrap();
-    import_uiif(&conn, exported.as_bytes()).unwrap();
-    assert_eq!(
-        snap_ana::cultivation::get_owned_counts(&conn)
-            .unwrap()
-            .get(&104003)
-            .copied(),
-        Some(120)
-    );
-
-    save_material_counts(&conn, &[(104003, 200)]).unwrap();
-    assert_eq!(
-        snap_ana::cultivation::get_owned_counts(&conn)
-            .unwrap()
-            .get(&104003)
-            .copied(),
-        Some(200)
-    );
-}
-
 // ---- 手写 Protobuf 字节测试 Yae 解析器 ----
 
 fn write_varint(out: &mut Vec<u8>, mut v: u64) {
@@ -276,91 +235,6 @@ fn yae_achievement_parser_infers_obfuscated_fields_correctly() {
     let json_str = snap_ana::yae::parser::build_uiaf_json(&parsed);
     let (re_imported, _) = import_uiaf(json_str.as_bytes()).unwrap();
     assert_eq!(re_imported.len(), 60);
-}
-
-#[test]
-fn yae_store_parser_reads_weapons_and_reliquaries_with_packed_lists() {
-    // StoreData 顶层用 field 1 repeated Item（原版 Item 字段编号：item_id=1, guid=2, material=5, equip=6）
-    // 武器 Item (item_id=13501, level=90, promote=6, affix_map key=1101 value=5)
-    let mut weapon = Vec::new();
-    tag(&mut weapon, 1, 0);
-    write_varint(&mut weapon, 90);
-    tag(&mut weapon, 3, 0);
-    write_varint(&mut weapon, 6);
-    let mut affix_entry = Vec::new();
-    tag(&mut affix_entry, 1, 0);
-    write_varint(&mut affix_entry, 1101);
-    tag(&mut affix_entry, 2, 0);
-    write_varint(&mut affix_entry, 5);
-    weapon.extend_from_slice(&sub_msg(4, &affix_entry));
-
-    let mut equip = Vec::new();
-    equip.extend_from_slice(&sub_msg(2, &weapon));
-
-    let mut item_w = Vec::new();
-    tag(&mut item_w, 1, 0);
-    write_varint(&mut item_w, 13501);
-    tag(&mut item_w, 2, 0);
-    write_varint(&mut item_w, 123456789);
-    item_w.extend_from_slice(&sub_msg(6, &equip));
-
-    let mut packet = sub_msg(1, &item_w);
-
-    // 圣遗物 Item (item_id=11501, level=20, main_prop=501001, packed subs [501011, 501021])
-    let mut reliq = Vec::new();
-    tag(&mut reliq, 1, 0);
-    write_varint(&mut reliq, 20);
-    tag(&mut reliq, 4, 0);
-    write_varint(&mut reliq, 501001);
-    tag(&mut reliq, 5, 2); // packed varint
-    write_varint(&mut reliq, 6); // 2 varints each 3 bytes
-    write_varint(&mut reliq, 501011);
-    write_varint(&mut reliq, 501021);
-
-    let mut eq_r = Vec::new();
-    eq_r.extend_from_slice(&sub_msg(1, &reliq));
-    let mut item_r = Vec::new();
-    tag(&mut item_r, 1, 0);
-    write_varint(&mut item_r, 11501);
-    item_r.extend_from_slice(&sub_msg(6, &eq_r));
-    packet.extend_from_slice(&sub_msg(1, &item_r));
-
-    let parsed = snap_ana::yae::parser::parse_store_items(&packet);
-    assert_eq!(
-        parsed.len(),
-        2,
-        "should find both weapon and reliquary items, got {parsed:?}"
-    );
-    let w = parsed
-        .iter()
-        .find(|p| p.item_id == 13501)
-        .expect("weapon parsed");
-    match &w.kind {
-        snap_ana::yae::parser::ItemKind::Weapon {
-            level,
-            promote_level,
-            affix_level,
-        } => {
-            assert_eq!((*level, *promote_level, *affix_level), (90, 6, 5));
-        }
-        other => panic!("expected weapon kind, got {other:?}"),
-    }
-    let r = parsed
-        .iter()
-        .find(|p| p.item_id == 11501)
-        .expect("reliquary parsed");
-    match &r.kind {
-        snap_ana::yae::parser::ItemKind::Reliquary {
-            level,
-            main_prop_id,
-            append_prop_ids,
-        } => {
-            assert_eq!(*level, 20);
-            assert_eq!(*main_prop_id, 501001);
-            assert_eq!(append_prop_ids.as_slice(), &[501011, 501021]);
-        }
-        other => panic!("expected reliquary kind, got {other:?}"),
-    }
 }
 
 #[test]
