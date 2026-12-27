@@ -793,6 +793,53 @@ impl HutaoApp {
         }
     }
 
+    /// 离线模式下拦截会发起网络请求的用户操作，并给出统一提示。
+    pub fn offline_blocked(&self, ui: &mut Ui<'_>) -> bool {
+        if self.offline_mode {
+            ui.toast("离线模式下不会请求网络").warning();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 进入离线模式：停止后续网络请求，并取消仍在分页抓取的祈愿任务。
+    pub fn enter_offline_mode(&mut self) {
+        if self.offline_mode {
+            return;
+        }
+        self.offline_mode = true;
+        if self.fetch_in_flight {
+            self.cancel.cancel();
+            self.fetch_in_flight = false;
+            self.fetch_progress = None;
+        }
+    }
+
+    /// 重置联网状态标记，使主页公告、账号数据与更新检查在退出离线后重新自动加载。
+    pub fn prepare_reconnect(&mut self) {
+        self.offline_mode = false;
+        self.home_auto_error = None;
+        self.home_ann_auto_loaded = false;
+        self.home_auto_loaded_for = None;
+        self.startup_update_checked = false;
+        self.last_note_auto_fetch = Instant::now();
+    }
+
+    /// 退出离线模式并重新连接：重新拉取公告、首页账号数据，并恢复启动更新检查。
+    pub fn reconnect_after_offline(&mut self, waker: cpui::Waker) {
+        self.prepare_reconnect();
+        self.ann_loading = true;
+        self.bridge
+            .start_fetch_announcements(waker.clone(), "cn_gf01".into(), false);
+        if let Some(key) = self.home_auto_key() {
+            self.home_auto_loaded_for = Some(key);
+            if !self.trigger_home_fetch(waker) {
+                self.home_auto_loaded_for = None;
+            }
+        }
+    }
+
     pub fn save_settings(&mut self) {
         self.settings.unlocker = self.unlocker_options.clone();
         crate::geetest::set_custom_url(self.settings.geetest_custom_url.clone());
@@ -1638,7 +1685,10 @@ impl HutaoApp {
                                 }
                             }
                             self.announcements = items;
-                            if self.selected_ann_id != 0 && self.selected_ann_content.is_empty() {
+                            if !self.offline_mode
+                                && self.selected_ann_id != 0
+                                && self.selected_ann_content.is_empty()
+                            {
                                 self.bridge.start_fetch_ann_content(
                                     ui.waker(),
                                     self.selected_ann_id,
@@ -3035,58 +3085,126 @@ impl App for HutaoApp {
                     ui.text(version_title.clone()).font_semibold();
                     ui.spacer();
 
-                    // 右侧：离线重连 + 后台任务下拉（对应原版 TitleBar.RightHeader 两个 LiquidGlassButton）
+                    // 右侧：离线切换/重连 + 后台任务下拉（对应原版 TitleBar.RightHeader 两个 LiquidGlassButton）
+                    let offline = self.offline_mode;
+                    let offline_label = if offline {
+                        "离线模式 · 重新连接"
+                    } else {
+                        "在线 · 切换离线"
+                    };
+                    let offline_tip = if offline {
+                        "当前处于离线模式，点击重新连接并恢复网络请求"
+                    } else {
+                        "当前在线，点击进入离线模式（不再发起网络请求）"
+                    };
+                    let offline_icon = if offline {
+                        IconName::Refresh
+                    } else {
+                        IconName::Globe
+                    };
                     if ui
-                        .button("离线模式 · 重新连接")
+                        .button(offline_label)
                         .outline()
                         .small()
                         .w(164)
-                        .icon(IconName::Refresh)
+                        .icon(offline_icon)
+                        .tooltip(offline_tip)
                         .clicked()
                     {
-                        self.home_ann_auto_loaded = false;
-                        self.ann_loading = true;
-                        self.bridge
-                            .start_fetch_announcements(ui.waker(), "cn_gf01".into(), false);
-                        ui.toast("正在重新连接服务器...").primary();
+                        if self.offline_mode {
+                            self.reconnect_after_offline(ui.waker());
+                            ui.toast("已退出离线模式，正在重新连接服务器...").primary();
+                        } else {
+                            self.enter_offline_mode();
+                            ui.toast("已进入离线模式：不再发起网络请求").warning();
+                        }
                     }
 
                     let bg_task_btn = ui.button("后台任务 ⌄").outline().small().w(100);
                     let resp = bg_task_btn.response();
                     // 与祈愿页「更多」菜单一致：完全交由 CPUI popover 管理开关、点击外部与 Esc 关闭，
                     // 不叠加手动布尔值，避免双状态失步导致第一次点击弹不出或关闭后再点无反应。
+                    let active_tasks = self.bridge.active_tasks();
+                    let mut cancel_task_id: Option<u64> = None;
                     ui.popover(&resp).w(340).children(|ui| {
-                        ui.text("后台任务").font_semibold();
-                        ui.separator();
-                        if self.fetch_in_flight {
-                            ui.flow().w_fill().gap(6).items_center().children(|ui| {
-                                ui.spinner();
-                                ui.text(
-                                    self.fetch_progress
-                                        .as_ref()
-                                        .map(|p| p.message.as_str())
-                                        .unwrap_or("祈愿记录抓取中..."),
-                                )
-                                .text_sm()
-                                .w_fill();
+                        ui.row()
+                            .w_fill()
+                            .justify_between()
+                            .items_center()
+                            .children(|ui| {
+                                ui.text("后台任务").font_semibold();
+                                if !active_tasks.is_empty() {
+                                    ui.text(format!("{} 项运行中", active_tasks.len()))
+                                        .text_sm()
+                                        .muted();
+                                }
                             });
-                        } else {
-                            ui.text("当前没有正在运行的抓取任务")
+                        ui.separator();
+                        if active_tasks.is_empty() {
+                            ui.text("当前没有正在运行的后台任务")
                                 .text_sm()
                                 .muted()
                                 .w_fill();
-                        }
-                        if self.note_loading {
-                            ui.text("正在更新实时便笺...").text_sm().w_fill();
-                        }
-                        if self.ann_loading {
-                            ui.text("正在加载游戏公告...").text_sm().w_fill();
+                        } else {
+                            for task in &active_tasks {
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    ui.spinner();
+                                    ui.column().w_fill().min_w(0).gap(2).children(|ui| {
+                                        ui.text(&task.label).text_sm().w_fill();
+                                        if task.kind == crate::background::TaskKind::GachaFetch {
+                                            if let Some(p) = &self.fetch_progress {
+                                                ui.text(&p.message)
+                                                    .text_size(11.0)
+                                                    .muted()
+                                                    .truncate()
+                                                    .w_fill();
+                                            }
+                                        } else if task.label == "下载应用更新"
+                                            && self.update_downloading
+                                        {
+                                            let (done, total) = self.update_progress;
+                                            let detail = match total {
+                                                Some(t) if t > 0 => {
+                                                    format!(
+                                                        "已下载 {:.1} / {:.1} MB（{}%）",
+                                                        done as f64 / 1_048_576.0,
+                                                        t as f64 / 1_048_576.0,
+                                                        done * 100 / t
+                                                    )
+                                                }
+                                                _ => format!(
+                                                    "已下载 {:.1} MB",
+                                                    done as f64 / 1_048_576.0
+                                                ),
+                                            };
+                                            ui.text(detail).text_size(11.0).muted().w_fill();
+                                        }
+                                    });
+                                    if task.cancelling {
+                                        ui.text("正在取消...").text_size(11.0).muted();
+                                    } else if task.cancellable
+                                        && ui.button("取消").small().outline().clicked()
+                                    {
+                                        cancel_task_id = Some(task.id);
+                                    }
+                                });
+                            }
                         }
                         ui.text("本地静态资源元数据已内嵌就绪")
                             .text_sm()
                             .muted()
                             .w_fill();
                     });
+                    if let Some(id) = cancel_task_id {
+                        if self.bridge.cancel_task(id) {
+                            if self.fetch_in_flight {
+                                self.cancel.cancel();
+                                self.fetch_in_flight = false;
+                                self.fetch_progress = None;
+                            }
+                            ui.toast("正在取消后台任务...").warning();
+                        }
+                    }
 
                     ui.row()
                         .w(126)

@@ -379,6 +379,9 @@ impl HutaoApp {
     }
 
     fn start_fetch_gacha(&mut self, ui: &mut Ui<'_>, lazy: bool) {
+        if self.offline_blocked(ui) {
+            return;
+        }
         let only_type = if self.fetch_type_choice == 0 {
             None
         } else {

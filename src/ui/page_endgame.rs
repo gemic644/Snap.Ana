@@ -133,7 +133,7 @@ impl HutaoApp {
             self.bridge.start_fetch_demo_endgame(ui.waker());
             ui.toast("正在载入终局玩法演示数据...").primary();
         }
-        if query_current {
+        if query_current && !self.offline_blocked(ui) {
             let tab = self.endgame_tab;
             let month = self.ledger_month.clamp(1, 12) as u32;
             match self.build_hoyolab_account() {
@@ -894,13 +894,15 @@ fn render_community_rates(app: &mut HutaoApp, ui: &mut Ui<'_>) {
                             .disabled(app.community_loading)
                             .clicked()
                         {
-                            app.community_loading = true;
-                            let mode = match app.community_rate_mode {
-                                1 => crate::community::RateKind::Utilization,
-                                2 => crate::community::RateKind::Holding,
-                                _ => crate::community::RateKind::Attendance,
-                            };
-                            app.bridge.start_fetch_rates(ui.waker(), mode, false);
+                            if !app.offline_blocked(ui) {
+                                app.community_loading = true;
+                                let mode = match app.community_rate_mode {
+                                    1 => crate::community::RateKind::Utilization,
+                                    2 => crate::community::RateKind::Holding,
+                                    _ => crate::community::RateKind::Attendance,
+                                };
+                                app.bridge.start_fetch_rates(ui.waker(), mode, false);
+                            }
                         }
                         if ui.button("演示数据").outline().small().clicked() {
                             app.community_rates = crate::community::demo_rates();
