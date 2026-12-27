@@ -371,6 +371,9 @@ pub struct HutaoApp {
     pub resin_prompt_open: bool,
     pub launch_delayed: crate::launcher::extras::LaunchDelayedConfig,
     pub delayed_pick_index: Option<usize>,
+    /// 游戏远程版本（最新 / 预下载）的获取状态；仅对 `remote_versions_scheme` 指向的服务器有效。
+    pub remote_versions: crate::launcher::version::RemoteVersionState,
+    pub remote_versions_scheme: Option<crate::launcher::LaunchSchemeKind>,
 
     // 深渊社区使用率 (HOMA)
     pub community_rates: Vec<crate::community::AvatarRateItem>,
@@ -590,6 +593,8 @@ impl HutaoApp {
             resin_prompt_open: false,
             launch_delayed: initial_delayed_cfg,
             delayed_pick_index: None,
+            remote_versions: crate::launcher::version::RemoteVersionState::default(),
+            remote_versions_scheme: None,
             community_rates: Vec::new(),
             community_rate_mode: 0,
             community_loading: false,
@@ -1475,6 +1480,43 @@ impl HutaoApp {
                     }
                 }
                 TaskEvent::OverviewLoaded(_) => {}
+
+                TaskEvent::RemoteVersionsLoaded {
+                    scheme,
+                    manual,
+                    res,
+                } => {
+                    if scheme == self.settings.launch.scheme {
+                        match res {
+                            Ok(v) => {
+                                let local = self.installed_version();
+                                let latest = v.latest.clone().unwrap_or_else(|| "未知".into());
+                                self.remote_versions =
+                                    crate::launcher::version::RemoteVersionState::Loaded(v);
+                                if manual {
+                                    ui.toast("已刷新版本信息")
+                                        .description(format!(
+                                            "本地 {} · 最新 {latest}",
+                                            local.as_deref().unwrap_or("未知")
+                                        ))
+                                        .success();
+                                }
+                            }
+                            Err(e) => {
+                                self.remote_versions =
+                                    crate::launcher::version::RemoteVersionState::Failed(
+                                        e.to_string(),
+                                    );
+                                if manual {
+                                    ui.toast("获取远程版本失败")
+                                        .description(e.to_string())
+                                        .warning();
+                                }
+                            }
+                        }
+                    }
+                    // 服务器已切换时结果属于旧服务器，丢弃（界面状态由新请求接管）
+                }
 
                 TaskEvent::InjectionStarted(res) => match res {
                     Ok(msg) => {
@@ -3025,6 +3067,7 @@ fn log_task_event(ev: &TaskEvent) {
         TaskEvent::LivestreamCodesLoaded(r) => check!(r, "前瞻直播兑换码查询"),
         TaskEvent::RatesLoaded(r) => check!(r, "社区出场率查询"),
         TaskEvent::OverviewLoaded(r) => check!(r, "深渊概览查询"),
+        TaskEvent::RemoteVersionsLoaded { res, .. } => check!(res, "游戏远程版本查询"),
         TaskEvent::InjectionStarted(r) => match r {
             Ok(msg) => log::log_info(&format!("注入解锁启动：{msg}")),
             Err(e) => log::log_error(&format!("注入解锁失败：{e}")),

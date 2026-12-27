@@ -1,6 +1,7 @@
 pub mod automation;
 pub mod extras;
 pub mod shortcut;
+pub mod version;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
@@ -151,6 +152,44 @@ impl LaunchSchemeKind {
 
     pub fn is_oversea(self) -> bool {
         matches!(self, Self::OverseaOfficial)
+    }
+
+    /// 米哈游启动器 ID（与原版 `LaunchScheme.LauncherId` 一致）；云·原神没有本地启动器。
+    pub fn launcher_id(self) -> Option<&'static str> {
+        match self {
+            Self::CnOfficial => Some("jGHBHlcOq1"),
+            Self::CnBilibili => Some("umfgRO5gh5"),
+            Self::OverseaOfficial => Some("VYTpXlbWo8"),
+            Self::Cloud => None,
+        }
+    }
+
+    /// 启动器内的游戏 ID（与原版 `LaunchScheme.GameId` 一致）。
+    pub fn game_id(self) -> Option<&'static str> {
+        match self {
+            Self::CnOfficial => Some("1Z8W5NHUQb"),
+            Self::CnBilibili => Some("T2S0Gz4Dr2"),
+            Self::OverseaOfficial => Some("gopR6Cufr3"),
+            Self::Cloud => None,
+        }
+    }
+
+    /// 启动器接口根地址（国服 / 国际服）。
+    pub fn hyp_api_root(self) -> Option<&'static str> {
+        match self {
+            Self::CnOfficial | Self::CnBilibili => Some("https://hyp-api.mihoyo.com"),
+            Self::OverseaOfficial => Some("https://sg-hyp-api.hoyoverse.com"),
+            Self::Cloud => None,
+        }
+    }
+
+    /// 启动器识别本游戏用的 `biz` 标识（官方桌面快捷方式参数 `--game=<biz>`）。
+    pub fn game_biz(self) -> Option<&'static str> {
+        match self {
+            Self::CnOfficial | Self::CnBilibili => Some("hk4e_cn"),
+            Self::OverseaOfficial => Some("hk4e_global"),
+            Self::Cloud => None,
+        }
     }
 }
 
@@ -388,30 +427,216 @@ pub fn spawn_delayed_programs(entries: Vec<crate::launcher::extras::DelayedProgr
     }
 }
 
-/// 启动米哈游启动器（HoYoPlay / 米哈游启动器），通过 URI Scheme。
-pub fn open_launcher_scheme(scheme: LaunchSchemeKind) -> AppResult<()> {
-    let uri = match scheme {
-        LaunchSchemeKind::CnOfficial => "hyp://jGHBHlcOq1/1Z8W5NHUQb",
-        LaunchSchemeKind::CnBilibili => "hyp://umfgRO5gh5/T2S0Gz4Dr2",
-        LaunchSchemeKind::OverseaOfficial => "hyp://VYTpXlbWo8/gopR6Cufr3",
-        LaunchSchemeKind::Cloud => "https://ys.mihoyo.com/cloud/",
+/// 启动米哈游启动器（HoYoPlay / 米哈游启动器）并打开当前服务器的游戏页。
+///
+/// 启动器注册的协议名带地区与渠道后缀（如 `HYP-cn`、`HYP-cn-1-1`），写死协议名会在未注册的机器上
+/// 触发系统「找不到协议」弹窗；深度链接的 URL 格式又随启动器版本变化。因此这里读取注册表里该协议
+/// 实际指向的启动器程序，用官方桌面快捷方式同样的 `--game=<biz>` 参数启动（仅当协议属于当前渠道时）。
+pub fn open_official_launcher(scheme: LaunchSchemeKind) -> AppResult<()> {
+    let biz = match scheme.game_biz() {
+        Some(biz) => biz,
+        // 云·原神没有本地启动器，沿用原有行为打开云游戏网页
+        None => return open_url("https://ys.mihoyo.com/cloud/"),
     };
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     {
+        let (exe, channel_matched) = registered_launcher_executable(scheme).ok_or_else(|| {
+            AppError::InvalidInput(
+                "未找到已注册的米哈游启动器协议，请先安装并启动一次官方启动器".into(),
+            )
+        })?;
         use std::os::windows::process::CommandExt;
-        Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", uri])
-            .creation_flags(0x0800_0000)
+        let mut cmd = Command::new(&exe);
+        // 只有协议确实属于当前渠道时才定位到游戏页；否则只打开启动器首页，
+        // 避免向别的渠道启动器传入它不认识的游戏
+        if channel_matched {
+            cmd.arg(format!("--game={biz}"));
+        }
+        if let Some(dir) = exe.parent() {
+            cmd.current_dir(dir);
+        }
+        cmd.creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| AppError::Io(format!("打开启动器失败：{e}")))?;
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(windows))]
     {
-        let _ = uri;
-        Err(AppError::InvalidInput(
-            "启动器协议仅支持 Windows 平台".into(),
-        ))
+        let _ = biz;
+        Err(AppError::InvalidInput("启动器仅支持 Windows 平台".into()))
+    }
+}
+
+/// 从协议处理命令（形如 `"D:\...\launcher.exe" "--url=%1"`）中取出程序路径。
+#[cfg(windows)]
+fn parse_handler_executable(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    let path = match command.strip_prefix('"') {
+        Some(rest) => &rest[..rest.find('"')?],
+        None => command.split_whitespace().next()?,
+    };
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// 读取注册表中启动器协议（`HYP-*`，带 `URL Protocol` 标记）的处理程序路径。
+/// `HYP-<地区>` 是通用协议，`HYP-<地区>-<渠道>-<子渠道>` 指向对应渠道的启动器实例；
+/// 优先取与当前服务器渠道一致的那个，都没有时退回任意一个已注册协议。
+/// 返回值第二个元素表示协议是否属于当前渠道。
+#[cfg(windows)]
+fn registered_launcher_executable(scheme: LaunchSchemeKind) -> Option<(PathBuf, bool)> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+        HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, REG_SZ,
+    };
+
+    /// 读取字符串值；`name` 为空指针时读取默认值。值不存在或不是 `REG_SZ` 时返回 `None`，
+    /// 空值返回空字符串（`URL Protocol` 标记按惯例就是空值）。
+    fn read_string(hkey: HKEY, name: *const u16) -> Option<String> {
+        let mut ty: u32 = 0;
+        let mut len: u32 = 0;
+        // 第一次调用只取类型与长度（lpdata 为空指针）
+        let err = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name,
+                std::ptr::null(),
+                &mut ty,
+                std::ptr::null_mut(),
+                &mut len,
+            )
+        };
+        if err != 0 || ty != REG_SZ {
+            return None;
+        }
+        let mut buf = vec![0u16; (len as usize / 2) + 1];
+        let err = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name,
+                std::ptr::null(),
+                &mut ty,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        if err != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+
+    fn open(parent: HKEY, path: &str, access: u32) -> Option<HKEY> {
+        let path_w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+        let mut key: HKEY = std::ptr::null_mut();
+        let err = unsafe { RegOpenKeyExW(parent, path_w.as_ptr(), 0, access, &mut key) };
+        (err == 0 && !key.is_null()).then_some(key)
+    }
+
+    let (channel, sub_channel, _) = scheme.channel_options();
+    let suffix = format!("-{channel}-{sub_channel}");
+    let marker: Vec<u16> = "URL Protocol".encode_utf16().chain(Some(0)).collect();
+    let mut fallback: Option<(PathBuf, bool)> = None;
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let Some(classes) = open(root, "Software\\Classes", KEY_ENUMERATE_SUB_KEYS) else {
+            continue;
+        };
+        let mut index = 0u32;
+        loop {
+            let mut name_buf = [0u16; 256];
+            let mut name_len = name_buf.len() as u32;
+            let err = unsafe {
+                RegEnumKeyExW(
+                    classes,
+                    index,
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if err != 0 {
+                break;
+            }
+            index += 1;
+            let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            let lower = name.to_ascii_lowercase();
+            // 协议名由启动器决定（地区与渠道后缀可变），这里只按前缀识别
+            if !lower.starts_with("hyp-") {
+                continue;
+            }
+            let Some(protocol) = open(classes, &name, KEY_QUERY_VALUE) else {
+                continue;
+            };
+            let is_protocol = read_string(protocol, marker.as_ptr()).is_some();
+            unsafe { RegCloseKey(protocol) };
+            if !is_protocol {
+                continue;
+            }
+            let Some(handler) = open(
+                classes,
+                &format!("{name}\\shell\\open\\command"),
+                KEY_QUERY_VALUE,
+            ) else {
+                continue;
+            };
+            let command = read_string(handler, std::ptr::null());
+            unsafe { RegCloseKey(handler) };
+            let Some(exe) = command.as_deref().and_then(parse_handler_executable) else {
+                continue;
+            };
+            if !exe.is_file() {
+                continue;
+            }
+            if lower.ends_with(&suffix) {
+                unsafe { RegCloseKey(classes) };
+                return Some((exe, true));
+            }
+            fallback.get_or_insert((exe, false));
+        }
+        unsafe { RegCloseKey(classes) };
+    }
+    fallback
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handler_command_yields_launcher_path() {
+        let quoted = r#""D:\Game\mhy\miHoYo Launcher\launcher.exe" "--url=%1""#;
+        assert_eq!(
+            parse_handler_executable(quoted),
+            Some(PathBuf::from(r"D:\Game\mhy\miHoYo Launcher\launcher.exe"))
+        );
+        assert_eq!(
+            parse_handler_executable(r#"C:\HYP\launcher.exe --url=%1"#),
+            Some(PathBuf::from(r"C:\HYP\launcher.exe"))
+        );
+        assert_eq!(parse_handler_executable(r#""unterminated"#), None);
+        assert_eq!(parse_handler_executable("   "), None);
+    }
+
+    /// 不依赖本机是否安装启动器：没装时返回 `None`，装了时必须指向真实存在的启动器程序。
+    #[test]
+    fn registered_launcher_executable_is_absent_or_points_to_a_file() {
+        for scheme in [
+            LaunchSchemeKind::CnOfficial,
+            LaunchSchemeKind::CnBilibili,
+            LaunchSchemeKind::OverseaOfficial,
+        ] {
+            if let Some((exe, _)) = registered_launcher_executable(scheme) {
+                assert!(exe.is_file(), "{exe:?} 必须存在");
+                assert!(
+                    exe.file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("launcher.exe")),
+                    "协议处理程序应为启动器主程序：{exe:?}"
+                );
+            }
+        }
     }
 }
 

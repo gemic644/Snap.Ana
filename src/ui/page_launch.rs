@@ -10,9 +10,10 @@ use cpui::{Color, FileDialog, IconName, Sizing, Style, Ui};
 
 use super::{HutaoApp, Page};
 use crate::injector;
+use crate::launcher::version::{infer_installed_version, RemoteVersionState};
 use crate::launcher::{
-    build_arguments, detect_common_game_paths, format_preview, open_launcher_scheme,
-    resolve_game_executable, COMBINE_HOTKEYS, PLATFORM_TYPES,
+    build_arguments, detect_common_game_paths, format_preview, open_official_launcher,
+    resolve_game_executable, LaunchSchemeKind, COMBINE_HOTKEYS, PLATFORM_TYPES,
 };
 
 const SWITCH_DISCLAIMER: &str = "本软件及注入功能属于《米哈游用户协议》第十条第二款规定的“插件、外挂或非经合法授权的第三方工具/服务”，您需要自行承担因使用内容而引起的所有风险，本软件无法且不会对您因前述风险而导致的任何损失或损害承担责任。\n出于安全因素考虑，我们有权不经向您特别通知而对软件及相关功能进行更新，或者对软件的部分功能效果进行改变或限制。";
@@ -316,6 +317,73 @@ fn divider(ui: &mut Ui<'_>) {
         .children(|_| {});
 }
 
+/// 版本卡下方的操作项（对应原版 `AppBarButton`：图标在上、文字在下）。
+/// 整块区域可点击；真正的按钮提供键盘焦点、无障碍名称与禁用状态，禁用时仍可聚焦。
+/// 禁用的按钮自身不响应悬停，因此在整块区域上挂 tooltip，让鼠标用户也能看到不可用的原因。
+/// 返回是否被点击。
+fn package_action(
+    ui: &mut Ui<'_>,
+    label: &str,
+    icon: IconName,
+    enabled: bool,
+    loading: bool,
+    tooltip: &str,
+) -> bool {
+    let muted = ui.theme().muted_foreground;
+    let (clicked, area) = ui
+        .column()
+        .items_center()
+        .gap(2)
+        .children_with_response(|ui| {
+            let clicked = ui
+                .button("")
+                .ghost()
+                .icon(icon)
+                .icon_only()
+                .aria_label(label)
+                .tooltip(tooltip)
+                .loading(loading)
+                .disabled(!enabled)
+                .focusable_when_disabled(true)
+                .clicked();
+            if enabled {
+                ui.text(label).text_sm();
+            } else {
+                ui.text(label).text_sm().text_color(muted);
+            }
+            clicked
+        });
+    if !enabled {
+        ui.tooltip(&area, tooltip);
+    }
+    enabled && (clicked || area.clicked())
+}
+
+/// 按钮不可用时 tooltip 给出的原因；`none` 是已取到远程版本但没有可用项时的说明。
+fn unavailable_reason(state: &RemoteVersionState, none: &str) -> String {
+    match state {
+        RemoteVersionState::Loading => "正在获取最新版本".to_string(),
+        RemoteVersionState::Loaded(_) => none.to_string(),
+        RemoteVersionState::Unknown | RemoteVersionState::Failed(_) => {
+            "未获取到最新版本，点击「刷新版本」重试".to_string()
+        }
+    }
+}
+
+/// 打开官方启动器并提示用户在启动器内完成对应操作（修复 / 更新 / 预下载由启动器执行）。
+fn open_launcher_for(ui: &mut Ui<'_>, scheme: LaunchSchemeKind, hint: &str) {
+    match open_official_launcher(scheme) {
+        Ok(()) => {
+            ui.toast("已打开官方启动器").description(hint).success();
+        }
+        Err(e) => {
+            ui.toast("打开官方启动器失败")
+                .description(e.to_string())
+                .warning();
+        }
+    }
+}
+
 fn open_explorer_folder(path: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(path).map_err(|e| format!("无法创建目录 {}：{e}", path.display()))?;
     #[cfg(windows)]
@@ -347,6 +415,49 @@ impl HutaoApp {
         self.launch_presets = self
             .with_db_conn(crate::launcher::extras::list_presets)
             .unwrap_or_default();
+    }
+
+    /// 本地安装版本：config.ini 与 ScriptVersion 一致（或其一缺失）时取值，否则为 `None`。
+    pub fn installed_version(&self) -> Option<String> {
+        let exe = resolve_game_executable(
+            &self.settings.launch.game_exe_path,
+            self.settings.launch.scheme,
+        )
+        .ok()?;
+        let info = crate::launcher::read_local_game_info(&exe);
+        infer_installed_version(info.1.as_deref(), info.2.as_deref())
+    }
+
+    /// 首次进入游戏选项（或切换服务器后）自动查询一次远程版本；离线模式与云·原神不查询。
+    fn ensure_remote_versions(&mut self, ui: &mut Ui<'_>) {
+        let scheme = self.settings.launch.scheme;
+        if self.remote_versions_scheme != Some(scheme) {
+            self.remote_versions_scheme = Some(scheme);
+            self.remote_versions = RemoteVersionState::Unknown;
+        }
+        if self.offline_mode
+            || scheme.game_id().is_none()
+            || self.remote_versions != RemoteVersionState::Unknown
+        {
+            return;
+        }
+        self.remote_versions = RemoteVersionState::Loading;
+        self.bridge
+            .start_fetch_remote_versions(ui.waker(), scheme, false);
+    }
+
+    /// 「刷新版本」：重新查询启动器接口中的最新版本（本地版本每帧从游戏目录读取）。
+    fn refresh_versions(&mut self, ui: &mut Ui<'_>) {
+        let scheme = self.settings.launch.scheme;
+        if self.offline_mode {
+            ui.toast("离线模式下不会请求网络").warning();
+        } else if scheme.game_id().is_none() {
+            ui.toast("云·原神没有本地游戏版本信息").warning();
+        } else {
+            self.remote_versions = RemoteVersionState::Loading;
+            self.bridge
+                .start_fetch_remote_versions(ui.waker(), scheme, true);
+        }
     }
 
     pub fn render_launch(&mut self, ui: &mut Ui<'_>) {
@@ -536,6 +647,43 @@ impl HutaoApp {
         ) {
             version_info = crate::launcher::read_local_game_info(&exe);
         }
+        self.ensure_remote_versions(ui);
+
+        let scheme = self.settings.launch.scheme;
+        let local = infer_installed_version(version_info.1.as_deref(), version_info.2.as_deref());
+        let remote = self.remote_versions.loaded();
+        let update_available = remote.is_some_and(|v| v.has_update(local.as_deref()));
+        let predownload_available = remote.is_some_and(|v| v.has_predownload(local.as_deref()));
+        let loading = self.remote_versions == RemoteVersionState::Loading;
+        let (latest_text, latest_tip) = match &self.remote_versions {
+            RemoteVersionState::Unknown => ("最新版本: 未获取".to_string(), None),
+            RemoteVersionState::Loading => ("最新版本: 获取中…".to_string(), None),
+            RemoteVersionState::Loaded(v) => (
+                format!("最新版本: {}", v.latest.as_deref().unwrap_or("未知")),
+                None,
+            ),
+            RemoteVersionState::Failed(e) => ("最新版本: 获取失败".to_string(), Some(e.clone())),
+        };
+        let update_tip = if update_available {
+            format!(
+                "打开官方启动器，更新到 {}",
+                remote
+                    .and_then(|v| v.latest.as_deref())
+                    .unwrap_or("最新版本")
+            )
+        } else {
+            unavailable_reason(&self.remote_versions, "没有可用的游戏更新")
+        };
+        let predownload_tip = if predownload_available {
+            format!(
+                "{} 版本预下载已开启，点击打开官方启动器",
+                remote
+                    .and_then(|v| v.predownload.as_deref())
+                    .unwrap_or_default()
+            )
+        } else {
+            unavailable_reason(&self.remote_versions, "暂无预下载")
+        };
 
         ui.scroll().fill().px(16).pt(14).pb(20).gap(12).children(|ui| {
             // ── 第一行：本地版本卡 + 服务器 / 登录 / 快捷方式 ──
@@ -547,15 +695,19 @@ impl HutaoApp {
                     .gap(10)
                     .children(|ui| {
                     ui.row().gap(12).items_center().children(|ui| {
-                        if let Some(bmp) = super::assets::bitmap("icon:logo").or_else(|| super::assets::bitmap("nav:launch")) {
+                        if let Some(bmp) = super::assets::bitmap("game:icon") {
                             ui.image(&bmp).size(44.0, 44.0);
                         }
                         ui.column().gap(2).w_fill().children(|ui| {
-                            ui.text(format!(
-                                "本地版本: {}",
-                                version_info.0.as_deref().unwrap_or("未知")
-                            ));
-                            ui.text("最新版本: 与本地保持一致").text_sm().muted();
+                            ui.text(format!("本地版本: {}", local.as_deref().unwrap_or("未知")));
+                            match latest_tip {
+                                Some(tip) => {
+                                    ui.text(latest_text).text_sm().muted().tooltip(tip);
+                                }
+                                None => {
+                                    ui.text(latest_text).text_sm().muted();
+                                }
+                            }
                             let cfg_v = version_info.1.as_deref().unwrap_or("未知");
                             let sc_v = version_info.2.as_deref().unwrap_or("未知");
                             ui.row().items_center().gap(4).children(|ui| {
@@ -565,30 +717,58 @@ impl HutaoApp {
                                     .line_clamp(1);
                             });
                         });
-                    });
-                    ui.row().w_fill().justify_between().items_center().pt(4).children(|ui| {
-                        if ui.button("刷新版本").ghost().small().icon(IconName::Refresh).clicked() {
-                            if let Ok(exe) = resolve_game_executable(
-                                &self.settings.launch.game_exe_path,
-                                self.settings.launch.scheme,
-                            ) {
-                                let v = crate::launcher::read_local_game_info(&exe);
-                                ui.toast("已刷新本地版本信息")
-                                    .description(format!("当前版本：{}", v.0.unwrap_or_else(|| "未知".into())))
-                                    .success();
-                            } else {
-                                ui.toast("请先设置正确的游戏路径").warning();
-                            }
-                        }
-                        if ui.button("打开官方启动器")
+                        if ui
+                            .button("")
                             .link()
-                            .small()
                             .icon(IconName::ExternalLink)
+                            .icon_only()
+                            .tooltip("打开官方启动器")
+                            .aria_label("打开官方启动器")
                             .clicked()
                         {
-                            if let Err(e) = open_launcher_scheme(self.settings.launch.scheme) {
-                                ui.toast("打开官方启动器失败").description(e.to_string()).warning();
-                            }
+                            open_launcher_for(ui, scheme, "可在启动器内更新、修复或预下载游戏");
+                        }
+                    });
+                    ui.row().w_fill().justify_between().items_center().pt(4).children(|ui| {
+                        if package_action(
+                            ui,
+                            "刷新版本",
+                            IconName::Refresh,
+                            !loading,
+                            loading,
+                            "重新读取本地版本并查询最新版本",
+                        ) {
+                            self.refresh_versions(ui);
+                        }
+                        if package_action(
+                            ui,
+                            "修复游戏",
+                            IconName::Wrench,
+                            !loading,
+                            false,
+                            "打开官方启动器，在游戏设置中校验并修复游戏文件",
+                        ) {
+                            open_launcher_for(ui, scheme, "请在启动器内打开游戏设置并点击「修复游戏」");
+                        }
+                        if package_action(
+                            ui,
+                            "更新游戏",
+                            IconName::UploadLine,
+                            update_available,
+                            false,
+                            &update_tip,
+                        ) {
+                            open_launcher_for(ui, scheme, "请在启动器内更新游戏");
+                        }
+                        if package_action(
+                            ui,
+                            "预下载",
+                            IconName::DownloadLine,
+                            predownload_available,
+                            false,
+                            &predownload_tip,
+                        ) {
+                            open_launcher_for(ui, scheme, "请在启动器内开始预下载");
                         }
                     });
                 });

@@ -105,6 +105,12 @@ pub enum TaskEvent {
     },
     UpdateDownloadProgress(u64, Option<u64>),
     UpdateInstallFailed(String),
+    /// 游戏远程版本查询结果；`scheme` 为查询时的服务器，`manual` 表示由「刷新版本」触发。
+    RemoteVersionsLoaded {
+        scheme: crate::launcher::LaunchSchemeKind,
+        manual: bool,
+        res: AppResult<crate::launcher::version::RemoteGameVersions>,
+    },
 }
 
 pub fn is_valid_game_uid(uid: &str) -> bool {
@@ -360,6 +366,25 @@ impl TaskBridge {
             if let Some(pid) = pid {
                 spawn_automation(&tx, &waker, pid, &automation);
             }
+            waker.wake();
+        });
+    }
+
+    /// 后台查询启动器接口中的游戏最新版本与预下载版本。
+    pub fn start_fetch_remote_versions(
+        &self,
+        waker: Waker,
+        scheme: crate::launcher::LaunchSchemeKind,
+        manual: bool,
+    ) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = crate::launcher::version::fetch_remote_versions(scheme);
+            let _ = tx.send(TaskEvent::RemoteVersionsLoaded {
+                scheme,
+                manual,
+                res,
+            });
             waker.wake();
         });
     }

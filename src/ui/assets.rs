@@ -145,6 +145,11 @@ fn assets() -> &'static Assets {
                 include_bytes!("../../assets/brand/hutao_avatar.png"),
             ),
             ("brand:logo", include_bytes!("../../assets/icon.png")),
+            // 原神游戏图标：与原版 `IconGame` 同源（米哈游启动器 CDN 的启动页游戏图标）
+            (
+                "game:icon",
+                include_bytes!("../../assets/brand/game_icon.png"),
+            ),
         ];
         for &(key, bytes) in pairs {
             map.insert(key, decode_png(bytes));

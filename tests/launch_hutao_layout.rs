@@ -14,6 +14,7 @@ use snap_ana::background::TaskEvent;
 use snap_ana::config::AppSettings;
 use snap_ana::injector::{IslandEnvironment, UnlockerOptions};
 use snap_ana::launcher::automation::AutomationOutcome;
+use snap_ana::launcher::version::{RemoteGameVersions, RemoteVersionState};
 use snap_ana::launcher::{
     build_arguments, convert_game_channel, read_local_game_info, LaunchSchemeKind,
 };
@@ -68,6 +69,109 @@ impl LaunchHarness {
             "clicking tab {tab_label} must select index {expected_tab}"
         );
     }
+}
+
+/// 在 `dir` 下写入指定版本的 `config.ini` 与 `ScriptVersion`，返回游戏主程序路径。
+fn write_fake_game_version(dir: &std::path::Path, version: &str) -> PathBuf {
+    let exe = dir.join("YuanShen.exe");
+    std::fs::write(&exe, b"fake-exe").unwrap();
+    std::fs::write(
+        dir.join("config.ini"),
+        format!("[general]\nchannel=1\nsub_channel=1\ncps=gw_pc\ngame_version={version}\n"),
+    )
+    .unwrap();
+    let persistent = dir.join("YuanShen_Data").join("Persistent");
+    std::fs::create_dir_all(&persistent).unwrap();
+    std::fs::write(persistent.join("ScriptVersion"), format!("{version}\n")).unwrap();
+    exe
+}
+
+#[test]
+fn version_card_shows_package_actions_and_greys_unavailable_ones_offline() {
+    let mut t = LaunchHarness::with_settings(AppSettings::default());
+    t.h.click(Role::Link, "启动游戏");
+    t.settle();
+
+    for label in [
+        "刷新版本",
+        "修复游戏",
+        "更新游戏",
+        "预下载",
+        "打开官方启动器",
+    ] {
+        assert!(
+            t.h.find(Role::Button, label).is_some(),
+            "版本卡缺少按钮 {label}"
+        );
+    }
+    assert!(t.h.find(Role::Label, "最新版本: 未获取").is_some());
+    assert!(!t.h.get(Role::Button, "刷新版本").node.is_disabled());
+    assert!(!t.h.get(Role::Button, "修复游戏").node.is_disabled());
+    assert!(
+        t.h.get(Role::Button, "更新游戏").node.is_disabled(),
+        "未获取到远程版本时不应启用「更新游戏」"
+    );
+    assert!(
+        t.h.get(Role::Button, "预下载").node.is_disabled(),
+        "未获取到远程版本时不应启用「预下载」"
+    );
+
+    // 离线点击「刷新版本」不会发起查询
+    t.h.click(Role::Button, "刷新版本");
+    t.settle();
+    assert_eq!(t.h.app.remote_versions, RemoteVersionState::Unknown);
+}
+
+#[test]
+fn version_card_enables_update_and_predownload_from_remote_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = write_fake_game_version(dir.path(), "7.3.0");
+    let mut t = LaunchHarness::with_settings(AppSettings::default());
+    t.h.app.settings.launch.game_exe_path = exe.display().to_string();
+    t.h.app.remote_versions_scheme = Some(LaunchSchemeKind::CnOfficial);
+    t.h.app.remote_versions = RemoteVersionState::Loaded(RemoteGameVersions {
+        latest: Some("7.4.0".into()),
+        predownload: Some("7.5.0".into()),
+    });
+    t.h.click(Role::Link, "启动游戏");
+    t.settle();
+
+    assert!(t.h.find(Role::Label, "本地版本: 7.3.0").is_some());
+    assert!(t.h.find(Role::Label, "最新版本: 7.4.0").is_some());
+    assert!(!t.h.get(Role::Button, "更新游戏").node.is_disabled());
+    assert!(!t.h.get(Role::Button, "预下载").node.is_disabled());
+
+    // 本地已等于最新版本：只剩预下载可用
+    write_fake_game_version(dir.path(), "7.4.0");
+    t.settle();
+    assert!(t.h.get(Role::Button, "更新游戏").node.is_disabled());
+    assert!(!t.h.get(Role::Button, "预下载").node.is_disabled());
+
+    // 本地已不低于预下载版本：两者都不可用
+    write_fake_game_version(dir.path(), "7.5.0");
+    t.settle();
+    assert!(t.h.get(Role::Button, "更新游戏").node.is_disabled());
+    assert!(t.h.get(Role::Button, "预下载").node.is_disabled());
+
+    // 两个版本来源冲突：不能据此判断是否有更新
+    std::fs::write(
+        dir.path().join("config.ini"),
+        "[general]\nchannel=1\nsub_channel=1\ngame_version=7.3.0\n",
+    )
+    .unwrap();
+    t.settle();
+    assert!(t.h.find(Role::Label, "本地版本: 未知").is_some());
+    assert!(t.h.get(Role::Button, "更新游戏").node.is_disabled());
+    assert!(t.h.get(Role::Button, "预下载").node.is_disabled());
+
+    // 切换服务器：旧服务器的远程版本作废，离线状态下不自动查询
+    t.h.click(Role::ComboBox, "目标服务器");
+    t.settle();
+    t.h.click(Role::ListBoxOption, "渠道服 | Bili | Default");
+    t.settle();
+    assert_eq!(t.h.app.settings.launch.scheme, LaunchSchemeKind::CnBilibili);
+    assert_eq!(t.h.app.remote_versions, RemoteVersionState::Unknown);
+    assert!(t.h.find(Role::Label, "最新版本: 未获取").is_some());
 }
 
 #[test]
