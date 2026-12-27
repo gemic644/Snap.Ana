@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use cpui::{Color, FileDialog, IconName, Sizing, Ui};
+use cpui::{Color, FileDialog, Font, IconName, Sizing, Ui};
 
 use super::page_home::fmt_f1;
 use super::{GachaTab, HutaoApp};
@@ -50,6 +50,36 @@ fn is_character(it: &GachaItem) -> bool {
     !it.is_weapon()
 }
 
+/// 顶栏「导入 / 导出」操作能否在当前宽度下与 UID 下拉、标签栏等排在同一行；
+/// 放得下就直接平铺按钮，放不下才折叠进「…」菜单。
+fn toolbar_actions_fit(ui: &mut Ui<'_>) -> bool {
+    let available = ui.available_width();
+    let t = ui.theme();
+    let fonts = ui.font_system();
+    let small_px = t.spacing * 1.25;
+    let small_font = Font::ui(t.font_size_sm);
+    let text_w = |label: &str, font: Font| fonts.measure(font, label).ceil();
+    let plain_btn = |label: &str| text_w(label, small_font) + small_px * 2.0;
+    let icon_size = t.font_size_sm + 2.0;
+    let icon_gap = t.spacing * 0.75;
+    let icon_btn = |label: &str| plain_btn(label) + icon_size + icon_gap;
+    let tab_font = Font::ui(t.font_size);
+    let tab_px = t.spacing * 1.5;
+    let tabs = ["总览", "历史", "角色", "武器", "计时", "全球祈愿统计"]
+        .iter()
+        .map(|label| text_w(label, tab_font) + tab_px * 2.0)
+        .sum::<f32>()
+        + 4.0 * 5.0;
+    let actions = ["导入 UIGF", "导出 UIGF v4", "导出 CSV"]
+        .iter()
+        .map(|label| plain_btn(label))
+        .sum::<f32>()
+        + 10.0 * 2.0;
+    // 元素：UID 下拉(160) + 标签栏 + 刷新 + 颂愿 + 3 个操作按钮，共 6 个 10px 间隙
+    let needed = 160.0 + tabs + icon_btn("刷新") + icon_btn("颂愿") + actions + 10.0 * 6.0;
+    needed <= available
+}
+
 impl HutaoApp {
     pub fn render_gacha(&mut self, ui: &mut Ui<'_>) {
         let mut do_import_dialog = false;
@@ -82,8 +112,9 @@ impl HutaoApp {
         }
 
         ui.scroll().fill().p(16).gap(12).children(|ui| {
-            // ── 顶栏：UID 下拉 + 标签 + 刷新 / 颂愿 / 演示数据 / … ────
+            // ── 顶栏：UID 下拉 + 标签 + 刷新 / 颂愿 / 导入导出（窄屏收进「…」）────
             ui.card().w_fill().children(|ui| {
+                let actions_expanded = toolbar_actions_fit(ui);
                 ui.flow().w_fill().items_center().gap(10).children(|ui| {
                     let mut options: Vec<(Option<String>, String)> =
                         vec![(None, "全部 UID".to_string())];
@@ -131,32 +162,40 @@ impl HutaoApp {
                     {
                         ui.toast("颂愿（千星奇域）记录同步当前版本未接入").warning();
                     }
-                    let more = ui
-                        .button("…")
-                        .outline()
-                        .small()
-                        .tooltip("更多操作")
-                        .response();
-                    // 弹出菜单的开闭完全由 CPUI popover 自身状态管理（点击触发器自动开关、点击外部/Esc 自动关闭），
-                    // 不再叠加手动维护的 gacha_menu_open 布尔值，避免双状态失步导致「第一次点击菜单没反应」。
-                    ui.popover(&more).children(|ui| {
-                        if ui.menu_item("导入 UIGF").clicked() {
+                    if actions_expanded {
+                        if ui.button("导入 UIGF").outline().small().clicked() {
                             do_import_dialog = true;
-                            ui.close_popover();
                         }
-                        if ui.menu_item("导出 UIGF v4").clicked() {
+                        if ui.button("导出 UIGF v4").outline().small().clicked() {
                             do_export_dialog = true;
-                            ui.close_popover();
                         }
-                        if ui.menu_item("导出 CSV").clicked() {
+                        if ui.button("导出 CSV").outline().small().clicked() {
                             do_csv_dialog = true;
-                            ui.close_popover();
                         }
-                        if ui.menu_item("演示数据").clicked() {
-                            self.load_demo_gacha(ui);
-                            ui.close_popover();
-                        }
-                    });
+                    } else {
+                        let more = ui
+                            .button("…")
+                            .outline()
+                            .small()
+                            .tooltip("更多操作")
+                            .response();
+                        // 弹出菜单的开闭完全由 CPUI popover 自身状态管理（点击触发器自动开关、点击外部/Esc 自动关闭），
+                        // 不再叠加手动维护的 gacha_menu_open 布尔值，避免双状态失步导致「第一次点击菜单没反应」。
+                        ui.popover(&more).children(|ui| {
+                            if ui.menu_item("导入 UIGF").clicked() {
+                                do_import_dialog = true;
+                                ui.close_popover();
+                            }
+                            if ui.menu_item("导出 UIGF v4").clicked() {
+                                do_export_dialog = true;
+                                ui.close_popover();
+                            }
+                            if ui.menu_item("导出 CSV").clicked() {
+                                do_csv_dialog = true;
+                                ui.close_popover();
+                            }
+                        });
+                    }
                 });
             });
 
