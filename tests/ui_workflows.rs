@@ -314,7 +314,8 @@ fn cultivation_new_plan_dialog_uses_inventory_and_can_be_deleted() {
         .unwrap();
 
     let mut t = TestApp::new(db.clone(), AppSettings::default());
-    t.navigate("养成计划");
+    t.h.app.page = Page::Cultivation;
+    t.settle();
 
     assert!(t.h.app.cult_plans.is_empty());
     t.h.click(Role::Button, "新建计划");

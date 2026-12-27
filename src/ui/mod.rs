@@ -1893,10 +1893,6 @@ impl HutaoApp {
                             .icon(assets::icon_source("nav:dailynote"));
                         ui.sidebar_item(&mut sel, NavKey::Avatars, "我的角色")
                             .icon(assets::icon_source("nav:avatar"));
-                        ui.sidebar_item(&mut sel, NavKey::Backpack, "背包物品")
-                            .icon(assets::icon_source("nav:backpack"));
-                        ui.sidebar_item(&mut sel, NavKey::Cultivation, "养成计划")
-                            .icon(assets::icon_source("nav:cultivation"));
 
                         ui.sidebar_label("周期");
                         ui.sidebar_item(&mut sel, NavKey::Abyss, "深境螺旋")
@@ -1921,7 +1917,6 @@ impl HutaoApp {
                             (NavKey::Achievements, "nav:achievement", "成就管理"),
                             (NavKey::DailyNote, "nav:dailynote", "实时便笺"),
                             (NavKey::Avatars, "nav:avatar", "我的角色"),
-                            (NavKey::Backpack, "nav:backpack", "背包物品"),
                             (NavKey::Abyss, "nav:abyss", "深境螺旋"),
                         ] {
                             ui.sidebar_item(&mut sel, k, label_s)

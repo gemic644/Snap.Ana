@@ -14,7 +14,7 @@ use cpui::{Key, TextScale};
 use cpui_test::{Harness, Setup};
 use snap_ana::config::AppSettings;
 use snap_ana::storage::Database;
-use snap_ana::ui::HutaoApp;
+use snap_ana::ui::{HutaoApp, Page};
 
 const ROLES: &[Role] = &[
     Role::Button,
@@ -159,6 +159,11 @@ fn goto_link(h: &mut Harness<HutaoApp>, label: &str, win: (f32, f32)) {
     );
     let (x, y) = el.center();
     h.click_at((x, y));
+    h.advance(Duration::from_millis(250));
+}
+
+fn goto_page(h: &mut Harness<HutaoApp>, page: Page) {
+    h.app.page = page;
     h.advance(Duration::from_millis(250));
 }
 
@@ -339,7 +344,7 @@ fn all_other_dialogs_never_clip_controls_across_sizes_and_scales() {
         }
 
         // 2. 背包：创建存档
-        goto_link(&mut h, "背包物品", win);
+        goto_page(&mut h, Page::Backpack);
         if safe_click_button(&mut h, "创建存档", win) {
             h.advance(Duration::from_millis(400));
             collect(&mut failures, &h, "设置背包存档的名称", win, &case);
@@ -375,7 +380,7 @@ fn all_other_dialogs_never_clip_controls_across_sizes_and_scales() {
         }
 
         // 4. 养成计划：新建计划
-        goto_link(&mut h, "养成计划", win);
+        goto_page(&mut h, Page::Cultivation);
         if safe_click_button(&mut h, "新建计划", win) {
             h.advance(Duration::from_millis(400));
             collect(&mut failures, &h, "新建养成计划", win, &case);
@@ -627,7 +632,7 @@ fn top_tabs_are_fully_visible_and_clickable_under_text_scaling() {
         }
 
         // 养成计划：材料清单 / 背包物品 与 养成物品 / 材料统计
-        goto_link(&mut h, "养成计划", win);
+        goto_page(&mut h, Page::Cultivation);
         h.advance(Duration::from_millis(100));
         for (label, sub) in [
             ("材料清单", false),
@@ -684,9 +689,7 @@ fn page_toolbars_and_sidebar_never_push_controls_outside_window() {
         "祈愿记录",
         "深境螺旋",
         "成就管理",
-        "背包物品",
         "我的角色",
-        "养成计划",
         "实时便笺",
         "启动游戏",
         "插件管理",
