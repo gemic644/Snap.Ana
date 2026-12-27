@@ -802,11 +802,22 @@ fn announcements_fetch_sort_and_html_cleaning() {
                 ] }
             }))
         } else if req.path_and_query.starts_with("/getAnnContent") {
-            assert_eq!(req.query_param("ann_id").as_deref(), Some("102"));
-            MockResponse::json(&json!({
-                "retcode": 0, "message": "OK",
-                "data": { "content": "<style>.a{color:red}</style><h3>版本更新说明</h3><p>补偿原石&nbsp;&times;600</p><script>evil()</script><p>维护时间：05:00 - 11:00</p>" }
-            }))
+            match req.query_param("ann_id").as_deref() {
+                // 现网格式：忽略 ann_id，返回 data.list 全量公告正文
+                Some("102") => MockResponse::json(&json!({
+                    "retcode": 0, "message": "OK",
+                    "data": { "list": [
+                        { "ann_id": 101, "content": "<p>较早公告正文</p>" },
+                        { "ann_id": 102, "content": "<style>.a{color:red}</style><h3>版本更新说明</h3><p>补偿原石&nbsp;&times;600</p><script>evil()</script><p>维护时间：05:00 - 11:00</p>" }
+                    ] }
+                })),
+                // 旧格式兼容：data.content 直接返回正文
+                Some("101") => MockResponse::json(&json!({
+                    "retcode": 0, "message": "OK",
+                    "data": { "content": "<p>兼容旧格式正文</p>" }
+                })),
+                _ => MockResponse::json(&json!({ "retcode": 0, "data": { "list": [] } })),
+            }
         } else {
             MockResponse::json(&json!({ "retcode": -1, "message": "not found" }))
         }
@@ -830,6 +841,12 @@ fn announcements_fetch_sort_and_html_cleaning() {
     );
     assert!(text.contains("版本更新说明"));
     assert!(text.contains("补偿原石"));
+
+    let legacy = fetch_announcement_html_from(101, "cn_gf01", false, &base).unwrap();
+    assert!(legacy.contains("兼容旧格式正文"));
+
+    let missing = fetch_announcement_html_from(999, "cn_gf01", false, &base);
+    assert!(missing.is_err(), "missing ann_id must report an error");
 
     // HTML 边界：连续空行折叠、未知实体原样保留、非法数字实体不 panic
     let messy = "<p>第一行</p><br><br><br><div>第二行 &copy; &#65; &#xZZ;</div>";

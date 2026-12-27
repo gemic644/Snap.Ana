@@ -206,12 +206,40 @@ pub fn fetch_announcement_html_from(
                 .to_string(),
         });
     }
-    Ok(json
-        .get("data")
+    let data = json.get("data");
+    // 现网 getAnnContent 忽略 ann_id，返回 data.list 全量公告正文，需要按 ann_id 匹配；
+    // 部分渠道/旧格式仍返回 data.content，优先兼容。
+    if let Some(content) = data
         .and_then(|d| d.get("content"))
         .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .to_string())
+        .filter(|c| !c.is_empty())
+    {
+        return Ok(content.to_string());
+    }
+    if let Some(items) = data.and_then(|d| d.get("list")).and_then(|v| v.as_array()) {
+        for it in items {
+            let id = it
+                .get("ann_id")
+                .and_then(|v| v.as_i64())
+                .or_else(|| {
+                    it.get("ann_id")
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| s.parse::<i64>().ok())
+                })
+                .unwrap_or(0);
+            if id == ann_id {
+                return Ok(it
+                    .get("content")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .to_string());
+            }
+        }
+        return Err(AppError::Parse(format!(
+            "公告正文列表中没有 ann_id={ann_id}"
+        )));
+    }
+    Err(AppError::Parse("公告正文响应缺少 content/list 字段".into()))
 }
 
 /// 轻量 HTML 转纯文本：移除 script/style，把常见块级标签转换为换行，解码常见实体。
