@@ -139,7 +139,7 @@ python scripts/generate_update_manifest.py --version <版本> --repo gemic644/Sn
   ```
 
 - 检查到远端版本更高后，应用下载 NSIS 安装包并用内置公钥验证 minisign 签名；**验签不通过会拒绝安装**。验签通过后以 NSIS 被动模式（`/P /R`，显示进度条、无需交互）覆盖安装并自动重启新版本。
-- 私钥只保存在 GitHub Actions Secret（`CARGO_PACKAGER_SIGN_PRIVATE_KEY`）与本地仓库外目录，**绝不提交到仓库**；公钥内嵌在程序中用于验签。
+- 私钥保存在 Config Workers 配置中心（工作区 `Snap.Ana`，Key `CARGO_PACKAGER_SIGN_PRIVATE_KEY`）与本地仓库外目录，**绝不提交到仓库**；发布工作流通过 `gemic644/config-workers` Action 使用 GitHub Actions Secret `CONFIG_API_KEY` 读取私钥。公钥内嵌在程序中用于验签。
 - 应用内入口：**设置 → 应用更新**，显示当前版本、启动自动检查开关、立即检查更新、新版本日志、下载进度条与「下载并安装」按钮。
 
 #### 运行参数
