@@ -1174,7 +1174,7 @@ impl HutaoApp {
                     .warning();
             } else if let Ok(acc) = self.build_hoyolab_account() {
                 self.sign_in_loading = true;
-                self.bridge.start_perform_sign_in(ui.waker(), acc);
+                self.bridge.start_perform_sign_in(ui.waker(), acc, false);
             }
         }
         if do_resign {

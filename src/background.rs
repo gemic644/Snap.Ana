@@ -122,7 +122,11 @@ pub enum TaskEvent {
         res: AppResult<crate::signin::SignInStatus>,
         quiet: bool,
     },
-    SignInPerformed(u64, AppResult<(crate::signin::SignInStatus, String)>),
+    SignInPerformed {
+        epoch: u64,
+        res: AppResult<(crate::signin::SignInStatus, String)>,
+        auto: bool,
+    },
     AnnouncementsLoaded(AppResult<Vec<crate::announcement::AnnouncementItem>>),
     AnnContentLoaded(AppResult<(i64, String)>),
     LivestreamCodesLoaded(AppResult<Vec<String>>),
@@ -1093,13 +1097,24 @@ impl TaskBridge {
         });
     }
 
-    pub fn start_perform_sign_in(&self, waker: Waker, acc: crate::hoyolab::HoyolabAccount) {
+    pub fn start_perform_sign_in(
+        &self,
+        waker: Waker,
+        acc: crate::hoyolab::HoyolabAccount,
+        auto: bool,
+    ) {
         let (tx, epoch) = (self.tx.clone(), self.account_epoch());
-        self.spawn_tracked(TaskKind::Other, "执行每日签到", None, move || {
-            let _ = tx.send(TaskEvent::SignInPerformed(
+        let label = if auto {
+            "自动每日签到"
+        } else {
+            "执行每日签到"
+        };
+        self.spawn_tracked(TaskKind::Other, label, None, move || {
+            let _ = tx.send(TaskEvent::SignInPerformed {
                 epoch,
-                crate::signin::perform_sign_in(&acc),
-            ));
+                res: crate::signin::perform_sign_in(&acc),
+                auto,
+            });
             waker.wake();
         });
     }
@@ -1110,19 +1125,6 @@ impl TaskBridge {
             let _ = tx.send(TaskEvent::AnnouncementsLoaded(
                 crate::announcement::fetch_announcements(&region, is_oversea),
             ));
-            waker.wake();
-        });
-    }
-
-    pub fn start_load_demo_announcements(&self, waker: Waker) {
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let items = crate::announcement::demo_announcements();
-            if let Some(first) = items.first() {
-                let text = format!("{}\n\n{}", first.title, first.subtitle);
-                let _ = tx.send(TaskEvent::AnnContentLoaded(Ok((first.id, text))));
-            }
-            let _ = tx.send(TaskEvent::AnnouncementsLoaded(Ok(items)));
             waker.wake();
         });
     }

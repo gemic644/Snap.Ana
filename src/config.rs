@@ -19,6 +19,9 @@ pub struct AppSettings {
     pub accounts: Vec<Account>,
     pub auto_refresh_note: bool,
     pub auto_refresh_note_secs: u64,
+    /// 启动时/每天自动签到（默认关闭，避免升级后未经同意主动领取）
+    #[serde(default)]
+    pub auto_sign_in: bool,
     #[serde(default)]
     pub unlocker: crate::injector::UnlockerOptions,
     /// 「自动化任务」联动（游戏启动后拉起 BetterGI），全局开关，不随启动预设切换
@@ -48,6 +51,7 @@ impl Default for AppSettings {
             accounts: Vec::new(),
             auto_refresh_note: false,
             auto_refresh_note_secs: 180,
+            auto_sign_in: false,
             unlocker: crate::injector::UnlockerOptions::default(),
             automation: crate::launcher::automation::AutomationConfig::default(),
             auto_check_update: true,
@@ -192,6 +196,26 @@ mod tests {
         assert!(loaded.cookie.is_empty());
         assert!(loaded.accounts.is_empty());
         assert!(!cookie_local_path(&db).exists());
+    }
+
+    #[test]
+    fn auto_sign_in_setting_defaults_off_and_persists() {
+        let (_dir, db) = temp_db();
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("auto_sign_in");
+        db.set_kv("app_settings_v1", &value.to_string()).unwrap();
+        assert!(
+            !AppSettings::load(&db).auto_sign_in,
+            "缺少字段的老配置默认不开启自动签到"
+        );
+
+        AppSettings {
+            auto_sign_in: true,
+            ..Default::default()
+        }
+        .save(&db)
+        .unwrap();
+        assert!(AppSettings::load(&db).auto_sign_in);
     }
 
     #[test]

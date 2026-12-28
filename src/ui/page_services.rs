@@ -48,12 +48,18 @@ impl HutaoApp {
             {
                 if !self.offline_blocked(ui) {
                     match self.build_hoyolab_account() {
-                        Ok(acc) => self.bridge.start_perform_sign_in(ui.waker(), acc),
+                        Ok(acc) => self.bridge.start_perform_sign_in(ui.waker(), acc, false),
                         Err(e) => {
                             ui.toast("请先完善账号信息").description(e).warning();
                         }
                     }
                 }
+            }
+            if ui
+                .switch(&mut self.settings.auto_sign_in, "启动时/每天自动签到")
+                .changed()
+            {
+                self.save_settings();
             }
             if loading {
                 super::assets::loading_spinner(ui, 18.0);
@@ -153,9 +159,6 @@ impl HutaoApp {
                     self.bridge
                         .start_fetch_announcements(ui.waker(), "cn_gf01".into(), false);
                 }
-            }
-            if ui.button("载入演示公告").outline().clicked() {
-                self.bridge.start_load_demo_announcements(ui.waker());
             }
             if self.ann_loading {
                 super::assets::loading_spinner(ui, 18.0);
