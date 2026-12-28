@@ -336,6 +336,9 @@ pub fn html_to_text(html: &str) -> String {
         }
     }
 
+    // 公告正文中会用转义实体包裹 `<t class="t_lc">` 时间标签，解码后需要作为标签剔除
+    let out = strip_t_tags(&out);
+
     // 折叠连续空行
     let mut clean = String::new();
     let mut blank_count = 0;
@@ -353,6 +356,31 @@ pub fn html_to_text(html: &str) -> String {
         }
     }
     clean.trim().to_string()
+}
+
+/// 剔除转义解码后残留的 `<t ...>` / `</t>` 标签（miHoYo 公告时间标签），保留其余文字。
+fn strip_t_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find('<') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        if let Some(close) = after.find('>') {
+            let inner = after[1..close].trim_start_matches('/').trim_start();
+            let name: String = inner
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            if name.eq_ignore_ascii_case("t") {
+                rest = &after[close + 1..];
+                continue;
+            }
+        }
+        out.push('<');
+        rest = &after[1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 pub fn fetch_livestream_codes() -> AppResult<Vec<String>> {
@@ -432,5 +460,21 @@ mod tests {
         assert!(txt.contains("标题"));
         assert!(txt.contains("第一段 文字"));
         assert!(txt.contains("第二段 & 符号"));
+    }
+
+    #[test]
+    fn html_to_text_strips_escaped_t_time_tags() {
+        let html = "<p>活动时间：&lt;t class=\"t_lc\" contenteditable=\"false\"&gt;<span>2026/12/28 12:00</span>&lt;/t&gt; ~ &lt;t class=\"t_lc\" contenteditable=\"false\"&gt;2027/01/15 03:59&lt;/t&gt;</p>";
+        let txt = html_to_text(html);
+        assert!(
+            !txt.contains("<t"),
+            "escaped t tags must be stripped: {txt}"
+        );
+        assert!(
+            !txt.contains("contenteditable"),
+            "tag attributes must be stripped: {txt}"
+        );
+        assert!(txt.contains("2026/12/28 12:00"));
+        assert!(txt.contains("2027/01/15 03:59"));
     }
 }

@@ -333,6 +333,8 @@ pub struct HutaoApp {
     pub services_tab: usize,
     pub sign_in_status: Option<SignInStatus>,
     pub sign_in_loading: bool,
+    /// 最近一次自动签到尝试：(本地日期 YYYY-MM-DD, UID)，同一账号每天只自动尝试一次
+    pub auto_sign_in_attempted: Option<(String, String)>,
     pub announcements: Vec<AnnouncementItem>,
     pub ann_loading: bool,
     pub selected_ann_id: i64,
@@ -549,6 +551,7 @@ impl HutaoApp {
             services_tab: 0,
             sign_in_status: None,
             sign_in_loading: false,
+            auto_sign_in_attempted: None,
             announcements: Vec::new(),
             ann_loading: false,
             selected_ann_id: 0,
@@ -1659,7 +1662,7 @@ impl HutaoApp {
                         }
                     }
                 }
-                TaskEvent::SignInPerformed(epoch, res) => {
+                TaskEvent::SignInPerformed { epoch, res, auto } => {
                     if epoch != self.account_epoch {
                         continue;
                     }
@@ -1667,10 +1670,22 @@ impl HutaoApp {
                     match res {
                         Ok((s, msg)) => {
                             self.sign_in_status = Some(s);
-                            ui.toast("签到结果").description(msg).success();
+                            if auto {
+                                // 自动签到当日已领时静默，避免每次启动都弹提示
+                                if !msg.contains("无需重复") {
+                                    ui.toast("自动签到").description(msg).success();
+                                }
+                            } else {
+                                ui.toast("签到结果").description(msg).success();
+                            }
                         }
                         Err(e) => {
-                            ui.toast("签到未完成")
+                            let title = if auto {
+                                "自动签到未完成"
+                            } else {
+                                "签到未完成"
+                            };
+                            ui.toast(title)
                                 .description(e.to_string())
                                 .warning()
                                 .duration(Duration::from_secs(10));
@@ -1865,6 +1880,32 @@ impl HutaoApp {
         }
     }
 
+    /// 启动时/每天自动签到：开关开启且已登录联网时，同一账号每天自动尝试一次。
+    pub fn maybe_auto_sign_in(&mut self, ui: &mut Ui<'_>) {
+        if !self.settings.auto_sign_in || self.offline_mode {
+            return;
+        }
+        let uid = self.settings.uid_input.trim().to_string();
+        if uid.is_empty() || self.settings.cookie.trim().is_empty() {
+            return;
+        }
+        // 应用常驻跨天时也保持周期性刷新，次日能自动触发
+        ui.request_repaint_after(Duration::from_secs(60));
+        if self.sign_in_loading {
+            return;
+        }
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        if self.auto_sign_in_attempted.as_ref() == Some(&(today.clone(), uid.clone())) {
+            return;
+        }
+        let Ok(acc) = self.build_hoyolab_account() else {
+            return;
+        };
+        self.auto_sign_in_attempted = Some((today, uid));
+        self.sign_in_loading = true;
+        self.bridge.start_perform_sign_in(ui.waker(), acc, true);
+    }
+
     fn run_periodic(&mut self, ui: &mut Ui<'_>) {
         // 自动注入监控由独立后台线程驱动（窗口最小化时 UI 帧不渲染也能工作），这里同步最新配置并确保线程已启动
         self.bridge.sync_auto_inject(
@@ -1935,6 +1976,7 @@ impl HutaoApp {
                 );
             }
         }
+        self.maybe_auto_sign_in(ui);
     }
 
     fn render_sidebar(&mut self, ui: &mut Ui<'_>) {
@@ -3436,7 +3478,7 @@ fn log_task_event(ev: &TaskEvent) {
             log::log_info(&format!("角色名片头像查询完成：{} 个", avatars.len()));
         }
         TaskEvent::SignInQueried { res, .. } => check!(res, "签到状态查询"),
-        TaskEvent::SignInPerformed(_, r) => check!(r, "每日签到"),
+        TaskEvent::SignInPerformed { res, .. } => check!(res, "每日签到"),
         TaskEvent::AnnouncementsLoaded(r) => check!(r, "官方公告拉取"),
         TaskEvent::AnnContentLoaded(r) => check!(r, "公告正文加载"),
         TaskEvent::LivestreamCodesLoaded(r) => check!(r, "前瞻直播兑换码查询"),
