@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -117,37 +117,93 @@ impl Database {
             .lock()
             .map_err(|_| AppError::Database("数据库锁已中毒".into()))?;
         let tx = conn.transaction()?;
+        let changed = Self::upsert_items_tx(&tx, items)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    fn upsert_items_tx(tx: &rusqlite::Transaction<'_>, items: &[GachaItem]) -> AppResult<usize> {
         let mut changed = 0usize;
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO gacha_items
-                    (id, uid, gacha_type, query_type, item_id, name, item_type, quality, time_unix, tz_offset, is_up_override)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT(id) DO UPDATE SET
-                    name = excluded.name,
-                    item_type = excluded.item_type,
-                    quality = CASE WHEN excluded.quality != 0 THEN excluded.quality ELSE gacha_items.quality END,
-                    is_up_override = COALESCE(gacha_items.is_up_override, excluded.is_up_override)",
-            )?;
-            for it in items {
-                if it.id <= 0 || it.uid.is_empty() {
-                    continue;
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO gacha_items
+                (id, uid, gacha_type, query_type, item_id, name, item_type, quality, time_unix, tz_offset, is_up_override)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                item_type = excluded.item_type,
+                quality = CASE WHEN excluded.quality != 0 THEN excluded.quality ELSE gacha_items.quality END,
+                is_up_override = COALESCE(gacha_items.is_up_override, excluded.is_up_override)",
+        )?;
+        for it in items {
+            if it.id <= 0 || it.uid.is_empty() {
+                continue;
+            }
+            changed += stmt.execute(params![
+                it.id,
+                it.uid,
+                it.gacha_type as i64,
+                it.query_type as i64,
+                it.item_id as i64,
+                it.name,
+                it.item_type,
+                it.quality.rank() as i64,
+                it.time.timestamp(),
+                it.time.offset().local_minus_utc(),
+                it.is_up_override.map(|b| if b { 1i64 } else { 0i64 }),
+            ])?;
+        }
+        Ok(changed)
+    }
+
+    /// 全量重新拉取成功后，用服务端结果替换本地卡池记录：
+    /// 删除本次抓取到的 UID 在 `query_types` 下服务端已不再返回的旧记录（含历史演示/脏数据），
+    /// 同时 UPSERT 本次结果并保留已有记录的手动 UP 纠正。删除与写入在同一事务内完成。
+    pub fn replace_fetched_items(
+        &self,
+        query_types: &[u32],
+        items: &[GachaItem],
+    ) -> AppResult<usize> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Database("数据库锁已中毒".into()))?;
+        let tx = conn.transaction()?;
+        let changed = Self::upsert_items_tx(&tx, items)?;
+
+        let fetched_ids: HashSet<i64> = items
+            .iter()
+            .filter(|it| it.id > 0 && !it.uid.is_empty())
+            .map(|it| it.id)
+            .collect();
+        let mut uids: Vec<&str> = items
+            .iter()
+            .map(|it| it.uid.as_str())
+            .filter(|uid| !uid.is_empty())
+            .collect();
+        uids.sort_unstable();
+        uids.dedup();
+
+        for uid in uids {
+            for &query_type in query_types {
+                let existing_ids: Vec<i64> = {
+                    let mut stmt = tx
+                        .prepare("SELECT id FROM gacha_items WHERE uid = ?1 AND query_type = ?2")?;
+                    let rows = stmt.query_map(params![uid, query_type as i64], |row| row.get(0))?;
+                    let mut ids = Vec::new();
+                    for id in rows {
+                        ids.push(id?);
+                    }
+                    ids
+                };
+                let mut delete = tx.prepare_cached("DELETE FROM gacha_items WHERE id = ?1")?;
+                for id in existing_ids {
+                    if !fetched_ids.contains(&id) {
+                        delete.execute(params![id])?;
+                    }
                 }
-                changed += stmt.execute(params![
-                    it.id,
-                    it.uid,
-                    it.gacha_type as i64,
-                    it.query_type as i64,
-                    it.item_id as i64,
-                    it.name,
-                    it.item_type,
-                    it.quality.rank() as i64,
-                    it.time.timestamp(),
-                    it.time.offset().local_minus_utc(),
-                    it.is_up_override.map(|b| if b { 1i64 } else { 0i64 }),
-                ])?;
             }
         }
+
         tx.commit()?;
         Ok(changed)
     }

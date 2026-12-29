@@ -16,7 +16,7 @@ use crate::gacha::{
 use crate::injector::{InjectionSession, InjectionStatus, UnlockerOptions};
 use crate::launcher::automation::{AutomationConfig, AutomationOutcome};
 use crate::launcher::LaunchConfig;
-use crate::models::GachaItem;
+use crate::models::{GachaItem, QUERY_TYPES};
 use crate::storage::Database;
 
 #[derive(Debug)]
@@ -467,7 +467,7 @@ impl TaskBridge {
                 &query,
                 only_type,
                 lazy,
-                &move |t| db_for_known.newest_id_for_type(None, t).ok().flatten(),
+                &move |uid, t| db_for_known.newest_id_for_type(Some(uid), t).ok().flatten(),
                 &flag,
                 &mut |p| {
                     let _ = tx.send(TaskEvent::FetchProgress(p));
@@ -479,8 +479,9 @@ impl TaskBridge {
         let final_res = match result {
             Ok(items) => {
                 let n = items.len();
-                match db.upsert_items(&items) {
-                    Ok(_) => {
+                let cancelled = flag.load(Ordering::Relaxed);
+                match Self::persist_fetched_items(&db, &items, only_type, lazy, cancelled) {
+                    Ok(()) => {
                         let uid_filter = items.first().map(|i| i.uid.clone());
                         let loaded = db.load_items(uid_filter.as_deref()).unwrap_or(items);
                         Ok((n, loaded))
@@ -492,6 +493,25 @@ impl TaskBridge {
         };
         let _ = tx.send(TaskEvent::FetchDone(final_res));
         waker.wake();
+    }
+
+    /// 全量重新拉取成功结束时用服务端结果替换所选卡池的本地记录；
+    /// 增量更新或中途取消（结果可能不完整）时只 UPSERT，避免误删本地历史。
+    fn persist_fetched_items(
+        db: &Database,
+        items: &[GachaItem],
+        only_type: Option<u32>,
+        lazy: bool,
+        cancelled: bool,
+    ) -> AppResult<()> {
+        if lazy || cancelled {
+            db.upsert_items(items).map(|_| ())
+        } else {
+            let types: Vec<u32> = only_type
+                .map(|t| vec![t])
+                .unwrap_or_else(|| QUERY_TYPES.to_vec());
+            db.replace_fetched_items(&types, items).map(|_| ())
+        }
     }
 
     pub fn start_fetch(
@@ -1469,5 +1489,47 @@ mod task_registry_tests {
         let other = bridge.register_test_task("不可取消任务", false);
         assert!(!bridge.cancel_task(other));
         bridge.remove_test_task(other);
+    }
+
+    fn test_gacha_item(id: i64, query_type: u32) -> GachaItem {
+        GachaItem {
+            id,
+            uid: "123456789".into(),
+            gacha_type: query_type,
+            query_type,
+            item_id: 0,
+            name: "冷刃".into(),
+            item_type: "武器".into(),
+            quality: crate::models::Quality::Three,
+            time: chrono::DateTime::parse_from_rfc3339("2026-12-01T10:00:00+08:00").unwrap(),
+            is_up_override: None,
+        }
+    }
+
+    #[test]
+    fn cancelled_full_fetch_does_not_prune_local_history() {
+        let db = Database::in_memory().unwrap();
+        db.upsert_items(&[test_gacha_item(1, 302)]).unwrap();
+
+        // 中途取消导致结果不完整：只 UPSERT，不删除本地旧记录
+        TaskBridge::persist_fetched_items(&db, &[test_gacha_item(2, 302)], Some(302), false, true)
+            .unwrap();
+        assert_eq!(db.load_items(Some("123456789")).unwrap().len(), 2);
+
+        // 增量更新同样不删除旧记录
+        TaskBridge::persist_fetched_items(&db, &[test_gacha_item(3, 302)], Some(302), true, false)
+            .unwrap();
+        assert_eq!(db.load_items(Some("123456789")).unwrap().len(), 3);
+
+        // 未取消的全量拉取才替换该卡池
+        TaskBridge::persist_fetched_items(&db, &[test_gacha_item(4, 302)], Some(302), false, false)
+            .unwrap();
+        let ids: Vec<i64> = db
+            .load_items(Some("123456789"))
+            .unwrap()
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(ids, vec![4]);
     }
 }

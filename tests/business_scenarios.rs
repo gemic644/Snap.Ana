@@ -296,7 +296,14 @@ fn lazy_fetch_stops_at_known_boundary_across_multiple_pages_and_resumes_later() 
             &q,
             Some(301),
             true,
-            &|t| if t == 301 { Some(970) } else { None },
+            &|uid, t| {
+                assert_eq!(uid, "123456789", "lazy 边界查询必须使用记录所属 UID");
+                if t == 301 {
+                    Some(970)
+                } else {
+                    None
+                }
+            },
             &cancel,
             &mut |_| {},
             Some((&format!("{}/gacha", server.base_url), 20)),
@@ -365,7 +372,7 @@ fn full_fetch_and_authkey_expired_abort_preserve_database_integrity() {
         &q,
         None,
         false,
-        &|_| None,
+        &|_, _| None,
         &cancel,
         &mut |_| {},
         Some((&format!("{}/api", server.base_url), 20)),
@@ -386,7 +393,7 @@ fn full_fetch_and_authkey_expired_abort_preserve_database_integrity() {
             &q,
             Some(301),
             false,
-            &|_| None,
+            &|_, _| None,
             &cancel,
             &mut |_| {},
             Some((&format!("{}/api", server.base_url), 20)),
@@ -407,7 +414,7 @@ fn full_fetch_and_authkey_expired_abort_preserve_database_integrity() {
             &q,
             None,
             false,
-            &|_| None,
+            &|_, _| None,
             &cancel,
             &mut |_| {},
             Some((&format!("{}/api", server.base_url), 20)),
@@ -416,6 +423,231 @@ fn full_fetch_and_authkey_expired_abort_preserve_database_integrity() {
     assert!(
         cancelled.is_empty(),
         "pre-cancelled fetch must not issue requests"
+    );
+}
+
+#[test]
+fn full_fetch_replaces_stale_pool_rows_but_keeps_overrides_and_other_data() {
+    use cpui::Waker;
+    use snap_ana::background::{CancelFlag, TaskBridge, TaskEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = std::sync::Arc::new(Database::open(&dir.path().join("gacha.sqlite")).unwrap());
+
+    // 本地混入演示脏数据（100/101）与服务端仍存在的真实记录（1001，已手动标记 UP）
+    let stale = vec![
+        gacha_item(
+            100,
+            "123456789",
+            302,
+            3,
+            "冷刃",
+            11401,
+            "2025-06-03 10:00:00",
+        ),
+        gacha_item(
+            101,
+            "123456789",
+            302,
+            5,
+            "护摩之杖",
+            13501,
+            "2025-07-03 10:00:00",
+        ),
+    ];
+    let kept = gacha_item(1001, "123456789", 302, 5, "银昼", 0, "2026-12-16 22:07:07");
+    db.upsert_items(&stale).unwrap();
+    db.upsert_items(&[kept]).unwrap();
+    db.set_up_override(1001, Some(true)).unwrap();
+    // 其他卡池（301）的旧演示记录与其他 UID 的记录不应被 302 的全量拉取波及
+    let stale_301 = gacha_item(
+        102,
+        "123456789",
+        301,
+        3,
+        "冷刃",
+        11401,
+        "2025-06-02 10:00:00",
+    );
+    let other_uid = gacha_item(
+        200,
+        "999999999",
+        302,
+        3,
+        "冷刃",
+        11401,
+        "2025-06-03 10:00:00",
+    );
+    db.upsert_items(&[stale_301, other_uid]).unwrap();
+
+    // 服务端 302 只返回 1002、1001、1000
+    let server = MockHttpServer::start(|req| {
+        let gtype: u32 = req.query_param("gacha_type").unwrap().parse().unwrap();
+        assert_eq!(gtype, 302);
+        let list: Vec<_> = [1002i64, 1001, 1000]
+            .iter()
+            .map(|id| {
+                json!({
+                    "id": id.to_string(), "uid": "123456789", "gacha_type": "302",
+                    "item_id": "0", "name": "银昼", "item_type": "武器",
+                    "rank_type": "5", "time": "2026-12-16 22:07:07"
+                })
+            })
+            .collect();
+        MockResponse::json(&json!({
+            "retcode": 0, "message": "OK",
+            "data": { "list": list, "region": "cn_gf01" }
+        }))
+    });
+
+    let q = GachaQuery {
+        endpoint: format!("{}/gacha", server.base_url),
+        ..GachaQuery::parse("authkey=k").unwrap()
+    };
+    let bridge = TaskBridge::new();
+    bridge.start_fetch(
+        Waker::new(|| {}),
+        q,
+        Some(302),
+        false,
+        std::sync::Arc::clone(&db),
+        CancelFlag::default(),
+    );
+    let mut done = None;
+    let finished = common::wait_until(std::time::Duration::from_secs(10), || {
+        for ev in bridge.drain() {
+            if let TaskEvent::FetchDone(res) = ev {
+                done = Some(res);
+            }
+        }
+        done.is_some()
+    });
+    assert!(finished, "全量拉取应在超时前完成");
+    let (fetched, _) = done.unwrap().expect("全量拉取应成功");
+    assert_eq!(fetched, 3);
+
+    let loaded = db.load_items(Some("123456789")).unwrap();
+    let ids_302: Vec<i64> = loaded
+        .iter()
+        .filter(|it| it.query_type == 302)
+        .map(|it| it.id)
+        .collect();
+    assert_eq!(
+        ids_302,
+        vec![1000, 1001, 1002],
+        "全量拉取应删除服务端不再返回的旧记录"
+    );
+    assert_eq!(
+        loaded
+            .iter()
+            .find(|it| it.id == 1001)
+            .unwrap()
+            .is_up_override,
+        Some(true),
+        "全量拉取不应丢失已有记录的手动 UP 纠正"
+    );
+    assert!(
+        loaded.iter().any(|it| it.id == 102),
+        "未参与本次拉取的 301 池旧记录应保持不变"
+    );
+    assert_eq!(
+        db.load_items(Some("999999999"))
+            .unwrap()
+            .iter()
+            .map(|it| it.id)
+            .collect::<Vec<_>>(),
+        vec![200],
+        "其他 UID 的记录不应受影响"
+    );
+}
+
+#[test]
+fn lazy_fetch_scopes_known_boundary_to_fetched_uid() {
+    use cpui::Waker;
+    use snap_ana::background::{CancelFlag, TaskBridge, TaskEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = std::sync::Arc::new(Database::open(&dir.path().join("gacha.sqlite")).unwrap());
+    db.upsert_items(&[gacha_item(
+        970,
+        "123456789",
+        301,
+        3,
+        "冷刃",
+        11401,
+        "2026-12-10 12:00:00",
+    )])
+    .unwrap();
+    // 另一个 UID 的本地最新 ID 更大；增量边界必须按当前记录 UID 计算，否则会一条都拉不到
+    db.upsert_items(&[gacha_item(
+        5000,
+        "999999999",
+        301,
+        3,
+        "冷刃",
+        11401,
+        "2026-12-11 12:00:00",
+    )])
+    .unwrap();
+
+    let server = MockHttpServer::start(|req| {
+        let gtype: u32 = req.query_param("gacha_type").unwrap().parse().unwrap();
+        assert_eq!(gtype, 301);
+        let end_id: i64 = req.query_param("end_id").unwrap().parse().unwrap();
+        let mut list = Vec::new();
+        for offset in 0..20i64 {
+            let id = if end_id == 0 {
+                1000 - offset
+            } else {
+                end_id - 1 - offset
+            };
+            if id < 951 {
+                break;
+            }
+            list.push(json!({
+                "id": id.to_string(), "uid": "123456789", "gacha_type": "301",
+                "item_id": "10000046", "name": "胡桃", "item_type": "角色",
+                "rank_type": "5", "time": "2026-12-10 12:00:00", "region": "cn_gf01"
+            }));
+        }
+        MockResponse::json(&json!({
+            "retcode": 0, "message": "OK",
+            "data": { "page": "1", "size": "20", "list": list, "region": "cn_gf01" }
+        }))
+    });
+
+    let q = GachaQuery {
+        endpoint: format!("{}/gacha", server.base_url),
+        ..GachaQuery::parse("authkey=k").unwrap()
+    };
+    let bridge = TaskBridge::new();
+    bridge.start_fetch(
+        Waker::new(|| {}),
+        q,
+        Some(301),
+        true,
+        std::sync::Arc::clone(&db),
+        CancelFlag::default(),
+    );
+    let mut done = None;
+    let finished = common::wait_until(std::time::Duration::from_secs(10), || {
+        for ev in bridge.drain() {
+            if let TaskEvent::FetchDone(res) = ev {
+                done = Some(res);
+            }
+        }
+        done.is_some()
+    });
+    assert!(finished, "增量拉取应在超时前完成");
+    let (fetched, _) = done.unwrap().expect("增量拉取应成功");
+    assert_eq!(
+        fetched, 30,
+        "应拉取 1000..971 共 30 条，而不是被其他 UID 的 5000 截断为 0 条"
+    );
+    assert_eq!(
+        server.snapshot_requests().len(),
+        2,
+        "应翻 2 页后停在本地已知边界"
     );
 }
 
