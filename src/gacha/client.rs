@@ -592,12 +592,13 @@ impl GachaLogClient {
 
     /// 抓取指定类型或全部 5 类祈愿，调用 `should_stop` 可中途取消。
     /// `lazy = true` 时遇到本地已有记录即停止该卡池抓取；`false` 时全量翻页（配合数据库 UPSERT 不会重复）。
+    /// `known_newest_id(uid, query_type)` 按记录所属 UID 返回本地最新记录 ID，避免多账号时被其他 UID 的更大 ID 截断。
     pub fn fetch_all(
         &self,
         query: &GachaQuery,
         only_type: Option<u32>,
         lazy: bool,
-        known_newest_id: &dyn Fn(u32) -> Option<i64>,
+        known_newest_id: &dyn Fn(&str, u32) -> Option<i64>,
         should_cancel: &Arc<AtomicBool>,
         on_progress: &mut dyn FnMut(FetchProgress),
     ) -> AppResult<Vec<GachaItem>> {
@@ -619,7 +620,7 @@ impl GachaLogClient {
         query: &GachaQuery,
         only_type: Option<u32>,
         lazy: bool,
-        known_newest_id: &dyn Fn(u32) -> Option<i64>,
+        known_newest_id: &dyn Fn(&str, u32) -> Option<i64>,
         should_cancel: &Arc<AtomicBool>,
         on_progress: &mut dyn FnMut(FetchProgress),
         base_url_override: Option<(&str, usize)>,
@@ -639,7 +640,8 @@ impl GachaLogClient {
             progress.current_type_label = crate::models::GachaType::from_code(qtype)
                 .map(|t| t.label().to_string())
                 .unwrap_or_else(|| qtype.to_string());
-            let db_end = known_newest_id(qtype).unwrap_or(0);
+            // 记录所属 UID 只能从服务端返回中得知，首条记录到达时再查该 UID 的本地最新 ID
+            let mut db_end: Option<i64> = None;
             let mut end_id: i64 = 0;
 
             loop {
@@ -658,9 +660,13 @@ impl GachaLogClient {
                 let mut hit_known = false;
 
                 for item in page {
-                    if lazy && item.id <= db_end {
-                        hit_known = true;
-                        break;
+                    if lazy {
+                        let known_end = *db_end
+                            .get_or_insert_with(|| known_newest_id(&item.uid, qtype).unwrap_or(0));
+                        if item.id <= known_end {
+                            hit_known = true;
+                            break;
+                        }
                     }
                     end_id = item.id;
                     collected.push(item);

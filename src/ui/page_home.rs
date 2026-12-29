@@ -1649,25 +1649,6 @@ pub fn fmt_f1(v: f64) -> String {
 }
 
 impl HutaoApp {
-    pub fn load_demo_gacha(&mut self, ui: &mut Ui<'_>) {
-        let uid = if self.settings.uid_input.trim().is_empty() {
-            "123456789".to_string()
-        } else {
-            self.settings.uid_input.trim().to_string()
-        };
-        let items = crate::demo::sample_gacha_items(&uid);
-        match self.db.upsert_items(&items) {
-            Ok(_) => {
-                self.uid_filter = Some(uid);
-                self.reload_archives_and_items();
-                ui.toast("已载入演示祈愿数据").success();
-            }
-            Err(e) => {
-                ui.toast("载入失败").description(e.to_string()).danger();
-            }
-        }
-    }
-
     pub fn load_demo_note(&mut self, ui: &mut Ui<'_>) {
         let uid = if self.settings.uid_input.trim().is_empty() {
             "123456789".to_string()

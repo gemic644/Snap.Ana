@@ -5,7 +5,7 @@ use rand::{Rng, SeedableRng};
 use crate::dailynote::{DailyNote, ExpeditionInfo, TransformerInfo};
 use crate::models::{GachaItem, Quality};
 
-/// 生成确定种子的演示祈愿记录（仅写入用户主动点击“载入演示数据”时），方便无游戏环境下体验和验证统计界面。
+/// 生成确定种子的演示祈愿记录，仅供 `--demo` / `--shots` 临时数据库与测试使用，不得写入真实用户祈愿库。
 pub fn sample_gacha_items(uid: &str) -> Vec<GachaItem> {
     let tz = FixedOffset::east_opt(8 * 3600).unwrap();
     let base = tz.with_ymd_and_hms(2025, 6, 1, 10, 0, 0).single().unwrap();
