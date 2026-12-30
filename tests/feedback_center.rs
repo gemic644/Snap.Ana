@@ -192,10 +192,12 @@ fn feature_guide_navigates_to_unlocker_and_hard_challenge() {
                     if !(60.0..1160.0).contains(&sy) {
                         continue;
                     }
-                    h.click_at((sx - 10.0, sy));
+                    h.click_at((sx, sy));
                     h.advance(Duration::from_millis(200));
-                    clicked = true;
-                    break;
+                    if h.app.page == expected_page {
+                        clicked = true;
+                        break;
+                    }
                 }
             }
             let need_up = pt.is_some_and(|(_, y)| y < 60.0);
