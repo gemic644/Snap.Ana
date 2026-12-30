@@ -6,9 +6,9 @@ use std::sync::Arc;
 use cpui::{Context, Offscreen};
 use snap_ana::config::AppSettings;
 use snap_ana::storage::Database;
-use snap_ana::ui::{GachaTab, HutaoApp, Page};
+use snap_ana::ui::{GachaTab, Page, SnapAnaApp};
 
-fn populate_demo(app: &mut HutaoApp) {
+fn populate_demo(app: &mut SnapAnaApp) {
     let items = snap_ana::demo::sample_gacha_items("123456789");
     app.db.upsert_items(&items).unwrap();
     app.uid_filter = Some("123456789".into());
@@ -53,7 +53,7 @@ fn populate_demo(app: &mut HutaoApp) {
     app.community_rates = snap_ana::community::demo_rates();
 }
 
-fn set_launch_path(app: &mut HutaoApp) {
+fn set_launch_path(app: &mut SnapAnaApp) {
     app.settings.launch.game_exe_path =
         "D:\\Games\\Genshin Impact\\Genshin Impact Game\\YuanShen.exe".into();
 }
@@ -64,7 +64,7 @@ fn all_13_pages_render_in_empty_and_populated_states() {
     std::env::set_var("SNAP_HUTAO_DATA_DIR", data_dir.path());
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(&dir.path().join("ui.sqlite")).unwrap());
-    let mut app = HutaoApp::new(db, AppSettings::default());
+    let mut app = SnapAnaApp::new(db, AppSettings::default());
     app.settings.auto_check_update = false;
     app.offline_mode = true;
     set_launch_path(&mut app);

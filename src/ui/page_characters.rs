@@ -6,7 +6,7 @@
 
 use cpui::{Color, IconName, Sizing, Style, Ui};
 
-use super::{scroll_gutter, HutaoApp};
+use super::{scroll_gutter, SnapAnaApp};
 use crate::reliquary_score::{score_rank, score_with_weights, ReliquaryScoreConfig};
 
 fn active_score_config(preset: usize) -> ReliquaryScoreConfig {
@@ -50,7 +50,7 @@ fn stars(n: u32) -> String {
     "★".repeat(n as usize)
 }
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn render_characters(&mut self, ui: &mut Ui<'_>) {
         let mut fetch_clicked = false;
         let mut demo_clicked = false;

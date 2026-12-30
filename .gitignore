@@ -34,3 +34,10 @@ Snap.Hutao.Remastered-Archive-main/
 
 # cargo-packager build outputs
 /dist/
+
+# Standalone plugin example build artifacts
+/examples/plugins/hello/target/
+/examples/plugins/hello/dist/
+/examples/plugins/hello/Cargo.lock
+/sdk/rust/target/
+/sdk/rust/Cargo.lock

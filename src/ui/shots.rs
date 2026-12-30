@@ -4,10 +4,10 @@ use std::path::Path;
 
 use cpui::{Appearance, Context, Offscreen, Theme};
 
-use super::{HutaoApp, Page};
+use super::{Page, SnapAnaApp};
 
 pub fn render_screenshots(
-    app: &mut HutaoApp,
+    app: &mut SnapAnaApp,
     out_dir: &Path,
     dark: bool,
 ) -> Result<Vec<std::path::PathBuf>, String> {

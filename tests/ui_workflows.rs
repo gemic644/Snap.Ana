@@ -1,7 +1,7 @@
 //! 真实用户工作流 UI 交互测试（基于 `cpui-test` 辅助功能树 + 真实鼠标/键盘事件 + 模拟文件对话框结果）：
 //! 模拟玩家在实际界面上的完整操作链路，并断言内存状态、SQLite 持久化与导出文件内容。
 //!
-//! 说明：`HutaoApp::ui` 每帧调用 `ui.set_themes(...)` 会保留主题动画时长，因此对话框与弹出菜单有淡入过程；
+//! 说明：`SnapAnaApp::ui` 每帧调用 `ui.set_themes(...)` 会保留主题动画时长，因此对话框与弹出菜单有淡入过程；
 //! 测试中在交互后使用 `advance(400ms)` 推进虚拟时钟完成动画（确定性高，不依赖真实 sleep）。
 
 mod common;
@@ -17,7 +17,7 @@ use snap_ana::config::AppSettings;
 use snap_ana::interchange::export_uiaf;
 use snap_ana::models::{GachaItem, Quality};
 use snap_ana::storage::Database;
-use snap_ana::ui::{HutaoApp, Page};
+use snap_ana::ui::{Page, SnapAnaApp};
 
 fn isolate_data_dir() {
     static INIT: std::sync::Once = std::sync::Once::new();
@@ -49,14 +49,14 @@ fn sample_pull(id: i64, uid: &str) -> GachaItem {
 }
 
 struct TestApp {
-    h: Harness<HutaoApp>,
+    h: Harness<SnapAnaApp>,
 }
 
 impl TestApp {
     fn new(db: Arc<Database>, mut settings: AppSettings) -> Self {
         isolate_data_dir();
         settings.auto_check_update = false;
-        let mut app = HutaoApp::new(db, settings);
+        let mut app = SnapAnaApp::new(db, settings);
         app.offline_mode = true;
         app.note_loading = false;
         app.update_checking = false;

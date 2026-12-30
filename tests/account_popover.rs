@@ -14,7 +14,7 @@ use snap_ana::background::TaskEvent;
 use snap_ana::config::AppSettings;
 use snap_ana::hoyolab::GameRole;
 use snap_ana::storage::Database;
-use snap_ana::ui::HutaoApp;
+use snap_ana::ui::SnapAnaApp;
 
 const CN_COOKIE: &str =
     "cookie_token_v2=v2_ct_a; account_id_v2=10001; account_mid_v2=mid-a; stoken=st-a; stuid=10001";
@@ -72,7 +72,7 @@ fn two_account_settings() -> AppSettings {
     }
 }
 
-fn make_harness(settings: AppSettings) -> Harness<HutaoApp> {
+fn make_harness(settings: AppSettings) -> Harness<SnapAnaApp> {
     // 隔离 SNAP_HUTAO_DATA_DIR，防止测试触发 save_settings 写入真实用户 AppData
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
@@ -85,7 +85,7 @@ fn make_harness(settings: AppSettings) -> Harness<HutaoApp> {
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(&dir.path().join("ui.sqlite")).unwrap());
     std::mem::forget(dir);
-    let mut app = HutaoApp::new(db, settings);
+    let mut app = SnapAnaApp::new(db, settings);
     // 全程离线：所有后台结果都由测试直接注入事件，不访问外网
     app.offline_mode = true;
     let mut h = Harness::with(Setup::new().size(1360.0, 860.0), app);
@@ -95,7 +95,7 @@ fn make_harness(settings: AppSettings) -> Harness<HutaoApp> {
 
 /// 与真实入口一致：点击左下角用户卡片打开账号弹出层。
 /// 卡片在展开的侧栏（206px）内、位于「设置」入口之上，导航项是链接，所以侧栏内最靠下的文本就是卡片的副标题。
-fn open_popover(h: &mut Harness<HutaoApp>) {
+fn open_popover(h: &mut Harness<SnapAnaApp>) {
     let card = h
         .all(Role::Label)
         .into_iter()
@@ -112,13 +112,13 @@ fn open_popover(h: &mut Harness<HutaoApp>) {
 }
 
 /// 是否有名为 `name` 的文本（同名文本可能同时出现在侧栏与弹出层，不能用 `find`）。
-fn has_label(h: &Harness<HutaoApp>, name: &str) -> bool {
+fn has_label(h: &Harness<SnapAnaApp>, name: &str) -> bool {
     h.all(Role::Label)
         .into_iter()
         .any(|el| el.name() == Some(name))
 }
 
-fn toast_texts(h: &Harness<HutaoApp>) -> Vec<(String, String)> {
+fn toast_texts(h: &Harness<SnapAnaApp>) -> Vec<(String, String)> {
     h.all(Role::Status)
         .into_iter()
         .map(|s| {

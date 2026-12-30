@@ -19,10 +19,10 @@ use snap_ana::launcher::{
     build_arguments, convert_game_channel, read_local_game_info, LaunchSchemeKind,
 };
 use snap_ana::storage::Database;
-use snap_ana::ui::{HutaoApp, Page};
+use snap_ana::ui::{Page, SnapAnaApp};
 
 struct LaunchHarness {
-    h: Harness<HutaoApp>,
+    h: Harness<SnapAnaApp>,
 }
 
 fn isolate_data_dir() {
@@ -46,7 +46,7 @@ impl LaunchHarness {
     fn with_db(db: Arc<Database>, mut settings: AppSettings) -> Self {
         isolate_data_dir();
         settings.auto_check_update = false;
-        let mut app = HutaoApp::new(db, settings);
+        let mut app = SnapAnaApp::new(db, settings);
         app.offline_mode = true;
         app.note_loading = false;
         app.update_checking = false;
@@ -389,7 +389,7 @@ fn custom_launch_co_start_and_delayed_entries_persist() {
     let db_path: PathBuf = dir.path().join("ui.sqlite");
     {
         let db = Arc::new(Database::open(&db_path).unwrap());
-        let mut app = HutaoApp::new(db, AppSettings::default());
+        let mut app = SnapAnaApp::new(db, AppSettings::default());
         app.offline_mode = true;
         let mut h = Harness::with(Setup::new().size(1800.0, 1050.0), app);
         h.advance(Duration::from_millis(300));

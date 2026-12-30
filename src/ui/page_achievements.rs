@@ -11,9 +11,9 @@ use crate::interchange::{
 };
 use crate::metadata::MetadataStore;
 
-use super::{scroll_gutter, HutaoApp};
+use super::{scroll_gutter, SnapAnaApp};
 
-impl HutaoApp {
+impl SnapAnaApp {
     fn reload_achievement_archives(&mut self) {
         self.achievement_archives = self
             .with_db_conn(|conn| list_achievement_archives(conn))

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use cpui::{Color, FileDialog, Font, IconName, Sizing, Ui};
 
 use super::page_home::fmt_f1;
-use super::{scroll_gutter, GachaTab, HutaoApp};
+use super::{scroll_gutter, GachaTab, SnapAnaApp};
 use crate::gacha::GachaQuery;
 use crate::metadata::MetadataStore;
 use crate::models::{GachaItem, Quality, QUERY_TYPES};
@@ -80,7 +80,7 @@ fn toolbar_actions_fit(ui: &mut Ui<'_>) -> bool {
     needed <= available
 }
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn render_gacha(&mut self, ui: &mut Ui<'_>) {
         let mut do_import_dialog = false;
         let mut do_export_dialog = false;

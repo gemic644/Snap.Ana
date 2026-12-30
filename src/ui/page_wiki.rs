@@ -6,7 +6,7 @@ use cpui::{Color, IconName, Sizing, Ui};
 
 use crate::metadata::{element_color_hex, MetadataStore};
 
-use super::{scroll_gutter, HutaoApp};
+use super::{scroll_gutter, SnapAnaApp};
 
 fn birthday_label(mmdd: &str) -> String {
     if mmdd.len() == 4 {
@@ -42,7 +42,7 @@ fn info_tile(ui: &mut Ui<'_>, label: &str, value: &str) {
         });
 }
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn render_wiki(&mut self, ui: &mut Ui<'_>) {
         // 与启动游戏 / 我的角色页一致：内容区统一留出左右与上下外边距
         ui.column()

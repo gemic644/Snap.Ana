@@ -7,7 +7,7 @@
 use cpui::accesskit::Role;
 use cpui::{Align, Color, IconName, IconSource, Response, Side, Ui, Widget};
 
-use super::{assets, page_home, HutaoApp, QrStage};
+use super::{assets, page_home, QrStage, SnapAnaApp};
 use crate::accounts::{account_from_cookie, account_key, is_oversea, Account};
 use crate::hoyolab::GameRole;
 
@@ -89,7 +89,7 @@ impl Widget for Entry {
     }
 }
 
-impl HutaoApp {
+impl SnapAnaApp {
     /// 当前凭据对应的账号。凭据不在账号列表中时（例如旧版本写入的 Cookie）按凭据临时构造，
     /// 保证弹出层与登录状态一致。
     pub(super) fn active_account(&self) -> Option<Account> {

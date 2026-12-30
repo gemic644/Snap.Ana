@@ -12,7 +12,7 @@ use chrono::{Datelike, Local, NaiveDate, Weekday};
 use cpui::{Color, IconName, Sizing, Ui};
 
 use super::assets::{icon_source, material_icon_url, nav_img, quality_icon, remote_image};
-use super::{scroll_gutter, HutaoApp, Page};
+use super::{scroll_gutter, Page, SnapAnaApp};
 use crate::game_record::{ActCalendarData, ActCardPool, ActEntry, ActRewardItem};
 
 /// 原版 `MaterialIds.cs` 的每日轮换表（取每组最高稀有度材料 ID）。
@@ -32,7 +32,7 @@ pub const WED_SAT_MATERIALS: &[u32] = &[
     114060, 114072, 114084, 114096,
 ];
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn render_home(&mut self, ui: &mut Ui<'_>) {
         // 公告（免登录）首次自动拉取
         if !self.offline_mode && !self.home_ann_auto_loaded {
@@ -1648,7 +1648,7 @@ pub fn fmt_f1(v: f64) -> String {
     }
 }
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn load_demo_note(&mut self, ui: &mut Ui<'_>) {
         let uid = if self.settings.uid_input.trim().is_empty() {
             "123456789".to_string()

@@ -9,7 +9,7 @@ use cpui::accesskit::Role;
 use cpui_test::{Harness, Setup};
 use snap_ana::config::AppSettings;
 use snap_ana::storage::Database;
-use snap_ana::ui::{GachaTab, HutaoApp, Page};
+use snap_ana::ui::{GachaTab, Page, SnapAnaApp};
 
 #[path = "common/mod.rs"]
 mod avatar_mock;
@@ -25,7 +25,7 @@ fn isolate_data_dir() {
 }
 
 /// 直接向数据库写入演示祈愿数据（祈愿页已不再提供「演示数据」入口）。
-fn seed_demo_data(h: &mut Harness<HutaoApp>) {
+fn seed_demo_data(h: &mut Harness<SnapAnaApp>) {
     let items = snap_ana::demo::sample_gacha_items("123456789");
     h.app.db.upsert_items(&items).unwrap();
     h.app.uid_filter = Some("123456789".into());
@@ -33,11 +33,11 @@ fn seed_demo_data(h: &mut Harness<HutaoApp>) {
     h.settle();
 }
 
-fn make_harness(empty_db: bool) -> Harness<HutaoApp> {
+fn make_harness(empty_db: bool) -> Harness<SnapAnaApp> {
     make_harness_sized(empty_db, 1360.0, 860.0)
 }
 
-fn make_harness_sized(empty_db: bool, width: f32, height: f32) -> Harness<HutaoApp> {
+fn make_harness_sized(empty_db: bool, width: f32, height: f32) -> Harness<SnapAnaApp> {
     isolate_data_dir();
     let dir = tempfile::tempdir().unwrap();
     // 使用持久化路径由 app 自己持有 Database 连接，tempdir 在测试函数生命周期内销毁前句柄已释放
@@ -46,7 +46,7 @@ fn make_harness_sized(empty_db: bool, width: f32, height: f32) -> Harness<HutaoA
     let mut settings = AppSettings::default();
     settings.auto_check_update = false;
     settings.uid_input = "123456789".into();
-    let mut app = HutaoApp::new(db, settings);
+    let mut app = SnapAnaApp::new(db, settings);
     app.offline_mode = true;
     let mut h = Harness::with(Setup::new().size(width, height), app);
     h.settle();
@@ -316,14 +316,14 @@ fn avatar_click_opens_account_popover_with_login_entries() {
 
 #[test]
 fn sidebar_user_card_shows_profile_only_when_logged_in_or_offline_demo() {
-    fn sidebar_has_label(h: &Harness<HutaoApp>, label: &str) -> bool {
+    fn sidebar_has_label(h: &Harness<SnapAnaApp>, label: &str) -> bool {
         // 限定在左侧展开导航栏宽度（206px）内，避免命中主页卡片上的同名文本
         h.all(Role::Label)
             .into_iter()
             .any(|el| el.rect().x < 206.0 && el.name() == Some(label))
     }
 
-    fn avatar_has_brand_bg(h: &Harness<HutaoApp>, center: (f32, f32)) -> bool {
+    fn avatar_has_brand_bg(h: &Harness<SnapAnaApp>, center: (f32, f32)) -> bool {
         // 品牌圆底为 0xdab79b（CPUI Snapshot 像素为 0x00RRGGBB）
         let snap = h.snapshot();
         let w = snap.width as i32;
@@ -436,7 +436,7 @@ fn logged_in_sidebar_shows_miyoushe_avatar_not_brand_icon() {
         out
     }
 
-    fn avatar_center_pixel(h: &Harness<HutaoApp>) -> u32 {
+    fn avatar_center_pixel(h: &Harness<SnapAnaApp>) -> u32 {
         let nick = h
             .all(Role::Label)
             .into_iter()
@@ -596,7 +596,7 @@ fn gacha_overview_stat_mode_switches_per_banner() {
     h.settle();
 
     // 三个卡池卡片各自有「比例」按钮，按 x 坐标从左到右对应 301 / 302 / 200
-    let ratio_buttons = |h: &Harness<HutaoApp>| -> Vec<(f32, f32)> {
+    let ratio_buttons = |h: &Harness<SnapAnaApp>| -> Vec<(f32, f32)> {
         let mut v: Vec<(f32, f32)> = h
             .all(Role::Button)
             .iter()

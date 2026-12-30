@@ -36,7 +36,7 @@ Snap.Ana 以《原神》角色「安娜丝塔夏」（Anastasya，称号「霜�
 | **祈愿记录 (UIGF)** | 在线抓取（URL / 游戏 `webCaches` 自动提取，懒更新/全量/限速/取消）、7 卡池合并统计（含千星奇域）、软保底概率预测、双击行修改 UP/歪 并落库；UIGF v2/v3/v4 导入、UIGF v4.0 / CSV 导出（时区无损往返） | 米哈游 `getGachaLog` API + SQLite |
 | **游戏启动** | 完整 Unity 参数（全屏/无边框/独占全屏/分辨率/显示器/`-platform_type`）、分辨率预设、**多配置启动预设存档切换**、**本地游戏时长统计**、**游戏目录只读属性一键清理**、**版本卡（本地 / 最新版本、刷新版本、修复游戏、更新游戏、预下载）**、唤起官方启动器、**自动化任务**（游戏启动后拉起 BetterGI，可手动指定路径或走 `bettergi://` 协议） | Unity 启动参数 + 本地 SQLite + 启动器 `getGameBranches` 接口 |
 | **游戏注入解锁 (Unlocker)** | **解锁帧率**（含切后台自动降帧省电）、**自定义视野 FOV**、**去雾**、抗透视、潜水去马赛克、除草、快速进队、隐藏任务横幅、禁用镜头移动、隐藏伤害数字、强制触屏 UI、手柄键鼠热切换、合成台重定向、冒险之证重定向（快速凯瑟琳）、弱地图检查、游戏时钟加速、对话快速跳过、显示派蒙/旧版派蒙菜单、自定义合成台热键、调试控制台等 **30+ 开关** | `UnlockerIsland.dll`（MinHook Hook + 特征码自动扫偏移）+ 命名共享内存 `4F3E8543-40F7-4808-82DC-21E48A6037A7` 每 500ms 下发配置 |
-| **原生插件** | 扫描本地插件目录（`manifest.json` / `plugin.toml` + `.dll`）、启用/停用持久化、按原生 C ABI 加载动态库并调用 `info` / `invoke` | Rust 原生动态库插件 ABI |
+| **原生插件** | 本地插件自动加载运行、启停/重启持久化与生命周期回调（`init`/`start`/`stop`/`configure`）、声明式命令按钮与设置表单、宿主 API（Toast/状态/日志/私有 KV 存储/上下文/打开链接）、`invoke` 调试台；附 Rust SDK 与示例插件 | C ABI + JSON 协议（`sdk/rust`、`sdk/c`、`docs/PLUGIN_DEVELOPMENT.md`） |
 | **设置与档案** | 深/浅色主题与 6 种强调色实时切换、多 UID 祈愿档案隔离与删除、Cookie 隐私清理、**应用自动更新（cargo-packager + minisign）** | 本地 SQLite + GitHub Releases `latest.json` |
 | **反馈中心** | 常见问题检索与全页面功能导航、客户端信息（OS/CPU/内存/权限/系统代理/区服）与运行日志预览、环境诊断报告导出、**一键提交 GitHub Issue**（预填正文并附全部脱敏日志） | 本地滚动日志（`logs/`）+ GitHub Issues 预填 URL |
 
@@ -164,6 +164,13 @@ python scripts/generate_update_manifest.py --version <版本> --repo gemic644/Sn
 
 修复、更新、预下载由官方启动器执行，本工具不下载或改写游戏文件。
 
+### 原生插件开发与使用（插件管理）
+
+1. 插件是以 `.dll` 形式运行在 Snap.Ana 主程序进程内的原生扩展（与注入到游戏进程的 UnlockerIsland 不同，不直接修改游戏内存）。
+2. 「插件管理」支持「安装插件」（复制整个插件文件夹到数据目录 `plugins/`）、「刷新」、「打开插件目录」；「启用」开关会持久化到 `.states.json`，并在启用或应用启动时**在后台自动加载运行**，停用则调用 `stop` 停止插件业务。
+3. 插件可声明 `contributes.commands`（自动生成命令按钮）和 `contributes.settings`（自动生成开关/下拉/输入框，保存到独立 `config.json` 并触发 `configure`），并在运行中通过宿主 API 弹 Toast、更新状态、写日志、读写插件私有 `kv.json`、读取非敏感应用上下文。
+4. 开发者可直接使用 Rust SDK `sdk/rust`（实现 `Plugin` trait + `export_plugin!` 宏，自带 JSON 编解码与 panic 隔离），或使用纯 C 头文件 `sdk/c/snap_ana_plugin.h`。完整文档见 `docs/PLUGIN_DEVELOPMENT.md`，可编译示例见 `examples/plugins/hello`（运行 `build.ps1` 生成可直接安装的文件夹）。
+
 ### 账号弹出层与米游社扫码登录
 
 点击左下角用户头像弹出**账号弹出层**（对齐原版 `UserView`）：
@@ -200,7 +207,7 @@ python scripts/generate_update_manifest.py --version <版本> --repo gemic644/Sn
 | 深渊 / 剧诗 / 危战 / 札记 | **完整实现** | 米游社 GameRecord 接口（Gen2 签名），解析相关层数/轮次/收入数据；若米哈游风控返回 `1034` 需先在浏览器登录米游社过验证码。 |
 | 图鉴百科 | **完整实现（本地内嵌）** | 角色/武器/圣遗物/材料/怪物抗性数据内嵌自 `theBowja/genshin-db`（MIT），无需额外下载元数据包；版本更新可在源码更新 JSON 后重编译。 |
 | 成就抓取（Yae） | **管道协议兼容，依赖客户端组件** | 已完整实现 `Yae` 命名管道服务端（`YaeAchievementPipe`）与 Protobuf 字段推断。但要让游戏主动向该管道推送数据，仍需游戏进程内运行 `Yae` 抓包模块（`Snap.ContentDelivery` 私有分发仓库目前匿名访问返回 401/404，故未在包内打包闭源 `Yae.dll`）。不使用抓包时，可直接导入第三方 Yae 工具生成的 `UIAF` 文件，功能完全一致。 |
-| 插件系统 | **原生 Rust 插件 + 目录管理** | 插件依赖 .NET 与 WinUI 3 XAML 控件树，无法在纯 Rust 进程中直接加载执行；本版提供原生 Rust 动态库插件 ABI（`info`/`invoke`）与启用管理。 |
+| 插件系统 | **原生 DLL 运行时完整接通 + Rust SDK** | 启用插件在应用启动与开关打开时自动加载运行；支持 `init`/`start`/`stop`/`configure` 生命周期、命令按钮、声明式设置与宿主回调接口（私有 KV、通知、状态、日志、上下文）。模块常驻不卸载，停用通过 `stop` 回收插件后台线程。上游依赖 WinRT/XAML 的插件不能直接加载，需按本 SDK 适配。 |
 | 账号密码登录与 Geetest 自动过码 | **未实现（安全考虑）** | 密码登录与自动验证码需要过米哈游风控加密与 Geetest 挑战；本版提供**扫码登录**与系统浏览器登录指引替代，更安全稳定。 |
 | 手机验证码登录、HoYoLAB 第三方 / 账密登录、旅行工具 | **待实现（入口已保留）** | 均依赖内嵌网页控件（WebView）：登录需在应用内打开网页并通过 JS 桥接回传 token，旅行工具依赖站点脚本与登录态；CPUI 0.4.3 不提供网页控件，已向 CPUI 提交功能请求 [DEEIX-AI/cpui#675](https://github.com/DEEIX-AI/cpui/issues/675)。账号弹出层保留这些入口，点击会提示未实现并指向该请求。 |
 | 游戏包服务器转换（国服↔国际服文件转包） | **未实现** | 涉及数 GB 的 Sophon 资源块差异下载与替换官方启动器 SDK，操作失误易损坏游戏本体，不建议现阶段提供。 |
@@ -227,7 +234,7 @@ src/
 ├── reliquary_score/        # 圣遗物评分算法、权重预设与词条评级
 ├── interchange/            # UIAF v1.1 导入导出与成就档案管理
 ├── yae/                    # Yae 命名管道服务端 + 手写零依赖 Protobuf 解析器 + 成就字段自动推断
-├── plugins/                # 原生动态库插件扫描、启停状态、LoadLibrary/GetProcAddress 加载与调用
+├── plugins/                # 插件清单/目录扫描 + runtime.rs 运行时（自动启停、配置、后台命令、宿主回调）
 ├── community/              # HOMA 公开社区深渊角色使用率统计
 ├── gacha/  uigf/  dailynote/  launcher/  storage/  config/  demo/  background/
 └── ui/                     # 13 个 CPUI 页面 + 账号弹出层 + 网络图标缓存加载 + 离屏截图器
@@ -243,6 +250,11 @@ native/
 ├── prebuilt/               # 编译好的 UnlockerIsland.dll（Release 构建产物也内嵌进 exe）
 ├── metadata-bundle/        # 内嵌元数据 JSON（由 theBowja/genshin-db 精简生成）
 └── test_target/            # 用于端到端注入测试的目标程序与测试桩 DLL 源码
+sdk/
+├── rust/                   # snap-ana-plugin-sdk：Plugin trait、HostClient 封装、export_plugin! 宏
+└── c/snap_ana_plugin.h     # 纯 C/C++ 开发头文件与 ABI 内存契约说明
+examples/plugins/hello/     # 完整示例插件（后台节拍线程 + 命令 + 设置 + 宿主回调）
+docs/PLUGIN_DEVELOPMENT.md  # 插件开发完整指南与接口参考
 ```
 
 ## 测试与验证
@@ -260,6 +272,7 @@ Release 工作流（`.github/workflows/release.yml`）在打包 NSIS 安装器�
 - **核心逻辑与跨工具互导（`tests/core_tests.rs`、`tests/business_scenarios.rs`、`tests/system_and_tools_tests.rs`）**：DS 签名复算、国服/美服/欧服多账号 SQLite 跨时区往返、懒更新翻页在已知边界停止、UIGF v2/v3/v4 与 CSV 互导、UIAF 三种导入模式（贪婪/懒惰/覆盖）与事务原子性回滚、武器与角色 90 级面板白值（如护摩之杖暴伤 `66.2%`、胡桃生命 `15552`）、圣遗物推荐评分与特殊能量角色规则、Cookie 隐私落盘保护（子进程隔离环境变量测试）。
 - **米游社真实接口 DTO 与 API 契约（`tests/business_scenarios.rs`、`tests/hoyolab_api_contract.rs`）**：按官方 C# DTO 字段结构构造深渊、幻想真境剧诗、幽境危战、角色列表/详情/玩家档案、活动日历响应验证解析；本地 HTTP 服务验证请求头 `DS` 独立验签、国服/海外盐差异、签到 Cookie 过滤（不发送 `login_ticket`/`stoken`）、签到幂等与 Geetest 风控提示、公告 HTML 清洗、HOMA 主备域名切换。
 - **协议与原生二进制端到端（`tests/protocol_and_api_e2e.rs`、`tests/injector_e2e.rs`、`tests/updater_e2e.rs`）**：Yae 命名管道真实客户端连接完成 `0xFA/0xFB/0xFD/0xFE/0x04/0x03/0xFF` 协议握手与抓包、取消唤醒与断连清理、损坏/截断 Protobuf 字节安全处理；真实编译并 `LoadLibraryW` 加载插件桩 DLL 调用 `info`/`invoke`/`free` ABI 并验证内存安全与多线程并发；`generate_update_manifest.py` 生成结果与客户端更新器验签全链路契约；真实远程线程注入子进程；minisign 签名安装包验签拒绝篡改。
+- **原生插件运行时与 SDK（`tests/plugin_sdk.rs`、`tests/plugin_runtime_e2e.rs`、`tests/plugin_ui_e2e.rs`）**：验证 Rust SDK 导出宏、内存释放与 panic 隔离；真实编译/加载 C 与 Rust SDK 插件动态库完成 `init`/`start`/`stop`/`configure` 生命周期、宿主回调与 KV 持久化、单文件插件和后台自动启动；并通过 `cpui-test` 点击启用开关和命令按钮验证 UI 到 DLL 运行的完整链路。
 - **UI 交互与完整工作流（`tests/ui_interaction.rs`、`tests/ui_workflows.rs`、`tests/ui_smoke.rs`、`tests/login_dialog.rs`、`tests/account_popover.rs`）**：13 个页面在「空库/演示数据 × 深浅主题」下离屏渲染；账号弹出层的多账号切换、角色切换、复制 / 移除、刷新 Cookie 与切换后旧请求结果作废；`cpui-test` 真实鼠标键盘与文件对话框模拟驱动完整工作流：祈愿导出 → 二次确认清空 → UIGF 导入恢复、设置页按 UID 查看/删除档案、成就存档空名校验/导入模式/导出/删除、启动预设保存/应用/删除与剪贴板复制、真实子进程启动与反馈诊断报告导出。
 
 ## 许可证与致谢

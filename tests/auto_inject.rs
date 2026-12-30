@@ -15,10 +15,10 @@ use snap_ana::config::AppSettings;
 use snap_ana::injector::auto::{decide_auto_inject, filter_game_pids, AutoInjectState};
 use snap_ana::launcher::{LaunchConfig, LaunchSchemeKind};
 use snap_ana::storage::Database;
-use snap_ana::ui::HutaoApp;
+use snap_ana::ui::SnapAnaApp;
 
 struct AutoHarness {
-    h: Harness<HutaoApp>,
+    h: Harness<SnapAnaApp>,
 }
 
 impl AutoHarness {
@@ -28,7 +28,7 @@ impl AutoHarness {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(&dir.path().join("ui.sqlite")).unwrap());
         std::mem::forget(dir);
-        let mut app = HutaoApp::new(db, settings);
+        let mut app = SnapAnaApp::new(db, settings);
         // 安全隔离：在首次帧渲染启动监控线程之前，将候选进程源替换为空列表，
         // 确保 UI 测试即使开启「自动注入」也绝不会扫描到并注入测试机上真实运行的游戏进程。
         *app.bridge.auto_inject_shared().pid_provider.lock().unwrap() = Arc::new(Vec::new);
@@ -453,7 +453,7 @@ fn legacy_settings_json_without_auto_inject_field_defaults_to_off() {
 // 与真实鼠标/键盘事件驱动，验证用户可见行为而非直接改内部字段。
 // ============================================================================
 
-fn switch_on(h: &Harness<HutaoApp>, label: &str) -> bool {
+fn switch_on(h: &Harness<SnapAnaApp>, label: &str) -> bool {
     use cpui::accesskit::Toggled;
     h.find(Role::Switch, label)
         .unwrap_or_else(|| panic!("无障碍树中应存在开关 {label}"))
@@ -462,7 +462,7 @@ fn switch_on(h: &Harness<HutaoApp>, label: &str) -> bool {
         == Some(Toggled::True)
 }
 
-fn scroll_to_auto_switch(h: &mut Harness<HutaoApp>) {
+fn scroll_to_auto_switch(h: &mut Harness<SnapAnaApp>) {
     for _ in 0..15 {
         h.scroll_at((900.0, 600.0), 0.0, 500.0);
         h.advance(Duration::from_millis(200));
@@ -560,7 +560,7 @@ fn cpui_auto_inject_setting_survives_navigation_tabs_and_app_restart() {
 
     let mut settings = AppSettings::default();
     settings.auto_check_update = false;
-    let mut app = HutaoApp::new(db, settings);
+    let mut app = SnapAnaApp::new(db, settings);
     *app.bridge.auto_inject_shared().pid_provider.lock().unwrap() = Arc::new(Vec::new);
     app.offline_mode = true;
     app.note_loading = false;
@@ -578,12 +578,12 @@ fn cpui_auto_inject_setting_survives_navigation_tabs_and_app_restart() {
     assert!(switch_on(&h, "游戏启动时自动注入"));
     drop(h);
 
-    // 1. 模拟重新打开软件：用同一个 SQLite 文件新建 HutaoApp 与 Harness
+    // 1. 模拟重新打开软件：用同一个 SQLite 文件新建 SnapAnaApp 与 Harness
     let reopened_db = Arc::new(Database::open(&db_path).unwrap());
     let reopened_settings = AppSettings::load(&reopened_db);
     assert!(reopened_settings.unlocker.auto_inject_on_game_start);
 
-    let mut app2 = HutaoApp::new(reopened_db, reopened_settings);
+    let mut app2 = SnapAnaApp::new(reopened_db, reopened_settings);
     *app2
         .bridge
         .auto_inject_shared()

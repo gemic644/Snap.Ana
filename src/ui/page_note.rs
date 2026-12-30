@@ -1,10 +1,10 @@
 use cpui::{Color, IconName, Ui};
 
 use super::page_home::kv_row;
-use super::{resin_color, scroll_gutter, HutaoApp};
+use super::{resin_color, scroll_gutter, SnapAnaApp};
 use crate::dailynote::{format_duration, DailyNote};
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn render_note(&mut self, ui: &mut Ui<'_>) {
         let mut refresh_clicked = false;
         let mut add_clicked = false;

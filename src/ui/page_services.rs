@@ -2,9 +2,9 @@
 
 use cpui::{Color, IconName, TableColumn, Ui};
 
-use super::{scroll_gutter, HutaoApp};
+use super::{scroll_gutter, SnapAnaApp};
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn render_services(&mut self, ui: &mut Ui<'_>) {
         ui.column().w_fill().h_fill().p(20).gap(14).children(|ui| {
             ui.tabs(

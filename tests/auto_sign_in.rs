@@ -7,7 +7,7 @@ use cpui::accesskit::{Role, Toggled};
 use cpui_test::{Harness, Setup};
 use snap_ana::config::AppSettings;
 use snap_ana::storage::Database;
-use snap_ana::ui::{HutaoApp, Page};
+use snap_ana::ui::{Page, SnapAnaApp};
 
 fn isolate_data_dir() {
     static INIT: std::sync::Once = std::sync::Once::new();
@@ -19,13 +19,13 @@ fn isolate_data_dir() {
     });
 }
 
-fn make_harness() -> (Harness<HutaoApp>, tempfile::TempDir) {
+fn make_harness() -> (Harness<SnapAnaApp>, tempfile::TempDir) {
     isolate_data_dir();
     let db_dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(&db_dir.path().join("ui.sqlite")).unwrap());
     let mut settings = AppSettings::default();
     settings.auto_check_update = false;
-    let mut app = HutaoApp::new(db, settings);
+    let mut app = SnapAnaApp::new(db, settings);
     app.offline_mode = true;
     app.page = Page::Services;
     app.services_tab = 0;
@@ -34,7 +34,7 @@ fn make_harness() -> (Harness<HutaoApp>, tempfile::TempDir) {
     (h, db_dir)
 }
 
-fn switch_toggled(h: &Harness<HutaoApp>, label: &str) -> bool {
+fn switch_toggled(h: &Harness<SnapAnaApp>, label: &str) -> bool {
     h.find(Role::Switch, label)
         .unwrap_or_else(|| panic!("无障碍树中应存在开关 {label}"))
         .node
