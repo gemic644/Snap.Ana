@@ -13,9 +13,9 @@ use snap_ana::background::TaskEvent;
 use snap_ana::config::AppSettings;
 use snap_ana::qrcode_login::{QrAccount, QrPollResult, QrSession, QrStatus};
 use snap_ana::storage::Database;
-use snap_ana::ui::{HutaoApp, QrStage};
+use snap_ana::ui::{QrStage, SnapAnaApp};
 
-fn make_harness(size: (f32, f32)) -> Harness<HutaoApp> {
+fn make_harness(size: (f32, f32)) -> Harness<SnapAnaApp> {
     // 隔离 SNAP_HUTAO_DATA_DIR，防止测试触发 save_settings 写入真实用户 AppData
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
@@ -31,7 +31,7 @@ fn make_harness(size: (f32, f32)) -> Harness<HutaoApp> {
     settings.uid_input = "123456789".into();
     settings.cookie = "cookie_token_v2=initial-cookie; account_id_v2=1".into();
     settings.remember_cookie = false;
-    let mut app = HutaoApp::new(db, settings);
+    let mut app = SnapAnaApp::new(db, settings);
     // 必须在首帧渲染前开启离线模式，否则首帧会发起真实 HTTP 请求并卡住 loading spinner
     app.offline_mode = true;
     // 预设二维码已就绪，避免手动开启扫码时请求米游社服务器
@@ -81,7 +81,7 @@ fn dummy_session() -> QrSession {
 }
 
 /// 左下角用户卡片的中心点（按侧栏内的副标题定位）。
-fn sidebar_card_center(h: &Harness<HutaoApp>) -> (f32, f32) {
+fn sidebar_card_center(h: &Harness<SnapAnaApp>) -> (f32, f32) {
     h.all(Role::Label)
         .into_iter()
         .filter(|el| el.rect().x < 206.0)
@@ -98,7 +98,7 @@ fn sidebar_card_center(h: &Harness<HutaoApp>) -> (f32, f32) {
 
 /// 与真实入口一致：点击左下角头像打开账号弹出层，再点「米游社 → 扫码登录」打开对话框。
 /// 扫码会话已预设（见 `make_harness`），因此点击不会请求米游社服务器。
-fn open_dialog(h: &mut Harness<HutaoApp>) {
+fn open_dialog(h: &mut Harness<SnapAnaApp>) {
     h.click_at(sidebar_card_center(h));
     h.settle();
     assert!(
@@ -481,7 +481,7 @@ fn login_dialog_panel_is_opaque_from_first_frame_without_popup_fade() {
     settings.auto_check_update = false;
     settings.uid_input = "123456789".into();
     settings.cookie = "cookie_token_v2=initial".into();
-    let mut app = HutaoApp::new(db, settings);
+    let mut app = SnapAnaApp::new(db, settings);
     app.offline_mode = true;
     app.home_ann_auto_loaded = true;
     app.startup_update_checked = true;
@@ -502,7 +502,7 @@ fn login_dialog_panel_is_opaque_from_first_frame_without_popup_fade() {
 
     let r = h.get(Role::Dialog, "米游社登录").rect();
     // 取面板内空白标题区附近的像素点（避开文本笔画），比较第 1 帧和后续帧
-    let sample = |h: &Harness<HutaoApp>| -> Vec<u32> {
+    let sample = |h: &Harness<SnapAnaApp>| -> Vec<u32> {
         let snap = h.snapshot();
         let w = snap.width as usize;
         let mut out = Vec::new();

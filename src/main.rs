@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use snap_ana::config::AppSettings;
 use snap_ana::storage::Database;
-use snap_ana::ui::{self, HutaoApp};
+use snap_ana::ui::{self, SnapAnaApp};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -31,15 +31,15 @@ fn main() {
             settings.uid_input = "123456789".to_string();
             settings.launch.game_exe_path =
                 "C:\\Games\\Genshin Impact\\Genshin Impact Game\\YuanShen.exe".to_string();
-            // 使用 HutaoApp::load_all_demo_data 预置全模块演示数据（直接在临时数据库中写入）
+            // 使用 SnapAnaApp::load_all_demo_data 预置全模块演示数据（直接在临时数据库中写入）
             {
                 let tmp_settings = settings.clone();
-                let mut app = HutaoApp::new(Arc::clone(&db), tmp_settings);
+                let mut app = SnapAnaApp::new(Arc::clone(&db), tmp_settings);
                 app.load_all_demo_data();
                 // 截图前预热卡池头像/武器图标磁盘缓存，确保截图里显示真实角色立绘头像
                 prefetch_pool_icons();
             }
-            let app_page = ui::run_desktop(db, settings, false);
+            let app_page = ui::run_desktop(db, settings, false, false);
             if let Err(e) = app_page {
                 snap_ana::logger::log_error(&format!("启动演示界面失败: {e}"));
                 eprintln!("启动界面失败: {e}");
@@ -70,7 +70,7 @@ fn main() {
             settings.appearance_dark = dark;
             settings.launch.game_exe_path =
                 "D:\\Games\\Genshin Impact\\Genshin Impact Game\\YuanShen.exe".to_string();
-            let mut app = HutaoApp::new(db, settings);
+            let mut app = SnapAnaApp::new(db, settings);
             app.page = ui::Page::Home;
             app.offline_mode = true;
             app.load_all_demo_data();
@@ -128,7 +128,7 @@ fn main() {
             };
             let settings = AppSettings::load(&db);
             let auto_launch_game = args.iter().any(|a| a == "--launch-game");
-            if let Err(e) = ui::run_desktop(db, settings, auto_launch_game) {
+            if let Err(e) = ui::run_desktop(db, settings, auto_launch_game, true) {
                 snap_ana::logger::log_error(&format!("启动桌面界面失败: {e}"));
                 eprintln!("启动桌面界面失败: {e}");
                 std::process::exit(1);

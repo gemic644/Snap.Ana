@@ -6,7 +6,7 @@
 
 | 维度 | 原版（C#） | 本重写版（Rust） | 因果机制 |
 | --- | --- | --- | --- |
-| UI 模型 | MVVM：`INotifyPropertyChanged` + `x:Bind` / `Binding` + 源生成器 | 即时模式：`impl App for HutaoApp { fn ui(&mut self, ui: &mut Ui) }` | CPUI 每帧用当前 `self` 状态重新描述控件树，控件结果就地返回（如 `if ui.button("X").clicked()`），因此不需要 `ObservableProperty`、属性通知派发器或命令绑定器；同一字段即 UI 数据源，不存在“界面状态与模型状态不同步”这一整类 bug |
+| UI 模型 | MVVM：`INotifyPropertyChanged` + `x:Bind` / `Binding` + 源生成器 | 即时模式：`impl App for SnapAnaApp { fn ui(&mut self, ui: &mut Ui) }` | CPUI 每帧用当前 `self` 状态重新描述控件树，控件结果就地返回（如 `if ui.button("X").clicked()`），因此不需要 `ObservableProperty`、属性通知派发器或命令绑定器；同一字段即 UI 数据源，不存在“界面状态与模型状态不同步”这一整类 bug |
 | UI 绘制 | WinUI 3 / DirectComposition / GPU | CPUI 0.4 软件光栅化（CPU） | 无需创建 GPU 设备与交换链，内存占用小、启动快；CPUI 内部做脏矩形局部重绘与字体整形缓存 |
 | 多线程 | `Task` + `ITaskContext.SwitchToMainThreadAsync()` | `std::thread` + `mpsc::Sender<TaskEvent>` + `cpui::Waker` | Rust 中 `&mut self` 不可跨线程共享给 `Ui`；后台线程只发送不可变消息事件并通过 `Waker` 唤醒事件循环，所有 `ui.toast(...)`、控件写入和 `&mut self` 修改都在主线程完成，既零锁竞争又避免跨线程 UI 调用 |
 | 持久化 | EF Core（`Migrations/` + `CompiledModel`）+ SQLite | `rusqlite`（bundled SQLite）+ `WAL` + 原生 SQL | 原版 EF 编译模型和 30+ 个 Migration 文件绑定 C# 类型；Rust 版采用固定 Schema 的 UPSERT，启动零迁移开销，可直接跨版本读取 |

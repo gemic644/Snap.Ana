@@ -139,7 +139,7 @@ impl NavKey {
         }
     }
 
-    pub fn apply_to(self, app: &mut HutaoApp) {
+    pub fn apply_to(self, app: &mut SnapAnaApp) {
         match self {
             Self::Home => app.page = Page::Home,
             Self::Feedback => app.page = Page::Feedback,
@@ -193,7 +193,7 @@ impl NavKey {
     }
 }
 
-pub struct HutaoApp {
+pub struct SnapAnaApp {
     pub db: Arc<Database>,
     pub settings: AppSettings,
     pub page: Page,
@@ -402,14 +402,18 @@ pub struct HutaoApp {
     pub theme_needs_reapply: bool,
     pub nav_sel: NavKey,
 
-    // 插件页本地状态
+    // 插件页与插件运行时状态
     pub plugin_list: Vec<crate::plugins::PluginInfo>,
     pub plugin_scan_note: String,
+    pub plugin_runtime: crate::plugins::PluginRuntime,
+    pub plugin_setting_drafts: HashMap<(String, String), String>,
+    pub plugin_debug_inputs: HashMap<String, String>,
+    pub plugin_expanded: std::collections::HashSet<String>,
 
     pub bridge: TaskBridge,
 }
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn new(db: Arc<Database>, settings: AppSettings) -> Self {
         crate::geetest::set_custom_url(settings.geetest_custom_url.clone());
         let mut note = config::load_daily_note_cache(&db);
@@ -420,6 +424,11 @@ impl HutaoApp {
             }
         }
         let unlocker_options = settings.unlocker.clone();
+        let plugin_runtime = crate::plugins::PluginRuntime::new(
+            crate::plugins::default_plugins_dir(),
+            crate::storage::default_data_dir().join("plugin-data"),
+        );
+        let initial_plugins = plugin_runtime.scan();
         let initial_manual_cookie = settings.cookie.clone();
         let initial_manual_uid = settings.uid_input.clone();
         let initial_playtime = db
@@ -609,8 +618,12 @@ impl HutaoApp {
             theme_needs_reapply: false,
             nav_sel: NavKey::Home,
 
-            plugin_list: Vec::new(),
+            plugin_list: initial_plugins,
             plugin_scan_note: String::new(),
+            plugin_runtime,
+            plugin_setting_drafts: HashMap::new(),
+            plugin_debug_inputs: HashMap::new(),
+            plugin_expanded: std::collections::HashSet::new(),
 
             bridge: TaskBridge::new(),
         };
@@ -892,7 +905,7 @@ impl HutaoApp {
             .unwrap_or_default();
         self.achievement_archive_sel = "演示成就".into();
         self.community_rates = crate::community::demo_rates();
-        self.plugin_list = crate::plugins::scan_plugins(&crate::plugins::default_plugins_dir());
+        self.plugin_list = self.plugin_runtime.scan();
     }
 
     pub fn save_unlocker_options(&mut self) {
@@ -1878,6 +1891,24 @@ impl HutaoApp {
                 },
             }
         }
+
+        let plugin_events = self.plugin_runtime.drain_events();
+        if !plugin_events.is_empty() {
+            let mut state_changed = false;
+            for ev in plugin_events {
+                match ev {
+                    crate::plugins::PluginEvent::StateChanged { .. } => state_changed = true,
+                    crate::plugins::PluginEvent::Toast {
+                        title,
+                        description,
+                        kind,
+                    } => show_plugin_toast(ui, title, description, &kind),
+                }
+            }
+            if state_changed {
+                self.plugin_runtime.overlay(&mut self.plugin_list);
+            }
+        }
     }
 
     /// 启动时/每天自动签到：开关开启且已登录联网时，同一账号每天自动尝试一次。
@@ -1907,6 +1938,15 @@ impl HutaoApp {
     }
 
     fn run_periodic(&mut self, ui: &mut Ui<'_>) {
+        self.plugin_runtime.update_context(
+            self.offline_mode,
+            self.game_running,
+            self.settings.uid_input.trim(),
+            self.settings.launch.game_exe_path.trim(),
+        );
+        if self.plugin_runtime.has_busy() {
+            ui.request_repaint_after(Duration::from_millis(250));
+        }
         // 自动注入监控由独立后台线程驱动（窗口最小化时 UI 帧不渲染也能工作），这里同步最新配置并确保线程已启动
         self.bridge.sync_auto_inject(
             &self.settings.launch,
@@ -2162,14 +2202,44 @@ impl HutaoApp {
         let _ = IconName::Settings;
     }
 
+    pub fn refresh_plugins_from_disk(&mut self) {
+        self.plugin_list = self.plugin_runtime.scan();
+    }
+
+    /// 正常桌面模式启动时恢复所有已启用插件（后台执行，不阻塞首屏）。
+    pub fn start_enabled_plugins(&self) {
+        self.plugin_runtime.reconcile(&self.plugin_list);
+    }
+
     fn render_plugins_page(&mut self, ui: &mut Ui<'_>) {
         let root = crate::plugins::default_plugins_dir();
         let mut do_install = false;
         let mut do_refresh = false;
         let mut do_open_dir = false;
+        let mut show_abi_help = false;
+        let mut open_docs_url = false;
 
-        scroll_gutter(ui).fill().p(16).gap(16).children(|ui| {
-            // 工具栏：安装插件 / 刷新 / 打开插件目录 / 共 N 个插件
+        let mut toggle_plugin: Option<(crate::plugins::PluginInfo, bool)> = None;
+        let mut restart_plugin: Option<crate::plugins::PluginInfo> = None;
+        let mut expand_plugin: Option<String> = None;
+        let mut run_command: Option<(crate::plugins::PluginInfo, String)> = None;
+        let mut send_raw: Option<(crate::plugins::PluginInfo, String)> = None;
+        let mut open_data_dir: Option<std::path::PathBuf> = None;
+        let mut setting_values: Vec<(crate::plugins::PluginInfo, String, serde_json::Value)> =
+            Vec::new();
+        let mut setting_texts: Vec<(
+            crate::plugins::PluginInfo,
+            crate::plugins::PluginSetting,
+            String,
+        )> = Vec::new();
+
+        let expanded_set = self.plugin_expanded.clone();
+        let plugin_setting_drafts = &mut self.plugin_setting_drafts;
+        let plugin_debug_inputs = &mut self.plugin_debug_inputs;
+        let plugins_snapshot = self.plugin_list.clone();
+
+        scroll_gutter(ui).fill().p(16).gap(14).children(|ui| {
+            // 工具栏
             ui.card().w_fill().children(|ui| {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
                     if ui
@@ -2196,55 +2266,349 @@ impl HutaoApp {
                     {
                         do_open_dir = true;
                     }
-                    ui.text(format_args!("共 {} 个插件", self.plugin_list.len()))
-                        .text_sm()
-                        .muted();
+                    if ui
+                        .button("开发指南与接口")
+                        .outline()
+                        .icon(IconName::Info)
+                        .clicked()
+                    {
+                        show_abi_help = true;
+                    }
+                });
+                let running_count = plugins_snapshot.iter().filter(|p| p.running).count();
+                let mut summary = format!(
+                    "共 {} 个插件 · 运行中 {running_count} 个",
+                    plugins_snapshot.len()
+                );
+                if !self.plugin_scan_note.is_empty() {
+                    summary.push_str(&format!(" · {}", self.plugin_scan_note));
+                }
+                ui.text(summary).text_sm().muted().w_fill();
+            });
+
+            if plugins_snapshot.is_empty() {
+                ui.card().w_fill().children(|ui| {
+                    ui.empty("暂无插件").icon(IconName::Modules).description(
+                        "点击“安装插件”选择插件文件夹；启用后插件会在后台自动加载运行",
+                    );
+                });
+            }
+
+            for p in plugins_snapshot.iter() {
+                let id = p.manifest.id.clone();
+                let is_expanded = expanded_set.contains(&id);
+                let manifest = &p.manifest;
+                let settings_cfg = self.plugin_runtime.get_config(p);
+                let plugin_data_dir = self.plugin_runtime.plugin_data_dir(&id);
+
+                ui.card().w_fill().children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .justify_between()
+                        .items_center()
+                        .children(|ui| {
+                            ui.column().gap(4).w_fill().children(|ui| {
+                                ui.row().gap(8).items_center().children(|ui| {
+                                    ui.text(&manifest.name).font_semibold();
+                                    ui.badge(format!("v{}", manifest.version));
+                                    if p.running {
+                                        ui.badge("运行中");
+                                    } else if p.busy {
+                                        ui.badge("处理中…");
+                                    } else if p.enabled {
+                                        ui.badge("已启用 · 未运行");
+                                    } else {
+                                        ui.badge("已停用");
+                                    }
+                                    if !p.has_manifest {
+                                        ui.badge("自动识别");
+                                    }
+                                });
+                                let mut meta = Vec::new();
+                                if !manifest.author.is_empty() {
+                                    meta.push(format!("作者：{}", manifest.author));
+                                }
+                                if !manifest.description.is_empty() {
+                                    meta.push(manifest.description.clone());
+                                }
+                                if !meta.is_empty() {
+                                    ui.text(meta.join(" · ")).text_sm().muted().w_fill();
+                                }
+                                ui.text(format!("状态：{}", p.status_message))
+                                    .text_sm()
+                                    .muted()
+                                    .w_fill();
+                                if !p.last_error.is_empty() {
+                                    ui.badge("最近错误");
+                                    ui.text(&p.last_error).text_sm().w_fill();
+                                }
+                            });
+
+                            ui.column().gap(6).children(|ui| {
+                                let mut en = p.enabled;
+                                if ui
+                                    .switch(&mut en, format!("启用 {}", manifest.name))
+                                    .changed()
+                                {
+                                    toggle_plugin = Some((p.clone(), en));
+                                }
+                                ui.row().gap(6).children(|ui| {
+                                    if p.enabled
+                                        && ui
+                                            .button(if p.running {
+                                                "重启插件"
+                                            } else {
+                                                "重试启动"
+                                            })
+                                            .small()
+                                            .outline()
+                                            .disabled(p.busy)
+                                            .clicked()
+                                    {
+                                        restart_plugin = Some(p.clone());
+                                    }
+                                    if ui
+                                        .button(if is_expanded {
+                                            "收起详情"
+                                        } else {
+                                            "详情与命令"
+                                        })
+                                        .small()
+                                        .outline()
+                                        .clicked()
+                                    {
+                                        expand_plugin = Some(id.clone());
+                                    }
+                                });
+                            });
+                        });
+
+                    if is_expanded {
+                        ui.column().gap(8).mt(10).w_fill().children(|ui| {
+                            if let Some(lib) = &p.library_path {
+                                ui.text(format!("入口库：{}", lib.display()))
+                                    .text_sm()
+                                    .mono()
+                                    .muted()
+                                    .w_fill();
+                            } else {
+                                ui.text("入口动态库不可用，请检查 manifest.entry 或目录内 DLL")
+                                    .text_sm()
+                                    .w_fill();
+                            }
+
+                            let perms = manifest.effective_permissions();
+                            ui.text(format!(
+                                "宿主权限：{}",
+                                if perms.is_empty() {
+                                    "无".into()
+                                } else {
+                                    perms.join(", ")
+                                }
+                            ))
+                            .text_sm()
+                            .muted()
+                            .w_fill();
+
+                            // 命令贡献点按钮
+                            if !manifest.contributes.commands.is_empty() {
+                                ui.text("插件命令").font_medium();
+                                ui.row().gap(8).w_fill().children(|ui| {
+                                    for cmd in &manifest.contributes.commands {
+                                        let label = if cmd.title.is_empty() {
+                                            cmd.id.clone()
+                                        } else {
+                                            cmd.title.clone()
+                                        };
+                                        let mut btn = ui
+                                            .button(label)
+                                            .outline()
+                                            .small()
+                                            .disabled(!p.enabled || p.library_path.is_none());
+                                        if !cmd.description.is_empty() {
+                                            btn = btn.tooltip(&cmd.description);
+                                        }
+                                        if btn.clicked() {
+                                            run_command = Some((p.clone(), cmd.id.clone()));
+                                        }
+                                    }
+                                });
+                            }
+
+                            // 声明式设置表单
+                            if !manifest.contributes.settings.is_empty() {
+                                ui.text("插件设置（自动保存并通知插件）")
+                                    .font_medium()
+                                    .mt(4);
+                                for field in &manifest.contributes.settings {
+                                    let label = if field.label.is_empty() {
+                                        field.key.clone()
+                                    } else {
+                                        field.label.clone()
+                                    };
+                                    let cur_val = settings_cfg.get(&field.key);
+                                    ui.row().items_center().gap(12).w_fill().children(|ui| {
+                                        ui.column().gap(2).w(260).children(|ui| {
+                                            ui.text(&label).text_sm();
+                                            if !field.description.is_empty() {
+                                                ui.text(&field.description).text_size(11.0).muted();
+                                            }
+                                        });
+                                        match field.kind.as_str() {
+                                            "boolean" => {
+                                                let mut on = cur_val
+                                                    .and_then(serde_json::Value::as_bool)
+                                                    .unwrap_or(false);
+                                                if ui
+                                                    .switch(&mut on, format!("设置开关 {label}"))
+                                                    .changed()
+                                                {
+                                                    setting_values.push((
+                                                        p.clone(),
+                                                        field.key.clone(),
+                                                        serde_json::Value::Bool(on),
+                                                    ));
+                                                }
+                                            }
+                                            "select" => {
+                                                let default_str = field
+                                                    .options
+                                                    .first()
+                                                    .cloned()
+                                                    .unwrap_or_default();
+                                                let mut cur = cur_val
+                                                    .and_then(serde_json::Value::as_str)
+                                                    .unwrap_or(&default_str)
+                                                    .to_string();
+                                                let options: Vec<(String, String)> = field
+                                                    .options
+                                                    .iter()
+                                                    .map(|s| (s.clone(), s.clone()))
+                                                    .collect();
+                                                if !options.is_empty()
+                                                    && ui
+                                                        .select(&mut cur, &options)
+                                                        .small()
+                                                        .w(240)
+                                                        .changed()
+                                                {
+                                                    setting_values.push((
+                                                        p.clone(),
+                                                        field.key.clone(),
+                                                        serde_json::Value::String(cur),
+                                                    ));
+                                                }
+                                            }
+                                            _ => {
+                                                let draft_key = (id.clone(), field.key.clone());
+                                                let initial = cur_val
+                                                    .map(|v| match v {
+                                                        serde_json::Value::String(s) => s.clone(),
+                                                        other => other.to_string(),
+                                                    })
+                                                    .unwrap_or_default();
+                                                let draft = plugin_setting_drafts
+                                                    .entry(draft_key)
+                                                    .or_insert(initial);
+                                                let resp = ui
+                                                    .text_input(draft)
+                                                    .small()
+                                                    .w(240)
+                                                    .placeholder("按 Enter 或失焦保存")
+                                                    .response();
+                                                if resp.submitted() || resp.lost_focus() {
+                                                    setting_texts.push((
+                                                        p.clone(),
+                                                        field.clone(),
+                                                        draft.clone(),
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+
+                            // 最近输出与最近日志
+                            if !p.last_result.is_empty() {
+                                ui.text("最近输出").font_medium().mt(4);
+                                ui.text(&p.last_result).text_sm().mono().w_fill();
+                            }
+                            if !p.recent_logs.is_empty() {
+                                ui.text("插件最近日志").font_medium().mt(4);
+                                let joined = p.recent_logs.join("\n");
+                                ui.text(joined).text_sm().mono().muted().w_fill();
+                            }
+
+                            // 开发者直接调用 invoke 的调试框
+                            ui.text("开发调试 · invoke 原始 JSON 请求")
+                                .font_medium()
+                                .mt(4);
+                            ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                let input =
+                                    plugin_debug_inputs.entry(id.clone()).or_insert_with(|| {
+                                        "{\"type\":\"command\",\"command\":\"ping\"}".to_string()
+                                    });
+                                let raw_text = input.clone();
+                                ui.text_input(input).mono().small().w_fill();
+                                if ui
+                                    .button("发送 invoke")
+                                    .primary()
+                                    .small()
+                                    .disabled(!p.enabled)
+                                    .clicked()
+                                {
+                                    send_raw = Some((p.clone(), raw_text));
+                                }
+                            });
+
+                            ui.row().gap(8).items_center().children(|ui| {
+                                if ui.button("打开插件数据目录").outline().small().clicked()
+                                {
+                                    open_data_dir = Some(plugin_data_dir.clone());
+                                }
+                                ui.text("config.json 与 kv.json 保存在这里")
+                                    .text_sm()
+                                    .muted();
+                            });
+                        });
+                    }
+                });
+            }
+        });
+
+        // ABI 说明弹窗（每次帧渲染声明，仅在 open_dialog 后可见）
+        ui.dialog("plugin-abi-help")
+            .title("Snap.Ana 原生插件接口速览")
+            .children(|ui| {
+                ui.text(crate::plugins::plugin_abi_help_text())
+                    .text_sm()
+                    .w_fill();
+                ui.row().gap(8).mt(10).children(|ui| {
+                    if ui.button("打开完整开发文档").primary().clicked() {
+                        open_docs_url = true;
+                    }
+                    if ui.button("关闭").outline().clicked() {
+                        ui.close_dialog("plugin-abi-help");
+                    }
                 });
             });
 
-            // 插件列表 / 空态
-            ui.card().w_fill().children(|ui| {
-                if self.plugin_list.is_empty() {
-                    ui.empty("暂无插件")
-                        .icon(IconName::Modules)
-                        .description("点击\"安装插件\"按钮来添加你的第一个插件");
-                } else {
-                    let plugins_snapshot = self.plugin_list.clone();
-                    for p in plugins_snapshot {
-                        let enabled = p.enabled;
-                        ui.row()
-                            .w_fill()
-                            .justify_between()
-                            .items_center()
-                            .py(6)
-                            .children(|ui| {
-                                ui.column().gap(2).children(|ui| {
-                                    ui.row().gap(8).items_center().children(|ui| {
-                                        ui.text(&p.manifest.name).font_semibold();
-                                        ui.badge(format!("v{}", p.manifest.version));
-                                    });
-                                    ui.text(format!(
-                                        "作者：{} · {}",
-                                        p.manifest.author, p.manifest.description
-                                    ))
-                                    .text_sm()
-                                    .muted();
-                                });
-                                let mut en = enabled;
-                                let label = if en { "已启用" } else { "已停用" };
-                                if ui.switch(&mut en, label).changed() {
-                                    if crate::plugins::set_plugin_enabled(&root, &p.manifest.id, en)
-                                        .is_ok()
-                                    {
-                                        self.plugin_list = crate::plugins::scan_plugins(&root);
-                                    }
-                                }
-                            });
-                    }
-                }
-            });
-        });
-
+        // 处理交互动作（离开 UI 闭包后安全修改 self 与启动后台任务）
+        if let Some(id) = expand_plugin {
+            if !self.plugin_expanded.insert(id.clone()) {
+                self.plugin_expanded.remove(&id);
+            }
+        }
+        if show_abi_help {
+            ui.open_dialog("plugin-abi-help");
+        }
+        if open_docs_url {
+            let url = "https://github.com/gemic644/Snap.Ana/blob/main/docs/PLUGIN_DEVELOPMENT.md";
+            if let Err(e) = crate::launcher::open_url(url) {
+                ui.toast("打开文档失败").description(e).warning();
+            }
+        }
         if do_install {
             ui.show_file_dialog(
                 "plugin-install-dir",
@@ -2255,8 +2619,11 @@ impl HutaoApp {
             if let Some(src) = paths.first() {
                 match crate::plugins::install_plugin_dir(src, &root) {
                     Ok(name) => {
-                        self.plugin_list = crate::plugins::scan_plugins(&root);
-                        ui.toast(format_args!("插件「{name}」安装成功")).success();
+                        self.refresh_plugins_from_disk();
+                        self.plugin_runtime.reconcile(&self.plugin_list);
+                        ui.toast(format_args!("插件「{name}」安装成功"))
+                            .description("已启用的插件将自动加载运行")
+                            .success();
                     }
                     Err(e) => {
                         ui.toast("安装插件失败").description(e).danger();
@@ -2266,18 +2633,92 @@ impl HutaoApp {
         }
         if do_refresh {
             let _ = std::fs::create_dir_all(&root);
-            self.plugin_list = crate::plugins::scan_plugins(&root);
+            self.refresh_plugins_from_disk();
+            self.plugin_runtime.reconcile(&self.plugin_list);
             self.plugin_scan_note = format!("已扫描 {}", root.display());
         }
         if do_open_dir {
-            let _ = std::fs::create_dir_all(&root);
-            #[cfg(windows)]
+            open_plugin_folder(&root);
+        }
+        if let Some(dir) = open_data_dir {
+            open_plugin_folder(&dir);
+        }
+        if let Some((p, enabled)) = toggle_plugin {
+            match self.plugin_runtime.set_plugin_enabled(&p, enabled) {
+                Ok(()) => {
+                    self.refresh_plugins_from_disk();
+                    ui.toast(if enabled {
+                        format!("正在启动插件「{}」…", p.manifest.name)
+                    } else {
+                        format!("正在停止插件「{}」…", p.manifest.name)
+                    })
+                    .primary();
+                }
+                Err(e) => {
+                    self.refresh_plugins_from_disk();
+                    ui.toast("切换插件状态失败").description(e).danger();
+                }
+            }
+        }
+        if let Some(p) = restart_plugin {
+            match self.plugin_runtime.restart_plugin(&p) {
+                Ok(()) => {
+                    self.refresh_plugins_from_disk();
+                    ui.toast(format!("正在重启插件「{}」…", p.manifest.name))
+                        .primary();
+                }
+                Err(e) => {
+                    ui.toast("重启插件失败").description(e).danger();
+                }
+            }
+        }
+        for (p, key, value) in setting_values {
+            if let Err(e) = self.plugin_runtime.set_config_value(&p, &key, value) {
+                ui.toast("保存插件设置失败").description(e).warning();
+            }
+        }
+        for (p, field, raw_text) in setting_texts {
+            let parsed = if field.kind == "number" {
+                let trimmed = raw_text.trim();
+                if let Ok(n) = trimmed.parse::<i64>() {
+                    Ok(serde_json::json!(n))
+                } else if let Some(n) = trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64)
+                {
+                    Ok(serde_json::Value::Number(n))
+                } else {
+                    Err(format!("「{trimmed}」不是有效数字"))
+                }
+            } else {
+                Ok(serde_json::Value::String(raw_text))
+            };
+            match parsed {
+                Ok(value) => {
+                    if let Err(e) = self.plugin_runtime.set_config_value(&p, &field.key, value) {
+                        ui.toast("保存插件设置失败").description(e).warning();
+                    } else {
+                        self.plugin_setting_drafts
+                            .remove(&(p.manifest.id.clone(), field.key.clone()));
+                    }
+                }
+                Err(msg) => {
+                    ui.toast("设置格式无效").description(msg).warning();
+                }
+            }
+        }
+        if let Some((p, cmd_id)) = run_command {
+            if let Err(e) = self
+                .plugin_runtime
+                .invoke_command(&p, &cmd_id, serde_json::json!({}))
             {
-                use std::os::windows::process::CommandExt;
-                let _ = std::process::Command::new("explorer")
-                    .arg(&root)
-                    .creation_flags(0x0800_0000)
-                    .spawn();
+                ui.toast("无法运行插件命令").description(e).warning();
+            }
+        }
+        if let Some((p, raw)) = send_raw {
+            if let Err(e) = self.plugin_runtime.invoke_raw(&p, &raw) {
+                ui.toast("无法发送 invoke 请求").description(e).warning();
             }
         }
     }
@@ -3061,11 +3502,12 @@ impl HutaoApp {
     }
 }
 
-impl App for HutaoApp {
+impl App for SnapAnaApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let (light, dark) = self.themes();
         if !self.initial_page_done {
             self.initial_page_done = true;
+            self.plugin_runtime.set_waker(ui.waker());
             ui.set_themes(light.clone(), dark.clone());
             ui.set_appearance(if self.settings.appearance_dark {
                 cpui::Appearance::Dark
@@ -3331,7 +3773,7 @@ impl App for HutaoApp {
                                 Page::Launch | Page::Unlocker => {
                                     ("启动游戏", "Unity 启动参数、预设与游戏时长统计")
                                 }
-                                Page::Plugins => ("插件管理", "本地插件扫描、启停与插件目录"),
+                                Page::Plugins => ("插件管理", "原生插件自动运行、命令与设置"),
                                 Page::Feedback => ("反馈中心", "环境诊断、日志导出与问题排查"),
                                 Page::Settings => ("设置", "外观主题、主页卡片与本地数据档案"),
                                 Page::Home => ("主页", ""),
@@ -3395,6 +3837,7 @@ impl App for HutaoApp {
 
     fn update(&mut self, app: &mut AppControl<'_>) {
         if app.windows().is_empty() {
+            self.plugin_runtime.shutdown();
             app.quit();
         }
     }
@@ -3524,6 +3967,7 @@ pub fn run_desktop(
     db: Arc<Database>,
     settings: AppSettings,
     auto_launch_game: bool,
+    start_enabled_plugins: bool,
 ) -> Result<(), cpui::Error> {
     let (light, dark) = {
         let accent = Color::hex(ACCENT_HEX[settings.accent_index % ACCENT_HEX.len()]);
@@ -3549,7 +3993,53 @@ pub fn run_desktop(
     if let Some(icon) = icon {
         options = options.icon(icon);
     }
-    let mut app = HutaoApp::new(db, settings);
+    let mut app = SnapAnaApp::new(db, settings);
     app.pending_launch_game = auto_launch_game;
+    if start_enabled_plugins {
+        app.start_enabled_plugins();
+    }
     cpui::run(options, app)
+}
+
+fn show_plugin_toast(ui: &mut Ui<'_>, title: String, description: String, kind: &str) {
+    let desc = description.clone();
+    let mut t = ui.toast(title);
+    if !desc.is_empty() {
+        t = t.description(desc);
+    }
+    match kind {
+        "success" => {
+            t.success();
+        }
+        "warning" => {
+            t.warning();
+        }
+        "error" => {
+            t.danger().duration(Duration::from_secs(8));
+        }
+        _ => {
+            t.primary();
+        }
+    }
+}
+
+fn open_plugin_folder(path: &std::path::Path) {
+    let _ = std::fs::create_dir_all(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("explorer")
+            .arg(path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
 }

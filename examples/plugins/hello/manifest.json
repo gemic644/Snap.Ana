@@ -1,0 +1,21 @@
+{
+  "id": "example.hello",
+  "name": "Hello 节拍器",
+  "version": "1.0.0",
+  "author": "Snap.Ana",
+  "description": "演示后台线程启停、声明式命令与设置，以及宿主状态/KV/通知接口",
+  "entry": "snap_ana_hello_plugin.dll",
+  "permissions": ["context", "storage", "toast", "status", "log", "open_url"],
+  "contributes": {
+    "commands": [
+      { "id": "ping", "title": "打个招呼", "description": "使用当前问候语返回一条消息" },
+      { "id": "stats", "title": "节拍统计", "description": "查看累计节拍次数与线程状态" },
+      { "id": "open-docs", "title": "打开开发文档", "description": "使用浏览器查看插件 SDK 文档（需 open_url 权限）" }
+    ],
+    "settings": [
+      { "key": "greeting", "label": "问候语", "type": "string", "default": "旅行者你好", "description": "执行「打个招呼」时使用的称呼" },
+      { "key": "interval_secs", "label": "节拍间隔（秒）", "type": "number", "default": 10, "description": "后台线程更新状态栏状态的周期，范围 1~3600" },
+      { "key": "toast_each_tick", "label": "每次节拍弹窗提醒", "type": "boolean", "default": false, "description": "注意：每次节拍都会弹出通知，仅用于测试" }
+    ]
+  }
+}

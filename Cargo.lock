@@ -3055,6 +3055,7 @@ dependencies = [
  "cpui",
  "cpui-test",
  "dirs 7.0.0",
+ "libloading",
  "md-5",
  "minisign",
  "percent-encoding",
@@ -3066,10 +3067,19 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "snap-ana-plugin-sdk",
  "tempfile",
  "thiserror 2.0.24",
  "url",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "snap-ana-plugin-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

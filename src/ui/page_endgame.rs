@@ -2,10 +2,10 @@
 
 use cpui::{Color, IconName, Sizing, TableColumn, Ui};
 
-use super::{scroll_gutter, HutaoApp};
+use super::{scroll_gutter, SnapAnaApp};
 use crate::game_record::avatar_name_fallback;
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn render_endgame(&mut self, ui: &mut Ui<'_>) {
         let mut query_current = false;
         let mut load_demo = false;
@@ -152,7 +152,7 @@ impl HutaoApp {
 }
 
 /// 深境螺旋左侧期数列表：列出截至当前期的每一期，点击即可查看本地已缓存的记录。
-fn render_abyss_schedule_list(app: &mut HutaoApp, ui: &mut Ui<'_>) {
+fn render_abyss_schedule_list(app: &mut SnapAnaApp, ui: &mut Ui<'_>) {
     if app.abyss_schedules.is_empty() {
         app.abyss_schedules = crate::game_record::current_spiral_abyss_schedules();
     }
@@ -231,7 +231,7 @@ fn render_abyss_schedule_list(app: &mut HutaoApp, ui: &mut Ui<'_>) {
 }
 
 /// 剧诗 / 危战左侧的当期卡片（保持不变）。
-fn render_current_period_card(app: &mut HutaoApp, ui: &mut Ui<'_>, tab: usize) {
+fn render_current_period_card(app: &mut SnapAnaApp, ui: &mut Ui<'_>, tab: usize) {
     let (range, page_name) = match tab {
         1 => (
             app.combat_report
@@ -267,7 +267,7 @@ fn render_current_period_card(app: &mut HutaoApp, ui: &mut Ui<'_>, tab: usize) {
     });
 }
 
-fn render_endgame_summary(app: &mut HutaoApp, ui: &mut Ui<'_>, tab: usize) {
+fn render_endgame_summary(app: &mut SnapAnaApp, ui: &mut Ui<'_>, tab: usize) {
     match tab {
         0 => {
             let Some(r) = app.abyss_report.clone() else {
@@ -364,7 +364,7 @@ fn render_endgame_summary(app: &mut HutaoApp, ui: &mut Ui<'_>, tab: usize) {
     }
 }
 
-fn render_abyss(app: &mut HutaoApp, ui: &mut Ui<'_>) {
+fn render_abyss(app: &mut SnapAnaApp, ui: &mut Ui<'_>) {
     let selected_id = app.abyss_selected_schedule;
     let Some(report) = app.abyss_report.clone() else {
         let schedule = app
@@ -592,7 +592,7 @@ fn abyss_avatar_icon(ui: &mut Ui<'_>, avatar_id: u32, size: f32) {
     ui.tooltip(&resp, &name);
 }
 
-fn render_combat(app: &mut HutaoApp, ui: &mut Ui<'_>) {
+fn render_combat(app: &mut SnapAnaApp, ui: &mut Ui<'_>) {
     let Some(report) = app.combat_report.clone() else {
         ui.empty("暂无幻想真境剧诗数据")
             .icon(IconName::PlaySquare)
@@ -677,7 +677,7 @@ fn render_combat(app: &mut HutaoApp, ui: &mut Ui<'_>) {
     });
 }
 
-fn render_hard_challenge(app: &mut HutaoApp, ui: &mut Ui<'_>) {
+fn render_hard_challenge(app: &mut SnapAnaApp, ui: &mut Ui<'_>) {
     let Some(report) = app.hard_challenge_report.clone() else {
         ui.empty("暂无幽境危战数据")
             .icon(IconName::Flame)
@@ -733,7 +733,7 @@ fn render_hard_challenge(app: &mut HutaoApp, ui: &mut Ui<'_>) {
     });
 }
 
-fn render_ledger(app: &mut HutaoApp, ui: &mut Ui<'_>) {
+fn render_ledger(app: &mut SnapAnaApp, ui: &mut Ui<'_>) {
     ui.row().w_fill().gap(10).items_center().children(|ui| {
         ui.text("选择月份：").text_sm().muted();
         ui.number_input(&mut app.ledger_month, 1..=12)
@@ -812,7 +812,7 @@ fn render_ledger(app: &mut HutaoApp, ui: &mut Ui<'_>) {
     });
 }
 
-fn render_calendar(app: &mut HutaoApp, ui: &mut Ui<'_>) {
+fn render_calendar(app: &mut SnapAnaApp, ui: &mut Ui<'_>) {
     if app.calendar_items.is_empty() {
         ui.empty("暂无活动日历数据")
             .icon(IconName::Calendar)
@@ -860,7 +860,7 @@ fn stat_box(ui: &mut Ui<'_>, label: &str, value: &str, accent_value: bool) {
         });
 }
 
-fn render_community_rates(app: &mut HutaoApp, ui: &mut Ui<'_>) {
+fn render_community_rates(app: &mut SnapAnaApp, ui: &mut Ui<'_>) {
     ui.column().w_fill().gap(12).children(|ui| {
         ui.card().w_fill().children(|ui| {
             ui.row()

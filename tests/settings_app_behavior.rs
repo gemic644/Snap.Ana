@@ -11,9 +11,9 @@ use cpui_test::{Harness, Setup};
 use snap_ana::config::AppSettings;
 use snap_ana::launcher::shortcut::ADMIN_SHORTCUT_FILE_NAME;
 use snap_ana::storage::Database;
-use snap_ana::ui::{HutaoApp, Page};
+use snap_ana::ui::{Page, SnapAnaApp};
 
-fn make_harness() -> (Harness<HutaoApp>, tempfile::TempDir, tempfile::TempDir) {
+fn make_harness() -> (Harness<SnapAnaApp>, tempfile::TempDir, tempfile::TempDir) {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
         let dir =
@@ -26,7 +26,7 @@ fn make_harness() -> (Harness<HutaoApp>, tempfile::TempDir, tempfile::TempDir) {
     let shortcut_dir = tempfile::tempdir().unwrap();
     let mut settings = AppSettings::default();
     settings.auto_check_update = false;
-    let mut app = HutaoApp::new(db, settings);
+    let mut app = SnapAnaApp::new(db, settings);
     app.offline_mode = true;
     app.page = Page::Settings;
     app.shortcut_dir_override = Some(shortcut_dir.path().to_path_buf());
@@ -35,7 +35,7 @@ fn make_harness() -> (Harness<HutaoApp>, tempfile::TempDir, tempfile::TempDir) {
     (h, db_dir, shortcut_dir)
 }
 
-fn click_button_named(h: &mut Harness<HutaoApp>, label: &str) {
+fn click_button_named(h: &mut Harness<SnapAnaApp>, label: &str) {
     let btn = h
         .all(Role::Button)
         .into_iter()
@@ -45,7 +45,7 @@ fn click_button_named(h: &mut Harness<HutaoApp>, label: &str) {
     h.advance(Duration::from_millis(300));
 }
 
-fn has_status_containing(h: &Harness<HutaoApp>, needle: &str) -> bool {
+fn has_status_containing(h: &Harness<SnapAnaApp>, needle: &str) -> bool {
     h.all(Role::Status)
         .iter()
         .any(|el| el.name().is_some_and(|n| n.contains(needle)))

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use cpui::{Color, FileDialog, IconName, Sizing, Style, Ui};
 
-use super::{scroll_gutter, HutaoApp, Page};
+use super::{scroll_gutter, Page, SnapAnaApp};
 use crate::injector;
 use crate::launcher::version::{infer_installed_version, RemoteVersionState};
 use crate::launcher::{
@@ -403,7 +403,7 @@ fn open_explorer_folder(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-impl HutaoApp {
+impl SnapAnaApp {
     fn refresh_presets_once(&mut self) {
         if !self.presets_initialized {
             self.presets_initialized = true;

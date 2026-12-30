@@ -10,7 +10,7 @@ use cpui::accesskit::Role;
 use cpui_test::{Harness, Setup};
 use snap_ana::config::AppSettings;
 use snap_ana::storage::Database;
-use snap_ana::ui::{HutaoApp, Page};
+use snap_ana::ui::{Page, SnapAnaApp};
 
 fn isolate_data_dir() {
     static INIT: std::sync::Once = std::sync::Once::new();
@@ -22,14 +22,14 @@ fn isolate_data_dir() {
     });
 }
 
-fn make_harness(offline: bool) -> Harness<HutaoApp> {
+fn make_harness(offline: bool) -> Harness<SnapAnaApp> {
     isolate_data_dir();
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(&dir.path().join("ui.sqlite")).unwrap());
     std::mem::forget(dir);
     let mut settings = AppSettings::default();
     settings.auto_check_update = false;
-    let mut app = HutaoApp::new(db, settings);
+    let mut app = SnapAnaApp::new(db, settings);
     app.offline_mode = offline;
     // 防止测试环境向真实外网自动发请求
     app.home_ann_auto_loaded = true;
@@ -39,7 +39,7 @@ fn make_harness(offline: bool) -> Harness<HutaoApp> {
     h
 }
 
-fn has_status_containing(h: &Harness<HutaoApp>, needle: &str) -> bool {
+fn has_status_containing(h: &Harness<SnapAnaApp>, needle: &str) -> bool {
     h.all(Role::Status)
         .iter()
         .any(|el| el.name().is_some_and(|n| n.contains(needle)))

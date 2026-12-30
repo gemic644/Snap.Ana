@@ -14,7 +14,7 @@ use snap_ana::config::AppSettings;
 use snap_ana::feedback::MAX_ISSUE_URL_LEN;
 use snap_ana::logger;
 use snap_ana::storage::Database;
-use snap_ana::ui::{HutaoApp, Page};
+use snap_ana::ui::{Page, SnapAnaApp};
 
 fn logger_test_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
@@ -25,11 +25,11 @@ fn logger_test_lock() -> std::sync::MutexGuard<'static, ()> {
 
 fn make_harness(
     settings: AppSettings,
-) -> (Harness<HutaoApp>, tempfile::TempDir, tempfile::TempDir) {
+) -> (Harness<SnapAnaApp>, tempfile::TempDir, tempfile::TempDir) {
     let db_dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(&db_dir.path().join("ui.sqlite")).unwrap());
     let out_dir = tempfile::tempdir().unwrap();
-    let mut app = HutaoApp::new(db, settings);
+    let mut app = SnapAnaApp::new(db, settings);
     app.offline_mode = true;
     app.page = Page::Feedback;
     app.feedback_dir_override = Some(out_dir.path().to_path_buf());
@@ -38,7 +38,7 @@ fn make_harness(
     (h, db_dir, out_dir)
 }
 
-fn click_button(h: &mut Harness<HutaoApp>, label: &str) -> Option<String> {
+fn click_button(h: &mut Harness<SnapAnaApp>, label: &str) -> Option<String> {
     for _ in 0..80 {
         let centers: Vec<(f32, f32)> = h
             .all(Role::Button)

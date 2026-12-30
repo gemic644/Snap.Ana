@@ -6,7 +6,7 @@ use cpui::{IconName, Ui};
 use crate::feedback::{self, FeedbackCategory};
 use crate::logger;
 
-use super::{scroll_gutter, HutaoApp, NavKey};
+use super::{scroll_gutter, NavKey, SnapAnaApp};
 
 const REPO_ISSUES: &str = feedback::ISSUES_LIST_URL;
 
@@ -45,7 +45,7 @@ const FEEDBACK_FAQ: &[(&str, &str)] = &[
     ),
     (
         "插件目录中的插件未显示或无法加载",
-        "本版插件系统面向原生 Rust 动态库插件（目录内需含 manifest.json / plugin.toml 及对应 .dll，导出 C ABI info/invoke）。依赖 .NET + WinUI 3 的旧式 XAML 插件无法直接加载。",
+        "「插件管理」运行的是 Snap.Ana 原生 C ABI 插件（进程内 DLL，导出 start 或 invoke 即可）。启用后会在后台自动加载运行，支持声明式命令、设置表单和宿主通知/KV/状态接口；开发说明见 docs/PLUGIN_DEVELOPMENT.md 与 sdk/。上游依赖 WinRT/XAML 的插件无法直接渲染，需按本 SDK 适配。",
     ),
     (
         "自动更新失败或便携版更新后位置变化",
@@ -84,7 +84,10 @@ const FEATURE_GUIDE: &[(&str, &str)] = &[
     ("角色资料", "128 名角色图鉴、突破材料与米游社攻略跳转"),
     ("武器资料", "259 把武器图鉴与突破素材查询"),
     ("怪物资料", "353 种怪物元素抗性与基础属性查询"),
-    ("插件管理", "本地原生插件扫描、启用/停用与目录管理"),
+    (
+        "插件管理",
+        "原生插件自动加载运行、启停重启、命令按钮与声明式设置",
+    ),
     ("设置", "主题与强调色、应用更新、祈愿档案与 Cookie 清理"),
 ];
 
@@ -113,7 +116,7 @@ fn open_folder(path: &std::path::Path) {
     }
 }
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn render_feedback(&mut self, ui: &mut Ui<'_>) {
         if self.feedback_device_id.is_empty() {
             self.feedback_device_id = feedback::compute_device_id();

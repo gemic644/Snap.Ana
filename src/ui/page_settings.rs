@@ -4,7 +4,7 @@
 
 use cpui::{Color, IconName, Ui};
 
-use super::{accent_color, scroll_gutter, HutaoApp};
+use super::{accent_color, scroll_gutter, SnapAnaApp};
 
 fn dir_size(path: &std::path::Path) -> u64 {
     let mut total = 0u64;
@@ -134,7 +134,7 @@ fn link_row(ui: &mut Ui<'_>, title: &str, desc: &str, right: &str) -> bool {
         .clicked()
 }
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn render_settings(&mut self, ui: &mut Ui<'_>) {
         let mut clear_db_now = false;
         let mut delete_uid_now: Option<String> = None;
@@ -649,7 +649,7 @@ fn db_display_path() -> String {
         .unwrap_or_else(|| "gacha.sqlite".to_string())
 }
 
-impl HutaoApp {
+impl SnapAnaApp {
     pub fn is_installed_package(&self) -> bool {
         // NSIS 默认安装目录为 %LOCALAPPDATA%\Snap.Ana；若当前 exe 位于该目录下或同级含 uninstall.exe，则视为已安装版
         if let Ok(exe) = std::env::current_exe() {

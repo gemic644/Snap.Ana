@@ -14,7 +14,7 @@ use cpui::{Key, TextScale};
 use cpui_test::{Harness, Setup};
 use snap_ana::config::AppSettings;
 use snap_ana::storage::Database;
-use snap_ana::ui::HutaoApp;
+use snap_ana::ui::SnapAnaApp;
 
 const ROLES: &[Role] = &[
     Role::Button,
@@ -26,7 +26,7 @@ const ROLES: &[Role] = &[
     Role::Label,
 ];
 
-fn make_harness(size: (f32, f32), text_scale: f32) -> Harness<HutaoApp> {
+fn make_harness(size: (f32, f32), text_scale: f32) -> Harness<SnapAnaApp> {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
         let dir = std::env::temp_dir().join(format!("snap-ana-dlg-audit-{}", std::process::id()));
@@ -43,7 +43,7 @@ fn make_harness(size: (f32, f32), text_scale: f32) -> Harness<HutaoApp> {
     settings.uid_input = "123456789".into();
     settings.cookie = "cookie_token_v2=test".into();
     settings.launch.game_exe_path = r"D:\Game\mhy\ys\Genshin Impact Game\YuanShen.exe".into();
-    let mut app = HutaoApp::new(db, settings);
+    let mut app = SnapAnaApp::new(db, settings);
     app.feedback_dir_override = Some(dir_path);
     app.offline_mode = true;
     app.note_loading = false;
@@ -55,7 +55,7 @@ fn make_harness(size: (f32, f32), text_scale: f32) -> Harness<HutaoApp> {
     h
 }
 
-fn dialog_overflows(h: &Harness<HutaoApp>, title: &str, win: (f32, f32)) -> Vec<String> {
+fn dialog_overflows(h: &Harness<SnapAnaApp>, title: &str, win: (f32, f32)) -> Vec<String> {
     let Some(dlg_el) = h.find(Role::Dialog, title) else {
         return vec![format!("dialog {title:?} not found in accessibility tree")];
     };
@@ -102,7 +102,7 @@ fn dialog_overflows(h: &Harness<HutaoApp>, title: &str, win: (f32, f32)) -> Vec<
 
 fn collect(
     failures: &mut Vec<String>,
-    h: &Harness<HutaoApp>,
+    h: &Harness<SnapAnaApp>,
     title: &str,
     win: (f32, f32),
     case: &str,
@@ -113,7 +113,7 @@ fn collect(
 }
 
 /// 账号弹出层左列的入口必须真实存在且完整落在窗口内（文本放大时不越界、不互相遮挡到不可点）。
-fn popover_overflows(h: &Harness<HutaoApp>, win: (f32, f32)) -> Vec<String> {
+fn popover_overflows(h: &Harness<SnapAnaApp>, win: (f32, f32)) -> Vec<String> {
     let mut errs = Vec::new();
     for (role, name) in [
         (Role::Button, "米游社"),
@@ -138,7 +138,7 @@ fn popover_overflows(h: &Harness<HutaoApp>, win: (f32, f32)) -> Vec<String> {
     errs
 }
 
-fn close_all_dialogs(h: &mut Harness<HutaoApp>) {
+fn close_all_dialogs(h: &mut Harness<SnapAnaApp>) {
     for _ in 0..3 {
         h.key(Key::Escape);
         h.advance(Duration::from_millis(200));
@@ -148,7 +148,7 @@ fn close_all_dialogs(h: &mut Harness<HutaoApp>) {
     h.advance(Duration::from_millis(100));
 }
 
-fn goto_link(h: &mut Harness<HutaoApp>, label: &str, win: (f32, f32)) {
+fn goto_link(h: &mut Harness<SnapAnaApp>, label: &str, win: (f32, f32)) {
     let el = h
         .find(Role::Link, label)
         .unwrap_or_else(|| panic!("sidebar link {label:?} must exist"));
@@ -162,7 +162,7 @@ fn goto_link(h: &mut Harness<HutaoApp>, label: &str, win: (f32, f32)) {
     h.advance(Duration::from_millis(250));
 }
 
-fn safe_click_button(h: &mut Harness<HutaoApp>, label: &str, win: (f32, f32)) -> bool {
+fn safe_click_button(h: &mut Harness<SnapAnaApp>, label: &str, win: (f32, f32)) -> bool {
     let Some(el) = h.find(Role::Button, label) else {
         return false;
     };
@@ -177,7 +177,7 @@ fn safe_click_button(h: &mut Harness<HutaoApp>, label: &str, win: (f32, f32)) ->
 
 fn assert_close_via_button(
     failures: &mut Vec<String>,
-    h: &mut Harness<HutaoApp>,
+    h: &mut Harness<SnapAnaApp>,
     title: &str,
     close_labels: &[&str],
     win: (f32, f32),
@@ -675,7 +675,7 @@ fn background_tasks_popover_toggles_and_closes_cleanly() {
     let mut h = make_harness((1360.0, 860.0), 1.25);
     h.advance(Duration::from_millis(200));
 
-    let shown = |h: &Harness<HutaoApp>| {
+    let shown = |h: &Harness<SnapAnaApp>| {
         h.find(Role::Label, "本地静态资源元数据已内嵌就绪")
             .is_some()
     };
